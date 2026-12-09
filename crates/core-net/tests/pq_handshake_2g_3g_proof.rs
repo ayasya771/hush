@@ -15,7 +15,7 @@ use core_net::cookie::{
     AddressGate, COOKIE_CHALLENGE_TYPE, COOKIE_FRAME_LEN, COOKIE_REQUEST_TYPE, CookieFrame,
     CookieJar, GateDecision,
 };
-use core_net::{CONTROL_MAGIC, ControlSignal, NetProfile, NetworkImpairment};
+use core_net::{CONTROL_MAGIC, ControlSignal, NetProfile, NetworkImpairment, PROTOCOL_VERSION};
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -37,7 +37,7 @@ const KIND_KEY_CONFIRM: u8 = 4;
 const KIND_HOST_CONFIRM: u8 = 9;
 const JOIN_LEN: usize = SPAKE2_SHARE_LEN + EK_BYTES;
 const REPLY_LEN: usize = SPAKE2_SHARE_LEN + CT_BYTES;
-const REGISTER_LEN: usize = 19;
+const REGISTER_LEN: usize = 20;
 const KEY_CONFIRM_LEN: usize = 15 + CONFIRM_MAC_LEN;
 const HOST_CONFIRM_LEN: usize = 31 + CONFIRM_MAC_LEN + WRAPPED_KEY_LEN;
 const PROFILES: [NetProfile; 4] = [
@@ -555,6 +555,7 @@ impl Host {
                     slot_id: self.io.slot_id,
                     room_id: ROOM_ID,
                     sender_id: HOST_ID,
+                    version: PROTOCOL_VERSION,
                 }
                 .encode();
                 let register = self.io.outgoing(KIND_REGISTER, HOST_ID, register);
@@ -895,6 +896,7 @@ impl Attack {
                     slot_id,
                     room_id: ROOM_ID,
                     sender_id: ATTACKER_ID,
+                    version: PROTOCOL_VERSION,
                 }
                 .encode();
                 let route = Route {
@@ -1256,6 +1258,7 @@ fn proof_pq_handshake_messages_need_two_chunks_each() {
         slot_id: [1; 8],
         room_id: ROOM_ID,
         sender_id: HOST_ID,
+        version: PROTOCOL_VERSION,
     }
     .encode();
     assert_eq!(register.len(), REGISTER_LEN);

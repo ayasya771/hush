@@ -18,6 +18,8 @@ pub const MUTUAL_PIN_ROTATION_INTERVAL: Duration = Duration::from_secs(600);
 pub const TELEMETRY_INTERVAL: Duration = Duration::from_millis(250);
 pub const TELEMETRY_PACKET_LEN: usize = 20;
 pub const CONTROL_MAGIC: [u8; 4] = *b"P2C3";
+pub const PROTOCOL_VERSION: u8 = 1;
+pub const LEGACY_PROTOCOL_VERSION: u8 = 0;
 pub const LAN_DISCOVERY_PORT: u16 = 3479;
 pub const LAN_MULTICAST_ADDR: Ipv4Addr = Ipv4Addr::new(239, 255, 77, 88);
 const UDP_SOCKET_BUF_BYTES: usize = 2 * 1024 * 1024;
@@ -680,11 +682,13 @@ pub enum ControlSignal {
         slot_id: [u8; 8],
         room_id: u32,
         sender_id: u16,
+        version: u8,
     },
     JoinSlot {
         slot_id: [u8; 8],
         sender_id: u16,
         spake2_share: [u8; SPAKE2_SHARE_LEN],
+        version: u8,
     },
     Spake2Reply {
         slot_id: [u8; 8],
@@ -730,6 +734,11 @@ pub enum ControlSignal {
     SlotTaken {
         slot_id: [u8; 8],
     },
+    UpdateNeeded {
+        slot_id: [u8; 8],
+        sender_id: u16,
+        version: u8,
+    },
 }
 
 impl ControlSignal {
@@ -741,21 +750,25 @@ impl ControlSignal {
                 slot_id,
                 room_id,
                 sender_id,
+                version,
             } => {
                 out.push(1);
                 out.extend_from_slice(slot_id);
                 out.extend_from_slice(&room_id.to_be_bytes());
                 out.extend_from_slice(&sender_id.to_be_bytes());
+                out.push(*version);
             }
             Self::JoinSlot {
                 slot_id,
                 sender_id,
                 spake2_share,
+                version,
             } => {
                 out.push(2);
                 out.extend_from_slice(slot_id);
                 out.extend_from_slice(&sender_id.to_be_bytes());
                 out.extend_from_slice(spake2_share);
+                out.push(*version);
             }
             Self::Spake2Reply {
                 slot_id,
@@ -828,6 +841,16 @@ impl ControlSignal {
                 out.push(15);
                 out.extend_from_slice(slot_id);
             }
+            Self::UpdateNeeded {
+                slot_id,
+                sender_id,
+                version,
+            } => {
+                out.push(16);
+                out.extend_from_slice(slot_id);
+                out.extend_from_slice(&sender_id.to_be_bytes());
+                out.push(*version);
+            }
         }
         out
     }
@@ -842,10 +865,12 @@ impl ControlSignal {
                 slot_id.copy_from_slice(&buf[5..13]);
                 let room_id = u32::from_be_bytes([buf[13], buf[14], buf[15], buf[16]]);
                 let sender_id = u16::from_be_bytes([buf[17], buf[18]]);
+                let version = buf.get(19).copied().unwrap_or(LEGACY_PROTOCOL_VERSION);
                 Ok(Self::RegisterSlot {
                     slot_id,
                     room_id,
                     sender_id,
+                    version,
                 })
             }
             2 if buf.len() >= 15 + SPAKE2_SHARE_LEN => {
@@ -854,10 +879,15 @@ impl ControlSignal {
                 slot_id.copy_from_slice(&buf[5..13]);
                 let sender_id = u16::from_be_bytes([buf[13], buf[14]]);
                 spake2_share.copy_from_slice(&buf[15..15 + SPAKE2_SHARE_LEN]);
+                let version = buf
+                    .get(15 + SPAKE2_SHARE_LEN)
+                    .copied()
+                    .unwrap_or(LEGACY_PROTOCOL_VERSION);
                 Ok(Self::JoinSlot {
                     slot_id,
                     sender_id,
                     spake2_share,
+                    version,
                 })
             }
             3 if buf.len() >= 15 + SPAKE2_SHARE_LEN => {
@@ -945,6 +975,16 @@ impl ControlSignal {
                 let mut slot_id = [0u8; 8];
                 slot_id.copy_from_slice(&buf[5..13]);
                 Ok(Self::SlotTaken { slot_id })
+            }
+            16 if buf.len() >= 16 => {
+                let mut slot_id = [0u8; 8];
+                slot_id.copy_from_slice(&buf[5..13]);
+                let sender_id = u16::from_be_bytes([buf[13], buf[14]]);
+                Ok(Self::UpdateNeeded {
+                    slot_id,
+                    sender_id,
+                    version: buf[15],
+                })
             }
             _ => Err(NetError::InvalidControlFrame),
         }
@@ -1394,6 +1434,7 @@ mod tests {
             slot_id,
             sender_id: 2,
             spake2_share: j_share,
+            version: PROTOCOL_VERSION,
         };
         assert_eq!(ControlSignal::decode(&join_sig.encode()).unwrap(), join_sig);
 

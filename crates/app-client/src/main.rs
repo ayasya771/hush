@@ -13,7 +13,7 @@ use core_media::{
 };
 use core_net::{
     bind_lan_discovery_udp, bind_udp_for_target, ControlSignal, MeetingSession, QualityTier,
-    NetProfile, NetworkImpairment, ReceiverTelemetry, RxLinkMonitor, WrongCode, CONTROL_MAGIC, LAN_DISCOVERY_PORT, LAN_MULTICAST_ADDR, TELEMETRY_INTERVAL,
+    NetProfile, NetworkImpairment, ReceiverTelemetry, RxLinkMonitor, WrongCode, CONTROL_MAGIC, LAN_DISCOVERY_PORT, LAN_MULTICAST_ADDR, PROTOCOL_VERSION, TELEMETRY_INTERVAL,
 };
 use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
 use std::cell::RefCell;
@@ -560,6 +560,7 @@ fn register_active_slots(rt: &ActiveRuntime) {
             slot_id,
             room_id: rt.session.room_id,
             sender_id: rt.session.local_sender_id,
+            version: PROTOCOL_VERSION,
         }
         .encode();
         let _ = rt.socket.send_to(&reg, rt.configured_relay);
@@ -570,6 +571,7 @@ fn register_active_slots(rt: &ActiveRuntime) {
             slot_id: org_slot,
             room_id: rt.session.room_id,
             sender_id: rt.session.local_sender_id,
+            version: PROTOCOL_VERSION,
         }
         .encode();
         let _ = rt.socket.send_to(&reg, rt.configured_relay);
@@ -1241,6 +1243,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     slot_id,
                     room_id,
                     sender_id,
+                    version: PROTOCOL_VERSION,
                 }
                 .encode();
                 let _ = socket.send_to(&reg, relay_addr);
@@ -1249,6 +1252,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 slot_id: org_slot,
                 room_id,
                 sender_id,
+                version: PROTOCOL_VERSION,
             }
             .encode();
             let _ = socket.send_to(&org_reg, relay_addr);
@@ -1446,6 +1450,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 slot_id,
                 sender_id,
                 spake2_share: share,
+                version: PROTOCOL_VERSION,
             }
             .encode();
             send_join_everywhere(&socket, relay_addr, &join_msg);
@@ -2701,6 +2706,7 @@ fn try_organizer_rejoin_fallback(rt: &mut ActiveRuntime, now: Instant) -> bool {
         slot_id: org_slot,
         sender_id: rt.session.local_sender_id,
         spake2_share: share,
+        version: PROTOCOL_VERSION,
     }
     .encode();
     send_join_everywhere(&rt.socket, rt.configured_relay, &join_msg);
@@ -2774,11 +2780,22 @@ fn handle_incoming_control(
             slot_id,
             sender_id,
             spake2_share,
+            version,
         } => {
             if sender_id == rt.session.local_sender_id
                 || rt.pending_joiner_handshake.is_some()
                 || !rt.session.accepts_code_attempt(&slot_id)
             {
+                return None;
+            }
+            if version != PROTOCOL_VERSION {
+                let update = ControlSignal::UpdateNeeded {
+                    slot_id,
+                    sender_id,
+                    version: PROTOCOL_VERSION,
+                }
+                .encode();
+                let _ = rt.socket.send_to(&update, src);
                 return None;
             }
             if let Some(existing) = rt.pending_host_handshakes.get(&sender_id)
@@ -3153,6 +3170,22 @@ fn handle_incoming_control(
                     device_key,
                     local_name,
                 );
+            }
+        }
+        ControlSignal::UpdateNeeded {
+            slot_id, version, ..
+        } => {
+            if version != PROTOCOL_VERSION
+                && !rt.joiner_awaiting_host_confirm
+                && let Some((_, expected_slot)) = rt.pending_joiner_handshake
+                && slot_id == expected_slot
+            {
+                let message = if version > PROTOCOL_VERSION {
+                    "Update hush to join this meeting"
+                } else {
+                    "The host needs to update hush"
+                };
+                return Some(message.to_string());
             }
         }
         _ => {}

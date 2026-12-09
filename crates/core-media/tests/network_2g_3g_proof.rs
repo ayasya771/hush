@@ -9,6 +9,7 @@ use core_media::{
 };
 use core_net::{
     ControlSignal, GccRateController, NetProfile, NetworkImpairment, QualityTier, RxLinkMonitor,
+    PROTOCOL_VERSION,
 };
 use std::f64::consts::PI;
 use std::net::SocketAddr;
@@ -44,6 +45,7 @@ fn proof_p384_handshake_survives_2g_gprs_and_edge() {
             slot_id,
             sender_id: 2,
             spake2_share: j_share,
+            version: PROTOCOL_VERSION,
         }
         .encode();
 

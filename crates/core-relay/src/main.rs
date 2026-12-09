@@ -1,5 +1,8 @@
+mod limits;
+
 use core_crypto::{AttemptGuard, MicroSfuHeader, MICRO_SFU_HEADER_LEN};
 use core_net::{bind_relay_udp, ControlSignal, CONTROL_MAGIC};
+use limits::{Limits, SourceGuards};
 use std::collections::HashMap;
 use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
@@ -19,6 +22,7 @@ struct SlotEntry {
     room_id: u32,
     guard: AttemptGuard,
     last_refreshed: Instant,
+    version: u8,
 }
 
 struct RoomState {
@@ -103,6 +107,7 @@ fn main() -> std::io::Result<()> {
 
     let mut slots: HashMap<[u8; 8], SlotEntry> = HashMap::new();
     let mut rooms: HashMap<u32, RoomState> = HashMap::new();
+    let mut guards = SourceGuards::new(Limits::from_env());
     let mut buf = [0u8; 2048];
     let mut last_gc = Instant::now();
 
@@ -112,7 +117,16 @@ fn main() -> std::io::Result<()> {
             let now = Instant::now();
             if len >= 5 && packet[0..4] == CONTROL_MAGIC {
                 if let Ok(sig) = ControlSignal::decode(packet) {
-                    handle_control(&socket, src, sig, &mut slots, &mut rooms, packet, now);
+                    handle_control(
+                        &socket,
+                        src,
+                        sig,
+                        &mut slots,
+                        &mut rooms,
+                        &mut guards,
+                        packet,
+                        now,
+                    );
                 }
             } else if len >= MICRO_SFU_HEADER_LEN
                 && let Ok(hdr) = MicroSfuHeader::from_bytes(packet)
@@ -160,17 +174,20 @@ fn main() -> std::io::Result<()> {
                     .unwrap_or(false);
                 room_alive || !s.registrants.is_empty()
             });
+            guards.recount(slots.values().map(|s| s.host_addr), now);
             last_gc = now;
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_control(
     socket: &UdpSocket,
     src: SocketAddr,
     sig: ControlSignal,
     slots: &mut HashMap<[u8; 8], SlotEntry>,
     rooms: &mut HashMap<u32, RoomState>,
+    guards: &mut SourceGuards,
     raw: &[u8],
     now: Instant,
 ) {
@@ -179,12 +196,14 @@ fn handle_control(
             slot_id,
             room_id,
             sender_id,
+            version,
         } => {
             if let Some(existing) = slots.get_mut(&slot_id)
                 && existing.room_id == room_id
             {
                 existing.host_addr = src;
                 existing.last_refreshed = now;
+                existing.version = version;
                 existing.registrants.insert(sender_id, (src, now));
             } else if slots
                 .get(&slot_id)
@@ -194,6 +213,9 @@ fn handle_control(
                 let _ = socket.send_to(&taken, src);
                 return;
             } else {
+                if !guards.allow_new_slot(src, now) {
+                    return;
+                }
                 let mut registrants = HashMap::new();
                 registrants.insert(sender_id, (src, now));
                 slots.insert(
@@ -205,6 +227,7 @@ fn handle_control(
                         room_id,
                         guard: AttemptGuard::new(),
                         last_refreshed: now,
+                        version,
                     },
                 );
             }
@@ -224,9 +247,23 @@ fn handle_control(
         ControlSignal::JoinSlot {
             slot_id,
             sender_id,
+            version,
             ..
         } => {
+            if !guards.allow_join(src, now) {
+                return;
+            }
             if let Some(entry) = slots.get_mut(&slot_id) {
+                if version != entry.version {
+                    let update = ControlSignal::UpdateNeeded {
+                        slot_id,
+                        sender_id,
+                        version: entry.version,
+                    }
+                    .encode();
+                    let _ = socket.send_to(&update, src);
+                    return;
+                }
                 if entry.guard.check().is_err() {
                     let locked = ControlSignal::SlotLocked { slot_id }.encode();
                     let _ = socket.send_to(&locked, src);
@@ -324,6 +361,17 @@ fn handle_control(
                     let locked = ControlSignal::SlotLocked { slot_id }.encode();
                     let _ = socket.send_to(&locked, joiner_addr);
                 }
+            }
+        }
+        ControlSignal::UpdateNeeded {
+            slot_id, sender_id, ..
+        } => {
+            if let Some(entry) = slots.get_mut(&slot_id)
+                && let Some(&(joiner_addr, broker_addr, _)) = entry.pending_joiners.get(&sender_id)
+                && src == broker_addr
+            {
+                entry.pending_joiners.remove(&sender_id);
+                let _ = socket.send_to(raw, joiner_addr);
             }
         }
         ControlSignal::BurnSlot { slot_id } => {
