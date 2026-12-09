@@ -1,5 +1,9 @@
-use core_crypto::{CONFIRM_MAC_LEN, SPAKE2_SHARE_LEN, WRAPPED_KEY_LEN};
-use core_net::{ControlSignal, LEGACY_PROTOCOL_VERSION, PROTOCOL_VERSION};
+use core_crypto::{CONFIRM_MAC_LEN, MicroSfuHeader, SPAKE2_SHARE_LEN, WRAPPED_KEY_LEN};
+use core_net::chunk::{COOKIE_LEN, Chunk, Route, split_message};
+use core_net::cookie::{COOKIE_CHALLENGE_TYPE, COOKIE_FRAME_LEN, CookieFrame};
+use core_net::relay_link::{RelayLink, route_slot};
+use core_net::{CONTROL_MAGIC, ControlSignal, LEGACY_PROTOCOL_VERSION, PROTOCOL_VERSION};
+use std::cell::RefCell;
 use std::net::{SocketAddr, UdpSocket};
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
@@ -52,31 +56,39 @@ impl Relay {
         }
         let child = command.spawn().expect("the relay binary starts");
         let relay = Self { child, addr };
-        let peer = relay.peer();
-        let ping = ControlSignal::JoinSlot {
-            slot_id: [0xee; 8],
-            sender_id: 0xfffe,
-            spake2_share: [2; SPAKE2_SHARE_LEN],
-            version: PROTOCOL_VERSION,
-        };
+        let peer = relay.unproven_peer();
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
-            peer.send(&ping);
-            if let Some(ControlSignal::SlotExpired { .. }) =
-                peer.recv_within(Duration::from_millis(100))
-            {
+            peer.send_raw(&peer.link.borrow().cookie_request());
+            if peer.recv_frame_within(Duration::from_millis(100)).is_some() {
                 return relay;
             }
         }
         panic!("the relay never answered on {addr}");
     }
 
-    fn peer(&self) -> Peer {
+    fn unproven_peer(&self) -> Peer {
         let socket = UdpSocket::bind("127.0.0.1:0").expect("a local socket");
         Peer {
             socket,
             relay: self.addr,
+            link: RefCell::new(RelayLink::new(self.addr, 0x7000)),
         }
+    }
+
+    fn peer(&self) -> Peer {
+        let peer = self.unproven_peer();
+        let request = peer.link.borrow().cookie_request();
+        peer.send_raw(&request);
+        let challenge = peer
+            .recv_frame_within(WAIT)
+            .expect("an answer to a cookie request");
+        assert_eq!(challenge.len(), request.len());
+        peer.link
+            .borrow_mut()
+            .on_challenge(self.addr, &challenge, Instant::now());
+        assert!(peer.cookie().is_some(), "the peer holds a cookie");
+        peer
     }
 }
 
@@ -90,18 +102,49 @@ impl Drop for Relay {
 struct Peer {
     socket: UdpSocket,
     relay: SocketAddr,
+    link: RefCell<RelayLink>,
 }
 
 impl Peer {
     fn send(&self, signal: &ControlSignal) {
-        self.send_raw(&signal.encode());
+        let datagrams = self
+            .link
+            .borrow_mut()
+            .datagrams(signal, Instant::now())
+            .expect("a message that fits");
+        for datagram in datagrams {
+            self.send_raw(&datagram);
+        }
+    }
+
+    fn send_message(
+        &self,
+        signal: &ControlSignal,
+        message: &[u8],
+        cookie: Option<[u8; COOKIE_LEN]>,
+    ) {
+        let route = Route {
+            slot_id: route_slot(signal),
+            sender_id: self.link.borrow().sender_id(),
+            kind: message[4],
+        };
+        let message_id = 0x4000_0000 | (message.len() as u32);
+        for datagram in
+            split_message(route, message_id, cookie, message).expect("a message that fits")
+        {
+            self.send_raw(&datagram);
+        }
     }
 
     fn send_raw(&self, bytes: &[u8]) {
         self.socket.send_to(bytes, self.relay).expect("local send");
     }
 
-    fn recv_within(&self, limit: Duration) -> Option<ControlSignal> {
+    fn cookie(&self) -> Option<[u8; COOKIE_LEN]> {
+        self.link.borrow().cookie()
+    }
+
+    fn recv_frame_within(&self, limit: Duration) -> Option<Vec<u8>> {
         let deadline = Instant::now() + limit;
         let mut buf = [0u8; 2048];
         loop {
@@ -113,13 +156,30 @@ impl Peer {
                 .set_read_timeout(Some(left))
                 .expect("read timeout");
             match self.socket.recv_from(&mut buf) {
-                Ok((len, from)) if from == self.relay => {
-                    if let Ok(signal) = ControlSignal::decode(&buf[..len]) {
-                        return Some(signal);
-                    }
-                }
+                Ok((len, from)) if from == self.relay => return Some(buf[..len].to_vec()),
                 Ok(_) => {}
                 Err(_) => return None,
+            }
+        }
+    }
+
+    fn recv_within(&self, limit: Duration) -> Option<ControlSignal> {
+        let deadline = Instant::now() + limit;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let frame = self.recv_frame_within(left)?;
+            if let Ok(CookieFrame::Challenge { .. }) = CookieFrame::decode(&frame) {
+                let resend =
+                    self.link
+                        .borrow_mut()
+                        .on_challenge(self.relay, &frame, Instant::now());
+                for datagram in resend {
+                    self.send_raw(&datagram);
+                }
+                continue;
+            }
+            if let Ok(signal) = ControlSignal::decode(&frame) {
+                return Some(signal);
             }
         }
     }
@@ -132,6 +192,12 @@ impl Peer {
     fn expect_silence(&self, what: &str) {
         if let Some(signal) = self.recv_within(QUIET) {
             panic!("{what}: unexpected {signal:?}");
+        }
+    }
+
+    fn expect_no_frame(&self, what: &str) {
+        if let Some(frame) = self.recv_frame_within(QUIET) {
+            panic!("{what}: unexpected {} byte frame", frame.len());
         }
     }
 }
@@ -528,15 +594,20 @@ fn a_joiner_on_another_version_is_told_to_update_and_the_host_never_sees_it() {
 }
 
 #[test]
-fn frames_from_old_apps_count_as_version_zero() {
+fn a_message_without_the_version_byte_still_counts_as_version_zero() {
     let relay = Relay::start();
     let old_host = relay.peer();
-    old_host.send_raw(&without_version(&ControlSignal::RegisterSlot {
+    let old_register = ControlSignal::RegisterSlot {
         slot_id: SLOT,
         room_id: ROOM,
         sender_id: HOST,
         version: LEGACY_PROTOCOL_VERSION,
-    }));
+    };
+    old_host.send_message(
+        &old_register,
+        &without_version(&old_register),
+        old_host.cookie(),
+    );
     sleep(SETTLE);
 
     let new_joiner = relay.peer();
@@ -551,11 +622,85 @@ fn frames_from_old_apps_count_as_version_zero() {
     );
 
     let old_joiner = relay.peer();
-    old_joiner.send_raw(&without_version(&join_at(70, LEGACY_PROTOCOL_VERSION)));
+    let old_join = join_at(70, LEGACY_PROTOCOL_VERSION);
+    old_joiner.send_message(&old_join, &without_version(&old_join), old_joiner.cookie());
     assert_eq!(
         old_host.expect("an old join forwarded to the old host"),
-        join_at(70, LEGACY_PROTOCOL_VERSION)
+        old_join
     );
+}
+
+#[test]
+fn apps_that_send_bare_frames_are_told_to_update_and_get_nothing_else() {
+    let relay = Relay::start();
+    let host = registered_host(&relay);
+    let old_app = relay.unproven_peer();
+
+    for version in [
+        LEGACY_PROTOCOL_VERSION,
+        PROTOCOL_VERSION - 1,
+        PROTOCOL_VERSION + 1,
+    ] {
+        old_app.send_raw(&join_at(80, version).encode());
+        assert_eq!(
+            old_app.expect("the update answer to a bare join"),
+            ControlSignal::UpdateNeeded {
+                slot_id: SLOT,
+                sender_id: 80,
+                version: PROTOCOL_VERSION,
+            }
+        );
+    }
+    old_app.send_raw(&without_version(&join_at(81, LEGACY_PROTOCOL_VERSION)));
+    assert_eq!(
+        old_app.expect("the update answer to a join without a version"),
+        ControlSignal::UpdateNeeded {
+            slot_id: SLOT,
+            sender_id: 81,
+            version: PROTOCOL_VERSION,
+        }
+    );
+    host.expect_silence("a bare join from an old app");
+
+    old_app.send_raw(&join(82).encode());
+    old_app.expect_no_frame("a bare join at the current version");
+    host.expect_silence("a bare join at the current version");
+
+    old_app.send_raw(&reply(JOINER, 0x66).encode());
+    old_app.send_raw(&ControlSignal::BurnSlot { slot_id: SLOT }.encode());
+    for version in [
+        LEGACY_PROTOCOL_VERSION,
+        PROTOCOL_VERSION - 1,
+        PROTOCOL_VERSION,
+    ] {
+        old_app.send_raw(
+            &ControlSignal::RegisterSlot {
+                slot_id: numbered_slot(0xd0, u16::from(version)),
+                room_id: ROOM ^ 0x100,
+                sender_id: HOST,
+                version,
+            }
+            .encode(),
+        );
+    }
+    old_app.expect_no_frame("bare frames other than joins");
+    sleep(SETTLE);
+
+    let joiner = relay.peer();
+    for version in [
+        LEGACY_PROTOCOL_VERSION,
+        PROTOCOL_VERSION - 1,
+        PROTOCOL_VERSION,
+    ] {
+        let slot_id = numbered_slot(0xd0, u16::from(version));
+        joiner.send(&join_to(slot_id, 83));
+        assert_eq!(
+            joiner.expect("no slot from a bare registration"),
+            ControlSignal::SlotExpired { slot_id }
+        );
+    }
+    let still_open = pending_joiner(&relay, &host, JOINER);
+    still_open.expect_silence("the slot after a bare burn");
 }
 
 #[test]
@@ -601,7 +746,7 @@ fn one_address_runs_out_of_joins_and_stays_out() {
         answered += 1;
     }
     assert!(
-        (100..200).contains(&answered),
+        (100..=200).contains(&answered),
         "{answered} joins answered out of a budget of 200"
     );
 
@@ -684,4 +829,224 @@ fn the_live_slot_cap_frees_up_when_a_slot_goes_away() {
         host.expect("a join at the slot opened after the burn"),
         ControlSignal::JoinSlot { sender_id: 299, .. }
     ));
+}
+
+fn media(sender_id: u16, seq_num: u32) -> Vec<u8> {
+    let mut packet = MicroSfuHeader {
+        room_id: ROOM,
+        sender_id,
+        stream_tier: 0,
+        media_kind: 1,
+        seq_num,
+    }
+    .to_bytes()
+    .to_vec();
+    packet.resize(packet.len() + 48, 0xee);
+    packet
+}
+
+fn admitted_pair(relay: &Relay) -> (Peer, Peer) {
+    let host = registered_host(relay);
+    let joiner = answered_joiner(relay, &host, JOINER);
+    joiner.send(&key_confirm(JOINER, 0x22));
+    assert!(matches!(
+        host.expect("the key confirm"),
+        ControlSignal::KeyConfirm { .. }
+    ));
+    host.send(&host_confirm(JOINER, 0x33));
+    assert_eq!(
+        joiner.expect("the host confirm"),
+        host_confirm(JOINER, 0x33)
+    );
+    (host, joiner)
+}
+
+#[test]
+fn a_chunk_without_a_cookie_is_challenged_and_not_acted_on_until_it_is_resent() {
+    let relay = Relay::start();
+    let newcomer = relay.unproven_peer();
+    newcomer.send(&register_at(SLOT, ROOM));
+    let frame = newcomer
+        .recv_frame_within(WAIT)
+        .expect("a challenge for a chunk without a cookie");
+    assert_eq!(frame.len(), COOKIE_FRAME_LEN);
+    assert_eq!(frame[..4], CONTROL_MAGIC);
+    assert_eq!(frame[4], COOKIE_CHALLENGE_TYPE);
+    let Ok(CookieFrame::Challenge {
+        slot_id, sender_id, ..
+    }) = CookieFrame::decode(&frame)
+    else {
+        panic!("not a challenge");
+    };
+    assert_eq!(slot_id, SLOT);
+    assert_eq!(sender_id, newcomer.link.borrow().sender_id());
+
+    let early = relay.peer();
+    early.send(&join(40));
+    assert_eq!(
+        early.expect("no slot from an unproven address"),
+        ControlSignal::SlotExpired { slot_id: SLOT }
+    );
+
+    let resend = newcomer
+        .link
+        .borrow_mut()
+        .on_challenge(relay.addr, &frame, Instant::now());
+    assert_eq!(resend.len(), 1);
+    for datagram in resend {
+        newcomer.send_raw(&datagram);
+    }
+    sleep(SETTLE);
+    let joiner = relay.peer();
+    joiner.send(&join(JOINER));
+    assert!(matches!(
+        newcomer.expect("the join once the address is proven"),
+        ControlSignal::JoinSlot {
+            sender_id: JOINER,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_cookie_only_works_from_the_address_it_was_given_to() {
+    let relay = Relay::start();
+    let owner = relay.peer();
+    let register = register_at(SLOT, ROOM);
+    let thief = relay.unproven_peer();
+    for cookie in [owner.cookie(), Some([0x42; COOKIE_LEN])] {
+        thief.send_message(&register, &register.encode(), cookie);
+        let frame = thief
+            .recv_frame_within(WAIT)
+            .expect("a challenge for a cookie from elsewhere");
+        assert!(matches!(
+            CookieFrame::decode(&frame),
+            Ok(CookieFrame::Challenge { .. })
+        ));
+    }
+    sleep(SETTLE);
+    let joiner = relay.peer();
+    joiner.send(&join(JOINER));
+    assert_eq!(
+        joiner.expect("no slot from a borrowed or made-up cookie"),
+        ControlSignal::SlotExpired { slot_id: SLOT }
+    );
+
+    owner.send(&register);
+    sleep(SETTLE);
+    let second = relay.peer();
+    second.send(&join(31));
+    assert!(matches!(
+        owner.expect("the join at the cookie's own address"),
+        ControlSignal::JoinSlot { sender_id: 31, .. }
+    ));
+}
+
+#[test]
+fn the_relay_never_answers_with_more_bytes_than_it_got() {
+    let relay = Relay::start();
+    let stranger = relay.unproven_peer();
+    let burn = ControlSignal::BurnSlot { slot_id: SLOT };
+    let stub = [
+        CONTROL_MAGIC[0],
+        CONTROL_MAGIC[1],
+        CONTROL_MAGIC[2],
+        CONTROL_MAGIC[3],
+        5,
+    ];
+    stranger.send_message(&burn, &stub, None);
+    stranger.expect_no_frame("a 30 byte chunk without a cookie");
+    let mut short_request = stranger.link.borrow().cookie_request();
+    short_request.pop();
+    stranger.send_raw(&short_request);
+    stranger.expect_no_frame("a cookie request one byte short");
+
+    let request = stranger.link.borrow().cookie_request();
+    stranger.send_raw(&request);
+    let answer = stranger
+        .recv_frame_within(WAIT)
+        .expect("an answer to a whole request");
+    assert!(answer.len() <= request.len());
+
+    for signal in [
+        register_at(SLOT, ROOM),
+        join(JOINER),
+        burn,
+        ControlSignal::PunchProbe {
+            room_id: ROOM,
+            sender_id: HOST,
+        },
+    ] {
+        let datagrams = RelayLink::new(relay.addr, 0x7001)
+            .datagrams(&signal, Instant::now())
+            .expect("a message that fits");
+        for datagram in &datagrams {
+            stranger.send_raw(datagram);
+            let challenge = stranger
+                .recv_frame_within(WAIT)
+                .expect("a challenge for a chunk without a cookie");
+            assert!(challenge.len() <= datagram.len(), "{signal:?}");
+        }
+    }
+}
+
+#[test]
+fn media_only_flows_between_members_and_never_makes_one() {
+    let relay = Relay::start();
+    let (host, joiner) = admitted_pair(&relay);
+
+    let from_joiner = media(JOINER, 1);
+    joiner.send_raw(&from_joiner);
+    assert_eq!(host.recv_frame_within(WAIT), Some(from_joiner));
+    let from_host = media(HOST, 2);
+    host.send_raw(&from_host);
+    assert_eq!(joiner.recv_frame_within(WAIT), Some(from_host));
+
+    let outsider = relay.peer();
+    outsider.send_raw(&media(0x0bad, 3));
+    host.expect_no_frame("media from an address that never joined");
+    joiner.expect_no_frame("media from an address that never joined");
+    let after_outsider = media(HOST, 4);
+    host.send_raw(&after_outsider);
+    assert_eq!(joiner.recv_frame_within(WAIT), Some(after_outsider));
+    outsider.expect_no_frame("room media for an address that only sent media");
+
+    let impostor = relay.peer();
+    impostor.send_raw(&media(JOINER, 5));
+    host.expect_no_frame("media with the joiner's id from another address");
+    let after_impostor = media(HOST, 6);
+    host.send_raw(&after_impostor);
+    assert_eq!(
+        joiner.recv_frame_within(WAIT),
+        Some(after_impostor),
+        "the joiner keeps its place"
+    );
+    impostor.expect_no_frame("room media for an impostor");
+}
+
+#[test]
+fn a_message_in_two_chunks_is_put_back_together() {
+    let relay = Relay::start();
+    let host = registered_host(&relay);
+    let joiner = relay.peer();
+    let whole = join(JOINER);
+    let mut padded = whole.encode();
+    padded.resize(padded.len() + 1_400, 0x99);
+    let route = Route {
+        slot_id: SLOT,
+        sender_id: joiner.link.borrow().sender_id(),
+        kind: padded[4],
+    };
+    let halves = split_message(route, 9, joiner.cookie(), &padded).expect("two chunks");
+    assert_eq!(halves.len(), 2);
+    assert!(halves.iter().all(|half| Chunk::decode(half).is_ok()));
+
+    joiner.send_raw(&halves[1]);
+    host.expect_no_frame("half of a message");
+    joiner.send_raw(&halves[0]);
+    assert_eq!(
+        host.recv_frame_within(WAIT),
+        Some(whole.encode()),
+        "the host gets the join without the padding"
+    );
 }

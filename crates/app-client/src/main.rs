@@ -15,6 +15,8 @@ use core_net::{
     bind_lan_discovery_udp, bind_udp_for_target, ControlSignal, MeetingSession, QualityTier,
     NetProfile, NetworkImpairment, ReceiverTelemetry, RxLinkMonitor, WrongCode, CONTROL_MAGIC, LAN_DISCOVERY_PORT, LAN_MULTICAST_ADDR, PROTOCOL_VERSION, TELEMETRY_INTERVAL,
 };
+use core_net::cookie::COOKIE_CHALLENGE_TYPE;
+use core_net::relay_link::RelayLink;
 use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -48,30 +50,6 @@ struct LocalProfile {
     name: String,
     device_key: [u8; 32],
     dark_mode: bool,
-}
-
-fn encode_hex_32(bytes: &[u8; 32]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(64);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0F) as usize] as char);
-    }
-    out
-}
-
-fn decode_hex_32(s: &str) -> Option<[u8; 32]> {
-    let bytes = s.trim().as_bytes();
-    if bytes.len() != 64 {
-        return None;
-    }
-    let mut out = [0u8; 32];
-    for i in 0..32 {
-        let hi = (bytes[i * 2] as char).to_digit(16)? as u8;
-        let lo = (bytes[i * 2 + 1] as char).to_digit(16)? as u8;
-        out[i] = (hi << 4) | lo;
-    }
-    Some(out)
 }
 
 fn generate_device_key() -> [u8; 32] {
@@ -109,12 +87,7 @@ fn profile_file_path() -> PathBuf {
 fn save_local_profile(profile: &LocalProfile) {
     let sanitized_name = profile.name.replace(['\r', '\n'], " ");
     let theme_str = if profile.dark_mode { "dark" } else { "light" };
-    let content = format!(
-        "name={}\ndevice_key={}\ntheme={}\n",
-        sanitized_name,
-        encode_hex_32(&profile.device_key),
-        theme_str
-    );
+    let content = format!("name={sanitized_name}\ntheme={theme_str}\n");
     let _ = fs::write(profile_file_path(), content);
 }
 
@@ -152,7 +125,6 @@ fn is_default_placeholder_name(s: &str) -> bool {
 
 fn load_or_init_local_profile() -> LocalProfile {
     let mut name = String::new();
-    let mut device_key = None;
     let mut dark_mode = false;
 
     if let Ok(raw) = fs::read_to_string(profile_file_path()) {
@@ -162,8 +134,6 @@ fn load_or_init_local_profile() -> LocalProfile {
                 if !is_default_placeholder_name(trimmed) {
                     name = trimmed.chars().take(32).collect();
                 }
-            } else if let Some(v) = line.strip_prefix("device_key=") {
-                device_key = decode_hex_32(v);
             } else if let Some(v) = line.strip_prefix("theme=") {
                 dark_mode = v.trim().eq_ignore_ascii_case("dark");
             }
@@ -172,7 +142,7 @@ fn load_or_init_local_profile() -> LocalProfile {
 
     let profile = LocalProfile {
         name,
-        device_key: device_key.unwrap_or_else(generate_device_key),
+        device_key: generate_device_key(),
         dark_mode,
     };
     save_local_profile(&profile);
@@ -248,6 +218,7 @@ struct ActiveRuntime {
     socket: UdpSocket,
     lan_socket: Option<UdpSocket>,
     configured_relay: SocketAddr,
+    relay_link: RefCell<RelayLink>,
     relay_addr: SocketAddr,
     has_relay_peers: bool,
     direct_peers: HashMap<u16, SocketAddr>,
@@ -332,6 +303,13 @@ struct ActiveRuntime {
     code_copied_until: Option<Instant>,
     last_ui_sync: Instant,
     ui_dirty: bool,
+    copied_codes: Vec<String>,
+}
+
+impl Drop for ActiveRuntime {
+    fn drop(&mut self) {
+        clear_copied_codes(&self.copied_codes);
+    }
 }
 
 fn random_u32() -> u32 {
@@ -354,12 +332,80 @@ fn decoded_to_slint_image(frame: DecodedRgbaFrame) -> Image {
 
 fn copy_text_to_clipboard(text: &str) {
     if let Ok(mut cb) = arboard::Clipboard::new() {
-        let _ = cb.set_text(text.to_owned());
+        let _ = set_private_clipboard_text(&mut cb, text);
     }
 }
 
-fn send_join_everywhere(socket: &UdpSocket, relay_addr: SocketAddr, raw: &[u8]) {
-    let _ = socket.send_to(raw, relay_addr);
+#[cfg(windows)]
+fn set_private_clipboard_text(
+    cb: &mut arboard::Clipboard,
+    text: &str,
+) -> Result<(), arboard::Error> {
+    use arboard::SetExtWindows;
+    cb.set().exclude_from_monitoring().text(text)
+}
+
+#[cfg(target_os = "macos")]
+fn set_private_clipboard_text(
+    cb: &mut arboard::Clipboard,
+    text: &str,
+) -> Result<(), arboard::Error> {
+    use arboard::SetExtApple;
+    cb.set().exclude_from_history().text(text)
+}
+
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))
+))]
+fn set_private_clipboard_text(
+    cb: &mut arboard::Clipboard,
+    text: &str,
+) -> Result<(), arboard::Error> {
+    use arboard::SetExtLinux;
+    cb.set().exclude_from_history().text(text)
+}
+
+fn clear_copied_codes(codes: &[String]) {
+    if codes.is_empty() {
+        return;
+    }
+    if let Ok(mut cb) = arboard::Clipboard::new()
+        && let Ok(current) = cb.get_text()
+        && codes.contains(&current)
+    {
+        let _ = cb.clear();
+    }
+}
+
+fn send_through_relay(socket: &UdpSocket, relay_link: &RefCell<RelayLink>, signal: &ControlSignal) {
+    let mut link = relay_link.borrow_mut();
+    let relay = link.relay();
+    if let Ok(datagrams) = link.datagrams(signal, Instant::now()) {
+        for datagram in datagrams {
+            let _ = socket.send_to(&datagram, relay);
+        }
+    }
+}
+
+fn send_control(
+    socket: &UdpSocket,
+    relay_link: &RefCell<RelayLink>,
+    signal: &ControlSignal,
+    dst: SocketAddr,
+) {
+    let relay = relay_link.borrow().relay();
+    if dst == relay {
+        send_through_relay(socket, relay_link, signal);
+    } else {
+        let _ = socket.send_to(&signal.encode(), dst);
+    }
+}
+
+fn send_join_everywhere(socket: &UdpSocket, relay_link: &RefCell<RelayLink>, raw: &[u8]) {
+    if let Ok(join) = ControlSignal::decode(raw) {
+        send_through_relay(socket, relay_link, &join);
+    }
     let mcast = SocketAddr::from((LAN_MULTICAST_ADDR, LAN_DISCOVERY_PORT));
     let bcast = SocketAddr::from((Ipv4Addr::BROADCAST, LAN_DISCOVERY_PORT));
     let _ = socket.send_to(raw, mcast);
@@ -561,9 +607,8 @@ fn register_active_slots(rt: &ActiveRuntime) {
             room_id: rt.session.room_id,
             sender_id: rt.session.local_sender_id,
             version: PROTOCOL_VERSION,
-        }
-        .encode();
-        let _ = rt.socket.send_to(&reg, rt.configured_relay);
+        };
+        send_through_relay(&rt.socket, &rt.relay_link, &reg);
     }
 
     if let Some(org_slot) = rt.session.organizer_rejoin_slot_id() {
@@ -572,15 +617,14 @@ fn register_active_slots(rt: &ActiveRuntime) {
             room_id: rt.session.room_id,
             sender_id: rt.session.local_sender_id,
             version: PROTOCOL_VERSION,
-        }
-        .encode();
-        let _ = rt.socket.send_to(&reg, rt.configured_relay);
+        };
+        send_through_relay(&rt.socket, &rt.relay_link, &reg);
     }
 }
 
 fn retire_initial_code(rt: &ActiveRuntime, ui: &AppWindow, slot_id: [u8; 8]) {
-    let burn = ControlSignal::BurnSlot { slot_id }.encode();
-    let _ = rt.socket.send_to(&burn, rt.configured_relay);
+    let burn = ControlSignal::BurnSlot { slot_id };
+    send_through_relay(&rt.socket, &rt.relay_link, &burn);
     ui.set_initial_pin("".into());
 }
 
@@ -593,8 +637,8 @@ fn replace_initial_code(rt: &mut ActiveRuntime, ui: &AppWindow, device_key: &[u8
         }
         return;
     };
-    let burn = ControlSignal::BurnSlot { slot_id: old_slot }.encode();
-    let _ = rt.socket.send_to(&burn, rt.configured_relay);
+    let burn = ControlSignal::BurnSlot { slot_id: old_slot };
+    send_through_relay(&rt.socket, &rt.relay_link, &burn);
     if let Some(pin) = rt
         .session
         .initial_pin()
@@ -604,8 +648,8 @@ fn replace_initial_code(rt: &mut ActiveRuntime, ui: &AppWindow, device_key: &[u8
         if let Some(old_org) = old_org_slot
             && old_org != org_slot
         {
-            let burn_org = ControlSignal::BurnSlot { slot_id: old_org }.encode();
-            let _ = rt.socket.send_to(&burn_org, rt.configured_relay);
+            let burn_org = ControlSignal::BurnSlot { slot_id: old_org };
+            send_through_relay(&rt.socket, &rt.relay_link, &burn_org);
         }
         rt.session.set_organizer_rejoin(org_slot, org_secret);
         ui.set_initial_pin(pin.as_str().into());
@@ -1238,24 +1282,23 @@ fn main() -> Result<(), slint::PlatformError> {
                 MeetingSession::new_waiting_with_pin(room_id, sender_id, fresh_pin, now);
             session.set_organizer_rejoin(org_slot, org_secret);
 
+            let relay_link = RefCell::new(RelayLink::new(relay_addr, sender_id));
             if let Some(slot_id) = session.initial_slot_id() {
                 let reg = ControlSignal::RegisterSlot {
                     slot_id,
                     room_id,
                     sender_id,
                     version: PROTOCOL_VERSION,
-                }
-                .encode();
-                let _ = socket.send_to(&reg, relay_addr);
+                };
+                send_through_relay(&socket, &relay_link, &reg);
             }
             let org_reg = ControlSignal::RegisterSlot {
                 slot_id: org_slot,
                 room_id,
                 sender_id,
                 version: PROTOCOL_VERSION,
-            }
-            .encode();
-            let _ = socket.send_to(&org_reg, relay_addr);
+            };
+            send_through_relay(&socket, &relay_link, &org_reg);
 
             mic_flag.store(false, Ordering::Relaxed);
             cam_flag.store(false, Ordering::Relaxed);
@@ -1286,6 +1329,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 socket,
                 lan_socket,
                 configured_relay: relay_addr,
+                relay_link,
                 relay_addr,
                 has_relay_peers: false,
                 direct_peers: HashMap::new(),
@@ -1370,6 +1414,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 code_copied_until: None,
                 last_ui_sync: now,
                 ui_dirty: true,
+                copied_codes: Vec::new(),
             };
             sync_layout_models(
                 &mut rt,
@@ -1453,7 +1498,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 version: PROTOCOL_VERSION,
             }
             .encode();
-            send_join_everywhere(&socket, relay_addr, &join_msg);
+            let relay_link = RefCell::new(RelayLink::new(relay_addr, sender_id));
+            send_join_everywhere(&socket, &relay_link, &join_msg);
 
             mic_flag.store(false, Ordering::Relaxed);
             cam_flag.store(false, Ordering::Relaxed);
@@ -1475,6 +1521,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 socket,
                 lan_socket: None,
                 configured_relay: relay_addr,
+                relay_link,
                 relay_addr,
                 has_relay_peers: false,
                 direct_peers: HashMap::new(),
@@ -1559,6 +1606,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 code_copied_until: None,
                 last_ui_sync: now,
                 ui_dirty: true,
+                copied_codes: Vec::new(),
             });
         });
     }
@@ -1569,14 +1617,19 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_copy_active_code(move || {
             if let Some(ui) = ui_weak.upgrade() {
                 let mutual = ui.get_mutual_pin();
-                if !mutual.is_empty() {
-                    copy_text_to_clipboard(mutual.as_str());
+                let code = if mutual.is_empty() {
+                    ui.get_initial_pin()
                 } else {
-                    copy_text_to_clipboard(ui.get_initial_pin().as_str());
-                }
+                    mutual
+                };
+                copy_text_to_clipboard(code.as_str());
                 ui.set_code_copied(true);
                 if let Some(rt) = runtime_ref.borrow_mut().as_mut() {
                     rt.code_copied_until = Some(Instant::now() + Duration::from_millis(1_400));
+                    let copied = code.to_string();
+                    if !rt.copied_codes.contains(&copied) {
+                        rt.copied_codes.push(copied);
+                    }
                 }
             }
         });
@@ -1894,16 +1947,16 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
                 if rt.remote_order.is_empty() {
                     if let Some(slot_id) = rt.session.initial_slot_id() {
-                        let burn = ControlSignal::BurnSlot { slot_id }.encode();
-                        let _ = rt.socket.send_to(&burn, rt.configured_relay);
+                        let burn = ControlSignal::BurnSlot { slot_id };
+                        send_through_relay(&rt.socket, &rt.relay_link, &burn);
                     }
                     if let Some(slot_id) = rt.session.mutual_slot_id() {
-                        let burn = ControlSignal::BurnSlot { slot_id }.encode();
-                        let _ = rt.socket.send_to(&burn, rt.configured_relay);
+                        let burn = ControlSignal::BurnSlot { slot_id };
+                        send_through_relay(&rt.socket, &rt.relay_link, &burn);
                     }
                     if let Some(slot_id) = rt.session.organizer_rejoin_slot_id() {
-                        let burn = ControlSignal::BurnSlot { slot_id }.encode();
-                        let _ = rt.socket.send_to(&burn, rt.configured_relay);
+                        let burn = ControlSignal::BurnSlot { slot_id };
+                        send_through_relay(&rt.socket, &rt.relay_link, &burn);
                     }
                 }
             }
@@ -1957,7 +2010,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     && elapsed >= JOIN_RETRY_AFTER
                 {
                     if let Some(ref raw) = rt.pending_join_raw {
-                        send_join_everywhere(&rt.socket, rt.configured_relay, raw);
+                        send_join_everywhere(&rt.socket, &rt.relay_link, raw);
                     }
                     rt.join_retried = true;
                 }
@@ -1997,7 +2050,12 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
                 let len = pkt.len();
                 if len >= 5 && pkt[0..4] == CONTROL_MAGIC {
-                    if let Ok(sig) = ControlSignal::decode(&pkt) {
+                    if pkt[4] == COOKIE_CHALLENGE_TYPE {
+                        let resend = rt.relay_link.borrow_mut().on_challenge(src, &pkt, now);
+                        for datagram in resend {
+                            let _ = rt.socket.send_to(&datagram, rt.configured_relay);
+                        }
+                    } else if let Ok(sig) = ControlSignal::decode(&pkt) {
                         let (local_name, dev_key) = {
                             let p = profile_ref.borrow();
                             (p.name.clone(), p.device_key)
@@ -2213,8 +2271,8 @@ fn main() -> Result<(), slint::PlatformError> {
 
                         if let Ok(Some(old_slot)) = rt.session.sync_epoch(peer_epoch, now) {
                             if is_slot_leader(rt) {
-                                let burn = ControlSignal::BurnSlot { slot_id: old_slot }.encode();
-                                let _ = rt.socket.send_to(&burn, rt.configured_relay);
+                                let burn = ControlSignal::BurnSlot { slot_id: old_slot };
+                                send_through_relay(&rt.socket, &rt.relay_link, &burn);
                             }
                             register_active_slots(rt);
                         }
@@ -2387,8 +2445,8 @@ fn main() -> Result<(), slint::PlatformError> {
 
                 let leader_now = is_slot_leader(rt);
                 if let Ok(Some(old_slot)) = rt.session.tick(now, leader_now) {
-                    let burn = ControlSignal::BurnSlot { slot_id: old_slot }.encode();
-                    let _ = rt.socket.send_to(&burn, rt.configured_relay);
+                    let burn = ControlSignal::BurnSlot { slot_id: old_slot };
+                    send_through_relay(&rt.socket, &rt.relay_link, &burn);
                     register_active_slots(rt);
                     let (cam_live, scr_live) = local_media_flags(rt, cam_on, sharing);
                     let p = profile_ref.borrow();
@@ -2709,7 +2767,7 @@ fn try_organizer_rejoin_fallback(rt: &mut ActiveRuntime, now: Instant) -> bool {
         version: PROTOCOL_VERSION,
     }
     .encode();
-    send_join_everywhere(&rt.socket, rt.configured_relay, &join_msg);
+    send_join_everywhere(&rt.socket, &rt.relay_link, &join_msg);
     rt.pending_joiner_handshake = Some((spake2, org_slot));
     rt.joiner_awaiting_host_confirm = false;
     rt.pending_join_raw = Some(join_msg);
@@ -2793,9 +2851,8 @@ fn handle_incoming_control(
                     slot_id,
                     sender_id,
                     version: PROTOCOL_VERSION,
-                }
-                .encode();
-                let _ = rt.socket.send_to(&update, src);
+                };
+                send_control(&rt.socket, &rt.relay_link, &update, src);
                 return None;
             }
             if let Some(existing) = rt.pending_host_handshakes.get(&sender_id)
@@ -2806,9 +2863,8 @@ fn handle_incoming_control(
                     slot_id,
                     sender_id,
                     spake2_share: existing.reply_share,
-                }
-                .encode();
-                let _ = rt.socket.send_to(&reply, src);
+                };
+                send_control(&rt.socket, &rt.relay_link, &reply, src);
                 return None;
             }
 
@@ -2840,9 +2896,8 @@ fn handle_incoming_control(
                 slot_id,
                 sender_id,
                 spake2_share: reply_share,
-            }
-            .encode();
-            let _ = rt.socket.send_to(&reply, src);
+            };
+            send_control(&rt.socket, &rt.relay_link, &reply, src);
             rt.pending_host_handshakes.insert(
                 sender_id,
                 PendingHostHandshake {
@@ -2881,9 +2936,8 @@ fn handle_incoming_control(
                 slot_id,
                 sender_id: rt.session.local_sender_id,
                 mac: joiner_mac,
-            }
-            .encode();
-            let _ = rt.socket.send_to(&confirm, src);
+            };
+            send_control(&rt.socket, &rt.relay_link, &confirm, src);
             rt.pending_joiner_handshake = Some((hs, slot_id));
         }
         ControlSignal::KeyConfirm {
@@ -2939,17 +2993,15 @@ fn handle_incoming_control(
                         participant_count: rt.session.participant_count() as u16,
                         host_mac: pending.host_mac,
                         wrapped_room_key,
-                    }
-                    .encode();
-                    let _ = rt.socket.send_to(&confirm, src);
+                    };
+                    send_control(&rt.socket, &rt.relay_link, &confirm, src);
                 }
 
                 if let Some(old_init_slot) = burned_initial {
                     let burn = ControlSignal::BurnSlot {
                         slot_id: old_init_slot,
-                    }
-                    .encode();
-                    let _ = rt.socket.send_to(&burn, rt.configured_relay);
+                    };
+                    send_through_relay(&rt.socket, &rt.relay_link, &burn);
                 }
 
                 register_active_slots(rt);
@@ -2967,12 +3019,11 @@ fn handle_incoming_control(
                 let probe = ControlSignal::PunchProbe {
                     room_id: rt.session.room_id,
                     sender_id: rt.session.local_sender_id,
-                }
-                .encode();
-                let _ = rt.socket.send_to(&probe, src);
+                };
+                send_control(&rt.socket, &rt.relay_link, &probe, src);
             } else {
-                let fail = ControlSignal::AuthFailed { slot_id, sender_id }.encode();
-                let _ = rt.socket.send_to(&fail, src);
+                let fail = ControlSignal::AuthFailed { slot_id, sender_id };
+                send_control(&rt.socket, &rt.relay_link, &fail, src);
                 match rt.session.record_wrong_code(slot_id) {
                     WrongCode::ReplaceCode => replace_initial_code(rt, ui, device_key),
                     WrongCode::Retired if rt.session.initial_slot_id() == Some(slot_id) => {
@@ -3069,9 +3120,8 @@ fn handle_incoming_control(
                 let ack = ControlSignal::PunchAck {
                     room_id,
                     sender_id: rt.session.local_sender_id,
-                }
-                .encode();
-                let _ = rt.socket.send_to(&ack, src);
+                };
+                send_control(&rt.socket, &rt.relay_link, &ack, src);
             } else {
                 return Some("Meeting ended".to_string());
             }
@@ -3105,9 +3155,8 @@ fn handle_incoming_control(
             let ack = ControlSignal::PunchAck {
                 room_id: rt.session.room_id,
                 sender_id: rt.session.local_sender_id,
-            }
-            .encode();
-            let _ = rt.socket.send_to(&ack, src);
+            };
+            send_control(&rt.socket, &rt.relay_link, &ack, src);
         }
         ControlSignal::PunchAck { sender_id, .. } => {
             if sender_id == rt.session.local_sender_id {

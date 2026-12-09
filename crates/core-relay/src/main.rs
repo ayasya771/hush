@@ -1,7 +1,10 @@
 mod limits;
 
 use core_crypto::{AttemptGuard, MicroSfuHeader, MICRO_SFU_HEADER_LEN};
-use core_net::{bind_relay_udp, ControlSignal, CONTROL_MAGIC};
+use core_net::chunk::{CHUNK_FRAME_TYPE, Chunk, Reassembler};
+use core_net::cookie::{COOKIE_FRAME_LEN, COOKIE_REQUEST_TYPE, CookieFrame, CookieJar};
+use core_net::relay_link::RELAY_COOKIE_SCOPE;
+use core_net::{CONTROL_MAGIC, ControlSignal, PROTOCOL_VERSION, bind_relay_udp};
 use limits::{Limits, SourceGuards};
 use std::collections::HashMap;
 use std::net::{SocketAddr, UdpSocket};
@@ -108,6 +111,8 @@ fn main() -> std::io::Result<()> {
     let mut slots: HashMap<[u8; 8], SlotEntry> = HashMap::new();
     let mut rooms: HashMap<u32, RoomState> = HashMap::new();
     let mut guards = SourceGuards::new(Limits::from_env());
+    let jar = CookieJar::new(Instant::now()).map_err(|e| std::io::Error::other(e.to_string()))?;
+    let mut reassembler = Reassembler::default();
     let mut buf = [0u8; 2048];
     let mut last_gc = Instant::now();
 
@@ -116,7 +121,10 @@ fn main() -> std::io::Result<()> {
             let packet = &buf[..len];
             let now = Instant::now();
             if len >= 5 && packet[0..4] == CONTROL_MAGIC {
-                if let Ok(sig) = ControlSignal::decode(packet) {
+                if let Some(message) = admit(&socket, &jar, &mut reassembler, src, packet, now)
+                    && let Ok(sig) = ControlSignal::decode(&message)
+                {
+                    let canonical = sig.encode();
                     handle_control(
                         &socket,
                         src,
@@ -124,22 +132,18 @@ fn main() -> std::io::Result<()> {
                         &mut slots,
                         &mut rooms,
                         &mut guards,
-                        packet,
+                        &canonical,
                         now,
                     );
                 }
             } else if len >= MICRO_SFU_HEADER_LEN
                 && let Ok(hdr) = MicroSfuHeader::from_bytes(packet)
                 && let Some(room) = rooms.get_mut(&hdr.room_id)
+                && let Some(sender) = room.members.get_mut(&hdr.sender_id)
+                && sender.addr == src
             {
+                sender.last_seen = now;
                 room.last_active = now;
-                room.members.insert(
-                    hdr.sender_id,
-                    MemberEntry {
-                        addr: src,
-                        last_seen: now,
-                    },
-                );
                 for (&member_id, member) in &room.members {
                     if member_id != hdr.sender_id
                         && now.duration_since(member.last_seen) < Duration::from_secs(15)
@@ -175,9 +179,84 @@ fn main() -> std::io::Result<()> {
                 room_alive || !s.registrants.is_empty()
             });
             guards.recount(slots.values().map(|s| s.host_addr), now);
+            reassembler.expire(now);
             last_gc = now;
         }
     }
+}
+
+fn admit(
+    socket: &UdpSocket,
+    jar: &CookieJar,
+    reassembler: &mut Reassembler,
+    src: SocketAddr,
+    packet: &[u8],
+    now: Instant,
+) -> Option<Vec<u8>> {
+    match packet[4] {
+        CHUNK_FRAME_TYPE => {
+            let chunk = Chunk::decode(packet).ok()?;
+            let proven = chunk
+                .cookie
+                .is_some_and(|cookie| jar.verify(&cookie, src, &RELAY_COOKIE_SCOPE, now));
+            if proven {
+                return reassembler.accept(src, chunk, now);
+            }
+            if packet.len() >= COOKIE_FRAME_LEN {
+                send_challenge(
+                    socket,
+                    jar,
+                    src,
+                    chunk.route.slot_id,
+                    chunk.route.sender_id,
+                    now,
+                );
+            }
+            None
+        }
+        COOKIE_REQUEST_TYPE => {
+            if let Ok(CookieFrame::Request { slot_id, sender_id }) = CookieFrame::decode(packet) {
+                send_challenge(socket, jar, src, slot_id, sender_id, now);
+            }
+            None
+        }
+        _ => {
+            if let Ok(ControlSignal::JoinSlot {
+                slot_id,
+                sender_id,
+                version,
+                ..
+            }) = ControlSignal::decode(packet)
+                && version != PROTOCOL_VERSION
+            {
+                let update = ControlSignal::UpdateNeeded {
+                    slot_id,
+                    sender_id,
+                    version: PROTOCOL_VERSION,
+                }
+                .encode();
+                let _ = socket.send_to(&update, src);
+            }
+            None
+        }
+    }
+}
+
+fn send_challenge(
+    socket: &UdpSocket,
+    jar: &CookieJar,
+    src: SocketAddr,
+    slot_id: [u8; 8],
+    sender_id: u16,
+    now: Instant,
+) {
+    let challenge = CookieFrame::Challenge {
+        slot_id,
+        sender_id,
+        cookie: jar.issue(src, &RELAY_COOKIE_SCOPE, now),
+    }
+    .encode();
+    let _ = socket.send_to(&challenge, src);
 }
 
 #[allow(clippy::too_many_arguments)]

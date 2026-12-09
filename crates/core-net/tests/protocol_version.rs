@@ -43,8 +43,8 @@ fn old_layout(kind: u8, fields: &[&[u8]]) -> Vec<u8> {
 }
 
 #[test]
-fn this_release_is_version_1_and_old_apps_are_version_0() {
-    assert_eq!(PROTOCOL_VERSION, 1);
+fn this_release_is_version_2_and_old_apps_are_version_0() {
+    assert_eq!(PROTOCOL_VERSION, 2);
     assert_eq!(LEGACY_PROTOCOL_VERSION, 0);
 }
 

@@ -1,5 +1,6 @@
 pub mod chunk;
 pub mod cookie;
+pub mod relay_link;
 
 use core_crypto::{
     compute_slot_id, derive_mutual_pin, MediaCipher, MicroSfuHeader, PinCode, SessionKey,
@@ -18,7 +19,7 @@ pub const MUTUAL_PIN_ROTATION_INTERVAL: Duration = Duration::from_secs(600);
 pub const TELEMETRY_INTERVAL: Duration = Duration::from_millis(250);
 pub const TELEMETRY_PACKET_LEN: usize = 20;
 pub const CONTROL_MAGIC: [u8; 4] = *b"P2C3";
-pub const PROTOCOL_VERSION: u8 = 1;
+pub const PROTOCOL_VERSION: u8 = 2;
 pub const LEGACY_PROTOCOL_VERSION: u8 = 0;
 pub const LAN_DISCOVERY_PORT: u16 = 3479;
 pub const LAN_MULTICAST_ADDR: Ipv4Addr = Ipv4Addr::new(239, 255, 77, 88);
