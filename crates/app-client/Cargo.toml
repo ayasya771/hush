@@ -1,0 +1,17 @@
+[package]
+name = "app-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+arboard.workspace = true
+core-crypto = { path = "../core-crypto" }
+core-dsp = { path = "../core-dsp" }
+core-media = { path = "../core-media" }
+core-net = { path = "../core-net" }
+getrandom.workspace = true
+slint.workspace = true
+
+[build-dependencies]
+slint-build.workspace = true

@@ -1,0 +1,2417 @@
+export struct ShareSourceItem {
+    id: int,
+    is-window: bool,
+    label: string,
+    detail: string,
+    card-col: int,
+    card-row: int,
+}
+
+export struct ParticipantTile {
+    peer-id: int,
+    frame: image,
+    cam-on: bool,
+    is-screen: bool,
+    is-speaking: bool,
+    audio-playing: bool,
+    is-muted: bool,
+    is-pinned: bool,
+    is-active-stage: bool,
+    is-local: bool,
+    display-name: string,
+    initial: string,
+    avatar-tone: int,
+    grid-col: int,
+    grid-row: int,
+    row-items: int,
+}
+
+export global Theme {
+    in-out property <bool> dark: false;
+
+    out property <color> canvas: root.dark ? #161411 : #F4F0E7;
+    out property <color> card: root.dark ? #1F1C18 : #FAF8F3;
+    out property <color> card-border: root.dark ? #342F2A : #DFD9CC;
+
+    out property <color> input-bg: root.dark ? #181613 : #EAE5D9;
+    out property <color> input-border: root.dark ? #36312B : #D6CFC0;
+    out property <color> input-border-hover: root.dark ? #544C43 : #BDB4A2;
+    out property <color> input-border-focus: root.dark ? #EFE7DB : #231E17;
+
+    out property <color> text-primary: root.dark ? #F2ECE2 : #231E17;
+    out property <color> text-secondary: root.dark ? #ABA093 : #6B6255;
+    out property <color> text-muted: root.dark ? #887E72 : #847A6C;
+    out property <color> divider: root.dark ? #2E2924 : #E3DDD0;
+
+    out property <color> btn-primary-bg: root.dark ? #EFE7DB : #231E17;
+    out property <color> btn-primary-hover: root.dark ? #E2D8C8 : #362F25;
+    out property <color> btn-primary-fg: root.dark ? #181512 : #FAF8F3;
+
+    out property <color> toggle-bg: root.dark ? #1F1C18 : #FAF8F3;
+    out property <color> toggle-border: root.dark ? #38322C : #DFD9CC;
+    out property <color> toggle-thumb: root.dark ? #35302A : #EAE4D7;
+
+    out property <color> tile-bg: root.dark ? #211E1A : #EBE6D9;
+    out property <color> tile-screen-bg: root.dark ? #0D0C0A : #161411;
+    out property <color> tile-border: root.dark ? #332E28 : #DCD5C5;
+    out property <color> tile-border-hover: root.dark ? #544C43 : #B8AF9D;
+    out property <color> tile-active-bg: root.dark ? #1E2921 : #E5ECE5;
+    out property <color> tile-active-border: root.dark ? #4F9A68 : #5E9970;
+
+    out property <color> badge-dark-bg: root.dark ? #12100EEB : #2B251EE6;
+    out property <color> badge-dark-fg: root.dark ? #F2ECE2 : #FAF8F3;
+    out property <color> badge-dark-muted: root.dark ? #A3998C : #C2B8AA;
+    out property <color> badge-you-bg: root.dark ? #35302A : #463E34;
+
+    out property <color> pill-bg: root.dark ? #1F1C18F5 : #FAF8F3F5;
+    out property <color> pill-border: root.dark ? #36312B : #DDD7C9;
+    out property <color> pill-btn: root.dark ? #2A2520 : #F1ECE1;
+    out property <color> pill-btn-hover: root.dark ? #38322B : #E6DFD1;
+
+    out property <color> scroll-arrow-active: root.dark ? #F7F1E7 : #1F1A14;
+    out property <color> scroll-arrow-idle: root.dark ? #B5AA9B : #5A5146;
+    out property <color> scroll-arrow-bg: root.dark ? #25211C : #ECE7DC;
+    out property <color> scroll-arrow-hover: root.dark ? #363029 : #DFD8C8;
+    out property <color> scroll-arrow-border: root.dark ? #443E36 : #CFC7B6;
+
+    out property <color> avatar-0: root.dark ? #332E28 : #DDD7C8;
+    out property <color> avatar-1: root.dark ? #28352C : #D4DFD5;
+    out property <color> avatar-2: root.dark ? #3A2F25 : #E6D7C6;
+    out property <color> avatar-3: root.dark ? #312C38 : #D8D4DF;
+
+    out property <color> speaking: root.dark ? #4ADE80 : #2E7D4F;
+    out property <color> screen-audio: root.dark ? #38BDF8 : #0284C7;
+    out property <color> danger: root.dark ? #C84C3B : #C44B3A;
+    out property <color> danger-hover: root.dark ? #B33E2E : #AC3D2D;
+    out property <color> muted-soft-bg: root.dark ? #3A2220 : #F3DDD8;
+    out property <color> muted-soft-border: root.dark ? #6E3A34 : #E2B3AA;
+    out property <color> muted-soft-fg: root.dark ? #F07C6E : #B84233;
+
+    out property <color> sage-bg: root.dark ? #1D2E23 : #E6F2E9;
+    out property <color> sage-hover: root.dark ? #253B2D : #D8EBDD;
+    out property <color> sage-border: root.dark ? #3B6E4C : #9CC7A8;
+    out property <color> sage-fg: root.dark ? #6AD08A : #24683E;
+
+    out property <color> scrim: root.dark ? #000000A6 : #231E1759;
+}
+
+component LobbyThemeToggle inherits Rectangle {
+    in property <length> pill-h: 32px;
+    callback toggled(bool);
+
+    height: root.pill-h;
+    width: root.pill-h * 1.96;
+    border-radius: root.pill-h / 2;
+    background: Theme.toggle-bg;
+    border-width: 1px;
+    border-color: hit.has-hover ? Theme.input-border-hover : Theme.toggle-border;
+
+    animate background { duration: 150ms; easing: ease-out; }
+    animate border-color { duration: 120ms; easing: ease-out; }
+
+    property <length> pad: max(2px, root.pill-h * 0.1);
+    property <length> thumb-s: root.pill-h - root.pad * 2;
+    property <length> icon-s: root.thumb-s * 0.56;
+
+    Rectangle {
+        width: root.thumb-s;
+        height: root.thumb-s;
+        x: Theme.dark ? (parent.width - self.width - root.pad) : root.pad;
+        y: root.pad;
+        border-radius: self.height / 2;
+        background: Theme.toggle-thumb;
+
+        animate x { duration: 160ms; easing: ease-out; }
+        animate background { duration: 150ms; easing: ease-out; }
+    }
+
+    Path {
+        width: root.icon-s;
+        height: root.icon-s;
+        x: root.pad + (root.thumb-s - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: Theme.dark ? Theme.text-muted : Theme.text-primary;
+        stroke-width: 1.8px;
+        fill: transparent;
+        commands: "M 12 8 A 4 4 0 1 0 12 16 A 4 4 0 1 0 12 8 M 12 2.5 L 12 4.8 M 12 19.2 L 12 21.5 M 4.8 12 L 2.5 12 M 21.5 12 L 19.2 12 M 6.9 6.9 L 5.3 5.3 M 18.7 18.7 L 17.1 17.1 M 17.1 6.9 L 18.7 5.3 M 5.3 18.7 L 6.9 17.1";
+    }
+
+    Path {
+        width: root.icon-s;
+        height: root.icon-s;
+        x: parent.width - root.pad - root.thumb-s + (root.thumb-s - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: Theme.dark ? Theme.text-primary : Theme.text-muted;
+        stroke-width: 1.8px;
+        fill: transparent;
+        commands: "M 20 14.5 A 7.5 7.5 0 1 1 11.5 4 A 6 6 0 0 0 20 14.5 Z";
+    }
+
+    hit := TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => {
+            Theme.dark = !Theme.dark;
+            root.toggled(Theme.dark);
+        }
+    }
+}
+
+component CleanInput inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder: "";
+    in property <length> font-size: 14px;
+    in property <int> font-weight: 500;
+    in property <length> pad-x: 14px;
+    callback edited(string);
+
+    background: Theme.input-bg;
+    border-radius: 9px;
+    border-width: input.has-focus ? 1.5px : 1px;
+    border-color: input.has-focus ? Theme.input-border-focus : (hit.has-hover ? Theme.input-border-hover : Theme.input-border);
+    clip: true;
+
+    animate background { duration: 150ms; easing: ease-out; }
+    animate border-color { duration: 110ms; easing: ease-out; }
+
+    hit := TouchArea {
+        clicked => { input.focus(); }
+    }
+
+    if root.text == "" : Text {
+        x: root.pad-x;
+        width: parent.width - root.pad-x * 2;
+        height: 100%;
+        text: root.placeholder;
+        color: Theme.text-muted;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        horizontal-alignment: left;
+        vertical-alignment: center;
+    }
+
+    input := TextInput {
+        x: root.pad-x;
+        width: parent.width - root.pad-x * 2;
+        height: 100%;
+        text <=> root.text;
+        color: Theme.text-primary;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        horizontal-alignment: left;
+        vertical-alignment: center;
+        single-line: true;
+        selection-background-color: Theme.btn-primary-bg;
+        selection-foreground-color: Theme.btn-primary-fg;
+        edited => { root.edited(self.text); }
+    }
+}
+
+component CodeBox inherits Rectangle {
+    in property <string> ch: "";
+    in property <bool> active: false;
+    in property <bool> hovered: false;
+    in property <length> font-size: 16px;
+
+    background: Theme.input-bg;
+    border-radius: 8px;
+    border-width: root.active ? 1.5px : 1px;
+    border-color: root.active ? Theme.input-border-focus : (root.hovered ? Theme.input-border-hover : Theme.input-border);
+
+    animate background { duration: 150ms; easing: ease-out; }
+    animate border-color { duration: 110ms; easing: ease-out; }
+
+    Text {
+        width: 100%;
+        height: 100%;
+        text: root.ch;
+        font-family: "Consolas";
+        color: Theme.text-primary;
+        font-size: root.font-size;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component CodePinInput inherits Rectangle {
+    in-out property <string> text;
+    in property <string> c0: "";
+    in property <string> c1: "";
+    in property <string> c2: "";
+    in property <string> c3: "";
+    in property <string> c4: "";
+    in property <string> c5: "";
+    in property <int> len: 0;
+    in property <length> box-w: 38px;
+    in property <length> box-h: 45px;
+    in property <length> box-gap: 7px;
+    callback edited(string);
+
+    width: root.box-w * 6 + root.box-gap * 5;
+    height: root.box-h;
+    background: transparent;
+
+    property <length> char-size: max(14px, root.box-w * 0.44);
+
+    HorizontalLayout {
+        width: 100%;
+        height: 100%;
+        spacing: root.box-gap;
+
+        CodeBox {
+            width: root.box-w;
+            height: root.box-h;
+            ch: root.c0;
+            active: pin-input.has-focus && root.len == 0;
+            hovered: pin-hover.has-hover;
+            font-size: root.char-size;
+        }
+        CodeBox {
+            width: root.box-w;
+            height: root.box-h;
+            ch: root.c1;
+            active: pin-input.has-focus && root.len == 1;
+            hovered: pin-hover.has-hover;
+            font-size: root.char-size;
+        }
+        CodeBox {
+            width: root.box-w;
+            height: root.box-h;
+            ch: root.c2;
+            active: pin-input.has-focus && root.len == 2;
+            hovered: pin-hover.has-hover;
+            font-size: root.char-size;
+        }
+        CodeBox {
+            width: root.box-w;
+            height: root.box-h;
+            ch: root.c3;
+            active: pin-input.has-focus && root.len == 3;
+            hovered: pin-hover.has-hover;
+            font-size: root.char-size;
+        }
+        CodeBox {
+            width: root.box-w;
+            height: root.box-h;
+            ch: root.c4;
+            active: pin-input.has-focus && root.len == 4;
+            hovered: pin-hover.has-hover;
+            font-size: root.char-size;
+        }
+        CodeBox {
+            width: root.box-w;
+            height: root.box-h;
+            ch: root.c5;
+            active: pin-input.has-focus && root.len >= 5;
+            hovered: pin-hover.has-hover;
+            font-size: root.char-size;
+        }
+    }
+
+    pin-hover := TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { pin-input.focus(); }
+    }
+
+    pin-input := TextInput {
+        width: 100%;
+        height: 100%;
+        text <=> root.text;
+        color: transparent;
+        selection-background-color: transparent;
+        selection-foreground-color: transparent;
+        single-line: true;
+        edited => { root.edited(self.text); }
+    }
+}
+
+component VideoTile inherits Rectangle {
+    in property <image> frame;
+    in property <bool> cam-on: false;
+    in property <bool> is-screen: false;
+    in property <bool> is-speaking: false;
+    in property <bool> audio-playing: false;
+    in property <bool> is-muted: false;
+    in property <bool> is-pinned: false;
+    in property <bool> is-active-stage: false;
+    in property <bool> is-local: false;
+    in property <bool> is-mini: false;
+    in property <bool> can-pin: false;
+    in property <bool> allow-zoom: false;
+    in-out property <float> zoom-level: 1.0;
+    in property <string> display-name: "";
+    in property <string> initial: "Y";
+    in property <int> avatar-tone: 0;
+    in property <length> unit: 10px;
+    in property <length> corner-radius: 14px;
+    callback pin-toggled();
+
+    property <bool> is-placeholder: root.display-name == "";
+    property <string> resolved-name: root.is-placeholder ? (root.is-local ? "You" : "Your name") : root.display-name;
+    property <string> screen-label: root.is-placeholder ? "Shared Screen" : (root.resolved-name + "'s Screen");
+    property <float> effective-zoom: root.allow-zoom ? max(1.0, min(3.0, root.zoom-level)) : 1.0;
+    property <bool> show-zoom-controls: root.allow-zoom && root.is-screen && root.cam-on;
+    property <bool> is-zoomed: root.show-zoom-controls && root.effective-zoom > 1.01;
+    property <bool> tile-hovered: tile-hit.has-hover || pin-hit.has-hover || pinned-pill-hit.has-hover || zoom-out-hit.has-hover || zoom-reset-hit.has-hover || zoom-in-hit.has-hover;
+    property <bool> screen-audio-live: root.is-screen && root.audio-playing;
+    property <bool> voice-live: !root.is-screen && root.is-speaking;
+    property <color> avatar-bg: root.avatar-tone == 1
+        ? Theme.avatar-1
+        : (root.avatar-tone == 2
+            ? Theme.avatar-2
+            : (root.avatar-tone == 3 ? Theme.avatar-3 : Theme.avatar-0));
+    property <length> avatar-d: root.is-mini
+        ? max(24px, min(34px, root.height * 0.42))
+        : max(42px, min(64px, min(root.width, root.height) * 0.24));
+
+    function apply-zoom(old-z: float, next-z: float) {
+        if (next-z <= 1.01) {
+            root.zoom-level = 1.0;
+            screen-flick.content-x = 0px;
+            screen-flick.content-y = 0px;
+        } else {
+            root.zoom-level = next-z;
+            screen-flick.content-x = max(
+                -(root.width * (next-z - 1.0)),
+                min(0px, root.width * 0.5 - (-screen-flick.content-x + root.width * 0.5) * (next-z / max(1.0, old-z)))
+            );
+            screen-flick.content-y = max(
+                -(root.height * (next-z - 1.0)),
+                min(0px, root.height * 0.5 - (-screen-flick.content-y + root.height * 0.5) * (next-z / max(1.0, old-z)))
+            );
+        }
+    }
+
+    background: root.is-screen
+        ? Theme.tile-screen-bg
+        : (root.is-mini && root.is-pinned ? Theme.tile-active-bg : Theme.tile-bg);
+    border-radius: root.corner-radius;
+    clip: true;
+
+    animate background { duration: 150ms; easing: ease-out; }
+
+    if root.cam-on && !root.is-screen : Image {
+        width: 100%;
+        height: 100%;
+        source: root.frame;
+        image-fit: cover;
+    }
+
+    screen-flick := Flickable {
+        visible: root.cam-on && root.is-screen;
+        width: root.width;
+        height: root.height;
+        interactive: root.is-zoomed;
+        mouse-drag-pan-enabled: root.is-zoomed;
+        content-width: root.width * root.effective-zoom;
+        content-height: root.height * root.effective-zoom;
+
+        Image {
+            width: root.width * root.effective-zoom;
+            height: root.height * root.effective-zoom;
+            source: root.frame;
+            image-fit: contain;
+        }
+    }
+
+    if !root.cam-on && !root.is-screen : Rectangle {
+        width: root.avatar-d;
+        height: root.avatar-d;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2 - (root.is-mini ? 5px : 0px);
+        border-radius: self.height / 2;
+        background: root.avatar-bg;
+
+        animate background { duration: 150ms; easing: ease-out; }
+
+        Text {
+            width: 100%;
+            height: 100%;
+            text: root.initial;
+            color: Theme.text-primary;
+            font-size: root.avatar-d * 0.42;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    if !root.cam-on && root.is-screen : Text {
+        x: root.unit;
+        width: parent.width - root.unit * 2;
+        height: 100%;
+        text: root.screen-label;
+        color: #EFE7DB;
+        font-size: max(12px, min(22px, root.unit * 1.4));
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    name-pill := Rectangle {
+        x: root.is-mini ? 6px : max(8px, root.unit * 0.75);
+        y: parent.height - self.height - (root.is-mini ? 6px : max(8px, root.unit * 0.75));
+        height: root.is-mini ? 18px : max(22px, root.unit * 1.9);
+        width: min(
+            parent.width - (root.is-muted ? (root.is-mini ? 34px : 48px) : 18px),
+            name-row.preferred-width + 2px
+        );
+        border-radius: root.is-mini ? 5px : 7px;
+        background: Theme.badge-dark-bg;
+        border-width: (root.voice-live || root.screen-audio-live) ? 1px : 0px;
+        border-color: root.screen-audio-live ? Theme.screen-audio : Theme.speaking;
+
+        animate background { duration: 150ms; easing: ease-out; }
+        animate border-color { duration: 100ms; easing: ease-out; }
+
+        name-row := HorizontalLayout {
+            width: parent.width;
+            height: parent.height;
+            padding-left: root.is-mini ? 6px : 8px;
+            padding-right: root.is-mini ? 6px : 8px;
+            spacing: 5px;
+            alignment: start;
+
+            if root.screen-audio-live : Rectangle {
+                width: 13px;
+                height: parent.height;
+
+                Path {
+                    width: 12px;
+                    height: 12px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    stroke: #38BDF8;
+                    stroke-width: 2px;
+                    fill: transparent;
+                    commands: "M 4 9 L 8 9 L 13 5 L 13 19 L 8 15 L 4 15 Z M 16 9 C 17.6 10.6 17.6 13.4 16 15 M 18.8 6.5 C 21.6 9.5 21.6 14.5 18.8 17.5";
+                }
+            }
+
+            Text {
+                text: root.is-screen ? root.screen-label : root.resolved-name;
+                color: root.screen-audio-live ? #BAE6FD : ((!root.is-screen && root.is-placeholder && !root.is-local) ? Theme.badge-dark-muted : Theme.badge-dark-fg);
+                font-size: root.is-mini ? 10px : max(11px, min(13px, root.unit * 0.88));
+                font-weight: 500;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            if !root.is-screen && root.is-local : Rectangle {
+                width: root.is-mini ? 22px : 26px;
+                height: root.is-mini ? 12px : 14px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 3px;
+                background: Theme.badge-you-bg;
+
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: "YOU";
+                    font-family: "Consolas";
+                    color: Theme.badge-dark-muted;
+                    font-size: root.is-mini ? 7.5px : 8.5px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    if !root.is-screen && root.is-muted : Rectangle {
+        width: root.is-mini ? 18px : 24px;
+        height: root.is-mini ? 18px : 24px;
+        x: parent.width - self.width - (root.is-mini ? 6px : max(8px, root.unit * 0.75));
+        y: parent.height - self.height - (root.is-mini ? 6px : max(8px, root.unit * 0.75));
+        border-radius: self.height / 2;
+        background: Theme.muted-soft-bg;
+        border-width: 1px;
+        border-color: Theme.muted-soft-border;
+
+        animate background { duration: 140ms; easing: ease-out; }
+
+        Path {
+            width: parent.width * 0.54;
+            height: parent.height * 0.54;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            stroke: Theme.muted-soft-fg;
+            stroke-width: 2.1px;
+            fill: transparent;
+            commands: "M 9 5 C 9 3.3 10.3 2 12 2 C 13.7 2 15 3.3 15 5 L 15 12 C 15 13.7 13.7 15 12 15 C 10.3 15 9 13.7 9 12 Z M 5 11 C 5 14.9 8.1 18 12 18 C 15.9 18 19 14.9 19 11 M 12 18 L 12 22 M 3 3 L 21 21";
+        }
+    }
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: root.corner-radius;
+        border-width: (root.voice-live || root.screen-audio-live) ? 2.2px : (root.is-mini && (root.is-pinned || root.is-active-stage) ? 1.6px : 1px);
+        border-color: root.screen-audio-live
+            ? Theme.screen-audio
+            : (root.voice-live
+                ? Theme.speaking
+                : (root.is-mini && root.is-pinned
+                    ? Theme.tile-active-border
+                    : (root.is-mini && root.is-active-stage
+                        ? Theme.input-border-hover
+                        : (root.tile-hovered && root.can-pin ? Theme.tile-border-hover : Theme.tile-border))));
+        background: transparent;
+
+        animate border-color { duration: 110ms; easing: ease-out; }
+        animate border-width { duration: 110ms; easing: ease-out; }
+    }
+
+    tile-hit := TouchArea {
+        width: 100%;
+        height: 100%;
+        enabled: root.can-pin && !root.is-zoomed;
+        clicked => {
+            if (root.is-mini && root.can-pin) {
+                root.pin-toggled();
+            }
+        }
+    }
+
+    pinned-pill := Rectangle {
+        visible: root.can-pin && root.is-pinned && !root.is-mini;
+        height: 28px;
+        width: pinned-row.preferred-width + 2px;
+        x: parent.width - self.width - max(8px, root.unit * 0.75);
+        y: max(8px, root.unit * 0.75);
+        border-radius: 8px;
+        background: pinned-pill-hit.has-hover ? Theme.muted-soft-bg : Theme.sage-bg;
+        border-width: 1px;
+        border-color: pinned-pill-hit.has-hover ? Theme.muted-soft-border : Theme.sage-border;
+
+        animate background { duration: 120ms; easing: ease-out; }
+        animate border-color { duration: 120ms; easing: ease-out; }
+
+        pinned-row := HorizontalLayout {
+            width: parent.width;
+            height: parent.height;
+            padding-left: 9px;
+            padding-right: 10px;
+            spacing: 5px;
+            alignment: center;
+
+            Path {
+                width: 13px;
+                height: 13px;
+                y: (parent.height - self.height) / 2;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                stroke: pinned-pill-hit.has-hover ? Theme.muted-soft-fg : Theme.sage-fg;
+                stroke-width: 2px;
+                fill: transparent;
+                commands: "M 9 4 L 15 4 M 10 4 L 9 11 L 6 14 L 6 16 L 18 16 L 18 14 L 15 11 L 14 4 M 12 16 L 12 22";
+            }
+
+            Text {
+                text: "Pinned";
+                color: pinned-pill-hit.has-hover ? Theme.muted-soft-fg : Theme.sage-fg;
+                font-size: 12px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+        }
+
+        pinned-pill-hit := TouchArea {
+            width: 100%;
+            height: 100%;
+            enabled: root.can-pin && root.is-pinned && !root.is-mini;
+            clicked => { root.pin-toggled(); }
+        }
+    }
+
+    pin-btn := Rectangle {
+        width: root.is-mini ? 22px : 28px;
+        height: root.is-mini ? 22px : 28px;
+        x: parent.width - self.width - (root.is-mini ? 5px : max(8px, root.unit * 0.75));
+        y: root.is-mini ? 5px : max(8px, root.unit * 0.75);
+        border-radius: root.is-mini ? 6px : 8px;
+        opacity: (root.can-pin && !root.is-pinned && root.tile-hovered) ? 1.0 : 0.0;
+        background: pin-hit.has-hover ? Theme.btn-primary-hover : Theme.btn-primary-bg;
+
+        animate opacity { duration: 120ms; easing: ease-out; }
+        animate background { duration: 100ms; easing: ease-out; }
+
+        Path {
+            width: parent.width * 0.54;
+            height: parent.height * 0.54;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            stroke: Theme.btn-primary-fg;
+            stroke-width: 1.9px;
+            fill: transparent;
+            commands: "M 9 4 L 15 4 M 10 4 L 9 11 L 6 14 L 6 16 L 18 16 L 18 14 L 15 11 L 14 4 M 12 16 L 12 22";
+        }
+
+        pin-hit := TouchArea {
+            width: 100%;
+            height: 100%;
+            enabled: root.can-pin && !root.is-pinned;
+            clicked => { root.pin-toggled(); }
+        }
+    }
+
+    zoom-bar := Rectangle {
+        visible: root.show-zoom-controls;
+        height: 28px;
+        width: zoom-row.preferred-width + 2px;
+        x: parent.width - self.width - max(8px, root.unit * 0.75);
+        y: parent.height - self.height - max(8px, root.unit * 0.75);
+        border-radius: 8px;
+        background: Theme.badge-dark-bg;
+        border-width: 1px;
+        border-color: root.is-zoomed ? Theme.screen-audio : #463E34;
+        opacity: (root.is-zoomed || root.tile-hovered) ? 1.0 : 0.82;
+
+        animate opacity { duration: 120ms; easing: ease-out; }
+        animate border-color { duration: 100ms; easing: ease-out; }
+
+        zoom-row := HorizontalLayout {
+            width: parent.width;
+            height: parent.height;
+            padding-left: 5px;
+            padding-right: 5px;
+            spacing: 4px;
+            alignment: center;
+
+            Rectangle {
+                width: 22px;
+                height: 22px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 5px;
+                background: (root.effective-zoom > 1.01 && zoom-out-hit.has-hover) ? #463E34 : transparent;
+
+                Path {
+                    width: 13px;
+                    height: 13px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    stroke: root.effective-zoom > 1.01 ? #FAF8F3 : #8A8074;
+                    stroke-width: 2px;
+                    fill: transparent;
+                    commands: "M 5 12 L 19 12";
+                }
+
+                zoom-out-hit := TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    enabled: root.show-zoom-controls && root.effective-zoom > 1.01;
+                    clicked => {
+                        root.apply-zoom(root.effective-zoom, max(1.0, root.effective-zoom - 0.25));
+                    }
+                }
+            }
+
+            Rectangle {
+                width: 38px;
+                height: 22px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 5px;
+                background: (root.is-zoomed && zoom-reset-hit.has-hover) ? #463E34 : transparent;
+
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: "\{round(root.effective-zoom * 100)}%";
+                    font-family: "Consolas";
+                    color: root.is-zoomed ? #BAE6FD : #FAF8F3;
+                    font-size: 11px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                zoom-reset-hit := TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    enabled: root.show-zoom-controls && root.is-zoomed;
+                    clicked => {
+                        root.apply-zoom(root.effective-zoom, 1.0);
+                    }
+                }
+            }
+
+            Rectangle {
+                width: 22px;
+                height: 22px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 5px;
+                background: (root.effective-zoom < 2.99 && zoom-in-hit.has-hover) ? #463E34 : transparent;
+
+                Path {
+                    width: 13px;
+                    height: 13px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    stroke: root.effective-zoom < 2.99 ? #FAF8F3 : #8A8074;
+                    stroke-width: 2px;
+                    fill: transparent;
+                    commands: "M 12 5 L 12 19 M 5 12 L 19 12";
+                }
+
+                zoom-in-hit := TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    enabled: root.show-zoom-controls && root.effective-zoom < 2.99;
+                    clicked => {
+                        root.apply-zoom(root.effective-zoom, min(3.0, root.effective-zoom + 0.25));
+                    }
+                }
+            }
+        }
+    }
+}
+
+component ShareSourceCard inherits Rectangle {
+    in property <ShareSourceItem> item;
+    in property <bool> selected: false;
+    callback clicked-card(int, bool);
+
+    border-radius: 10px;
+    background: root.selected ? Theme.sage-bg : (hit.has-hover ? Theme.pill-btn-hover : Theme.input-bg);
+    border-width: root.selected ? 1.5px : 1px;
+    border-color: root.selected ? Theme.sage-border : (hit.has-hover ? Theme.input-border-hover : Theme.input-border);
+    clip: true;
+
+    animate background { duration: 120ms; easing: ease-out; }
+    animate border-color { duration: 120ms; easing: ease-out; }
+
+    VerticalLayout {
+        width: 100%;
+        height: 100%;
+        padding: 12px;
+        spacing: 8px;
+        alignment: space-between;
+
+        HorizontalLayout {
+            alignment: space-between;
+
+            Rectangle {
+                width: 26px;
+                height: 26px;
+                border-radius: 6px;
+                background: Theme.card;
+                border-width: 1px;
+                border-color: Theme.card-border;
+
+                if !root.item.is-window : Path {
+                    width: 14px;
+                    height: 14px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    stroke: Theme.text-primary;
+                    stroke-width: 1.8px;
+                    fill: transparent;
+                    commands: "M 3 5 C 3 3.9 3.9 3 5 3 L 19 3 C 20.1 3 21 3.9 21 5 L 21 15 C 21 16.1 20.1 17 19 17 L 5 17 C 3.9 17 3 16.1 3 15 Z M 8 21 L 16 21 M 12 17 L 12 21";
+                }
+
+                if root.item.is-window : Path {
+                    width: 14px;
+                    height: 14px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    stroke: Theme.text-primary;
+                    stroke-width: 1.8px;
+                    fill: transparent;
+                    commands: "M 3 5 C 3 3.9 3.9 3 5 3 L 19 3 C 20.1 3 21 3.9 21 5 L 21 19 C 21 20.1 20.1 21 19 21 L 5 21 C 3.9 21 3 20.1 3 19 Z M 3 9 L 21 9";
+                }
+            }
+
+            if root.selected : Rectangle {
+                width: 20px;
+                height: 20px;
+                border-radius: 10px;
+                background: Theme.speaking;
+
+                Path {
+                    width: 11px;
+                    height: 11px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    stroke: #FFFFFF;
+                    stroke-width: 2.6px;
+                    fill: transparent;
+                    commands: "M 5 13 L 10 18 L 19 7";
+                }
+            }
+        }
+
+        VerticalLayout {
+            spacing: 2px;
+
+            Text {
+                text: root.item.label;
+                color: Theme.text-primary;
+                font-size: 13px;
+                font-weight: 600;
+                overflow: elide;
+            }
+
+            Text {
+                text: root.item.detail;
+                font-family: "Consolas";
+                color: Theme.text-muted;
+                font-size: 10.5px;
+                overflow: elide;
+            }
+        }
+    }
+
+    hit := TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.clicked-card(root.item.id, root.item.is-window); }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "hush";
+    min-width: 340px;
+    min-height: 460px;
+    preferred-width: 1040px;
+    preferred-height: 680px;
+    background: Theme.canvas;
+
+    property <length> u: max(8px, min(16px, min(root.width / 72, root.height / 46)));
+    property <bool> is-mobile: root.width < 520px;
+    property <bool> is-tablet: root.width >= 520px && root.width < 900px;
+    property <length> home-card-w: root.is-mobile
+        ? max(280px, min(root.width - 28px, 410px))
+        : (root.is-tablet ? min(root.width - 56px, 410px) : min(root.width - 64px, 430px));
+    property <length> home-pad: root.is-mobile ? 18px : 24px;
+    property <length> code-box-gap: root.is-mobile ? 6px : 8px;
+    property <length> code-box-w: min(44px, max(34px, (root.home-card-w - root.home-pad * 2 - root.code-box-gap * 5 - 32px) / 6));
+    property <length> code-box-h: root.code-box-w * 1.18;
+
+    property <length> pad: root.is-mobile ? 10px : 14px;
+    property <length> gap: root.is-mobile ? 8px : 10px;
+    property <length> top-h: 34px;
+    property <length> dock-btn: root.is-mobile ? 38px : 40px;
+    property <length> top-safe: root.top-h + 22px;
+    property <length> bot-safe: root.dock-btn + 28px;
+    property <string> active-code: root.mutual-pin != "" ? root.mutual-pin : root.initial-pin;
+
+    out property <length> stage-width: max(200px, root.width - root.pad * 2);
+    out property <length> stage-height: max(180px, root.height - root.top-safe - root.bot-safe);
+
+    in-out property <int> screen-mode: 0;
+    in-out property <string> local-name: "";
+    in-out property <string> join-pin-input: "";
+    in property <string> pin-c0: "";
+    in property <string> pin-c1: "";
+    in property <string> pin-c2: "";
+    in property <string> pin-c3: "";
+    in property <string> pin-c4: "";
+    in property <string> pin-c5: "";
+    in property <int> pin-len: 0;
+    in property <string> initial-pin: "";
+    in property <string> mutual-pin: "";
+    in property <bool> code-copied: false;
+    in property <bool> e2ee-verified: false;
+    in property <string> security-code-line-1: "";
+    in property <string> security-code-line-2: "";
+    in-out property <bool> security-modal-open: false;
+    in property <string> status-banner: "";
+    in property <bool> status-is-error: false;
+    in property <bool> mic-muted: false;
+    in property <bool> camera-enabled: false;
+    in property <bool> screen-sharing: false;
+    in property <bool> local-speaking: false;
+    in-out property <float> screen-zoom: 1.0;
+
+    in property <bool> stage-mode: false;
+    in property <bool> gallery-scrollable: false;
+    in property <int> grid-cols: 1;
+    in property <int> grid-rows: 1;
+    in property <string> view-mode-label: "Auto";
+    in property <ParticipantTile> main-tile;
+    in property <[ParticipantTile]> grid-tiles: [];
+    in property <[ParticipantTile]> deck-tiles: [];
+
+    in-out property <bool> share-picker-open: false;
+    in-out property <int> share-picker-tab: 0;
+    in-out property <bool> share-screen-audio: true;
+    in-out property <bool> share-window-audio: true;
+    in-out property <int> share-selected-id: -1;
+    in-out property <bool> share-selected-is-window: false;
+    in property <[ShareSourceItem]> share-screens: [];
+    in property <[ShareSourceItem]> share-windows: [];
+    in property <int> share-screens-rows: 0;
+    in property <int> share-windows-rows: 0;
+
+    callback theme-toggled(bool);
+    callback name-edited(string);
+    callback create-meeting();
+    callback join-pin-edited(string);
+    callback copy-active-code();
+    callback confirm-security-match();
+    callback cycle-view-mode();
+    callback pin-participant(int);
+    callback toggle-mic();
+    callback toggle-camera();
+    callback toggle-screen();
+    callback refresh-share-sources();
+    callback select-share-source(int, bool, bool);
+    callback close-share-picker();
+    callback end-call();
+
+    if root.screen-mode == 0 : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.canvas;
+
+        animate background { duration: 160ms; easing: ease-out; }
+
+        LobbyThemeToggle {
+            pill-h: root.is-mobile ? 32px : 34px;
+            x: parent.width - self.width - (root.is-mobile ? 14px : 20px);
+            y: root.is-mobile ? 14px : 18px;
+            toggled(is-dark) => { root.theme-toggled(is-dark); }
+        }
+
+        lobby-wrap := VerticalLayout {
+            width: root.home-card-w;
+            height: self.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: max(58px, (parent.height - self.height) / 2);
+            spacing: root.is-mobile ? 16px : 20px;
+
+            VerticalLayout {
+                width: 100%;
+                spacing: 8px;
+
+                Text {
+                    width: 100%;
+                    text: "h u s h";
+                    color: Theme.text-primary;
+                    font-size: root.is-mobile ? 24px : 28px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                }
+
+                Text {
+                    width: 100%;
+                    text: root.is-mobile ? "ENCRYPTED PEER-TO-\nPEER CALLS" : "ENCRYPTED PEER-TO-PEER CALLS";
+                    font-family: "Consolas";
+                    color: Theme.text-secondary;
+                    font-size: root.is-mobile ? 11px : 11.5px;
+                    font-weight: 500;
+                    horizontal-alignment: center;
+                }
+            }
+
+            Rectangle {
+                width: 100%;
+                height: card-col.preferred-height;
+                border-radius: 16px;
+                background: Theme.card;
+                border-width: 1px;
+                border-color: Theme.card-border;
+
+                animate background { duration: 160ms; easing: ease-out; }
+                animate border-color { duration: 160ms; easing: ease-out; }
+
+                card-col := VerticalLayout {
+                    padding: root.home-pad;
+                    spacing: root.is-mobile ? 14px : 16px;
+                    alignment: start;
+
+                    CleanInput {
+                        width: 100%;
+                        height: 44px;
+                        border-radius: 9px;
+                        font-size: 14px;
+                        font-weight: 500;
+                        pad-x: 14px;
+                        placeholder: "Your name";
+                        text <=> root.local-name;
+                        edited(val) => { root.name-edited(val); }
+                    }
+
+                    Rectangle {
+                        width: 100%;
+                        height: 44px;
+                        border-radius: 9px;
+                        background: create-hit.has-hover ? Theme.btn-primary-hover : Theme.btn-primary-bg;
+
+                        animate background { duration: 120ms; easing: ease-out; }
+
+                        HorizontalLayout {
+                            alignment: center;
+                            spacing: 8px;
+
+                            Path {
+                                width: 13px;
+                                height: 13px;
+                                y: (parent.height - self.height) / 2;
+                                viewbox-width: 24;
+                                viewbox-height: 24;
+                                stroke: Theme.btn-primary-fg;
+                                stroke-width: 2.3px;
+                                fill: transparent;
+                                commands: "M 12 4 L 12 20 M 4 12 L 20 12";
+                            }
+
+                            Text {
+                                text: "New meeting";
+                                color: Theme.btn-primary-fg;
+                                font-size: 14px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        create-hit := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            clicked => { root.create-meeting(); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        width: 100%;
+                        height: 18px;
+                        spacing: 10px;
+
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 1px;
+                            y: (parent.height - self.height) / 2;
+                            background: Theme.divider;
+                        }
+
+                        Text {
+                            text: "OR JOIN WITH A CODE";
+                            font-family: "Consolas";
+                            color: Theme.text-muted;
+                            font-size: 10.5px;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                        }
+
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 1px;
+                            y: (parent.height - self.height) / 2;
+                            background: Theme.divider;
+                        }
+                    }
+
+                    VerticalLayout {
+                        width: 100%;
+                        height: 16px + 10px + root.code-box-h;
+                        spacing: 10px;
+                        alignment: start;
+
+                        Text {
+                            width: 100%;
+                            height: 16px;
+                            text: "MEETING CODE";
+                            font-family: "Consolas";
+                            color: Theme.text-muted;
+                            font-size: 10.5px;
+                            font-weight: 500;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        HorizontalLayout {
+                            width: 100%;
+                            height: root.code-box-h;
+                            alignment: center;
+
+                            CodePinInput {
+                                box-w: root.code-box-w;
+                                box-h: root.code-box-h;
+                                box-gap: root.code-box-gap;
+                                text <=> root.join-pin-input;
+                                c0: root.pin-c0;
+                                c1: root.pin-c1;
+                                c2: root.pin-c2;
+                                c3: root.pin-c3;
+                                c4: root.pin-c4;
+                                c5: root.pin-c5;
+                                len: root.pin-len;
+                                edited(val) => { root.join-pin-edited(val); }
+                            }
+                        }
+                    }
+
+                    if root.status-banner != "" : Text {
+                        width: 100%;
+                        text: root.status-banner;
+                        color: root.status-is-error ? Theme.danger : Theme.text-secondary;
+                        font-size: 12.5px;
+                        font-weight: 500;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+
+            Text {
+                width: 100%;
+                text: "NO ACCOUNTS  ·  NO LOGS";
+                font-family: "Consolas";
+                color: Theme.text-muted;
+                font-size: 10.5px;
+                font-weight: 500;
+                horizontal-alignment: center;
+            }
+        }
+    }
+
+    if root.screen-mode == 1 : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.canvas;
+
+        animate background { duration: 160ms; easing: ease-out; }
+
+        if !root.stage-mode && !root.gallery-scrollable : grid-area := Rectangle {
+            x: root.pad;
+            y: root.top-safe;
+            width: root.stage-width;
+            height: root.stage-height;
+
+            property <int> cols: max(1, root.grid-cols);
+            property <int> rows: max(1, root.grid-rows);
+            property <length> cell-w: (grid-area.width - root.gap * (grid-area.cols - 1)) / grid-area.cols;
+            property <length> cell-h: (grid-area.height - root.gap * (grid-area.rows - 1)) / grid-area.rows;
+
+            for tile in root.grid-tiles : VideoTile {
+                property <int> r-items: max(1, tile.row-items);
+                property <length> row-w: self.r-items * grid-area.cell-w + (self.r-items - 1) * root.gap;
+                x: (grid-area.width - self.row-w) / 2 + tile.grid-col * (grid-area.cell-w + root.gap);
+                y: tile.grid-row * (grid-area.cell-h + root.gap);
+                width: grid-area.cell-w;
+                height: grid-area.cell-h;
+                corner-radius: 14px;
+                frame: tile.frame;
+                cam-on: tile.cam-on;
+                is-screen: tile.is-screen;
+                is-speaking: tile.is-speaking;
+                audio-playing: tile.audio-playing;
+                is-muted: tile.is-muted;
+                is-pinned: tile.is-pinned;
+                is-active-stage: false;
+                is-local: tile.is-local;
+                is-mini: false;
+                can-pin: root.grid-tiles.length > 1;
+                display-name: tile.display-name;
+                initial: tile.initial;
+                avatar-tone: tile.avatar-tone;
+                unit: root.u;
+                pin-toggled => { root.pin-participant(tile.peer-id); }
+            }
+        }
+
+        if !root.stage-mode && root.gallery-scrollable : scroll-grid-area := Rectangle {
+            x: root.pad;
+            y: root.top-safe;
+            width: root.stage-width;
+            height: root.stage-height;
+            clip: true;
+
+            property <int> cols: max(1, root.grid-cols);
+            property <int> rows: max(1, root.grid-rows);
+            property <length> cell-w: (scroll-grid-area.width - root.gap * (scroll-grid-area.cols - 1)) / scroll-grid-area.cols;
+            property <length> cell-h: max(150px, scroll-grid-area.cell-w * 0.62);
+            property <length> total-h: scroll-grid-area.rows * scroll-grid-area.cell-h + (scroll-grid-area.rows - 1) * root.gap;
+
+            Flickable {
+                width: scroll-grid-area.width;
+                height: scroll-grid-area.height;
+                interactive: true;
+                mouse-drag-pan-enabled: true;
+                content-width: scroll-grid-area.width;
+                content-height: max(scroll-grid-area.height, scroll-grid-area.total-h);
+
+                for tile in root.grid-tiles : VideoTile {
+                    property <int> r-items: max(1, tile.row-items);
+                    property <length> row-w: self.r-items * scroll-grid-area.cell-w + (self.r-items - 1) * root.gap;
+                    x: (scroll-grid-area.width - self.row-w) / 2 + tile.grid-col * (scroll-grid-area.cell-w + root.gap);
+                    y: tile.grid-row * (scroll-grid-area.cell-h + root.gap);
+                    width: scroll-grid-area.cell-w;
+                    height: scroll-grid-area.cell-h;
+                    corner-radius: 14px;
+                    frame: tile.frame;
+                    cam-on: tile.cam-on;
+                    is-screen: tile.is-screen;
+                    is-speaking: tile.is-speaking;
+                    audio-playing: tile.audio-playing;
+                    is-muted: tile.is-muted;
+                    is-pinned: tile.is-pinned;
+                    is-active-stage: false;
+                    is-local: tile.is-local;
+                    is-mini: false;
+                    can-pin: root.grid-tiles.length > 1;
+                    display-name: tile.display-name;
+                    initial: tile.initial;
+                    avatar-tone: tile.avatar-tone;
+                    unit: root.u * 0.92;
+                    pin-toggled => { root.pin-participant(tile.peer-id); }
+                }
+            }
+        }
+
+        if root.stage-mode : stage-area := Rectangle {
+            x: root.pad;
+            y: root.top-safe;
+            width: root.stage-width;
+            height: root.stage-height;
+
+            property <bool> has-deck: root.deck-tiles.length > 0;
+            property <length> deck-h: stage-area.has-deck ? max(78px, min(104px, stage-area.height * 0.18)) : 0px;
+            property <length> deck-card-w: stage-area.deck-h * 1.62;
+            property <length> deck-gap: 8px;
+            property <length> deck-total-w: stage-area.has-deck
+                ? (root.deck-tiles.length * stage-area.deck-card-w + (root.deck-tiles.length - 1) * stage-area.deck-gap)
+                : 0px;
+            property <length> stage-top: stage-area.has-deck ? (stage-area.deck-h + root.gap) : 0px;
+
+            if stage-area.has-deck : deck-bar := Rectangle {
+                x: 0px;
+                y: 0px;
+                width: stage-area.width;
+                height: stage-area.deck-h;
+                background: transparent;
+                clip: true;
+
+                property <length> arrow-w: 28px;
+                property <length> flick-w: max(0px, deck-bar.width - deck-bar.arrow-w * 2 - 12px);
+                property <length> max-scroll: max(0px, stage-area.deck-total-w - deck-bar.flick-w);
+                property <length> step-x: stage-area.deck-card-w + stage-area.deck-gap;
+
+                HorizontalLayout {
+                    width: deck-bar.width;
+                    height: stage-area.deck-h;
+                    spacing: 6px;
+
+                    Rectangle {
+                        width: deck-bar.arrow-w;
+                        height: stage-area.deck-h;
+                        border-radius: 9px;
+                        background: left-touch.has-hover ? Theme.scroll-arrow-hover : Theme.scroll-arrow-bg;
+                        border-width: 1px;
+                        border-color: left-touch.has-hover ? Theme.input-border-hover : Theme.scroll-arrow-border;
+
+                        animate background { duration: 120ms; easing: ease-out; }
+                        animate border-color { duration: 120ms; easing: ease-out; }
+
+                        Path {
+                            width: 15px;
+                            height: 15px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            stroke: deck-flick.content-x < -1px ? Theme.scroll-arrow-active : Theme.scroll-arrow-idle;
+                            stroke-width: 2.3px;
+                            fill: transparent;
+                            commands: "M 15 6 L 9 12 L 15 18";
+                        }
+
+                        left-touch := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            clicked => {
+                                deck-flick.content-x = min(0px, deck-flick.content-x + deck-bar.step-x);
+                            }
+                        }
+                    }
+
+                    deck-flick := Flickable {
+                        horizontal-stretch: 1;
+                        height: stage-area.deck-h;
+                        interactive: true;
+                        mouse-drag-pan-enabled: true;
+                        content-width: max(self.width, stage-area.deck-total-w);
+                        content-height: self.height;
+
+                        for tile[idx] in root.deck-tiles : VideoTile {
+                            x: idx * (stage-area.deck-card-w + stage-area.deck-gap);
+                            y: 0px;
+                            width: stage-area.deck-card-w;
+                            height: deck-flick.height;
+                            corner-radius: 10px;
+                            frame: tile.frame;
+                            cam-on: tile.cam-on;
+                            is-screen: tile.is-screen;
+                            is-speaking: tile.is-speaking;
+                            audio-playing: tile.audio-playing;
+                            is-muted: tile.is-muted;
+                            is-pinned: tile.is-pinned;
+                            is-active-stage: tile.is-active-stage;
+                            is-local: tile.is-local;
+                            is-mini: true;
+                            can-pin: true;
+                            display-name: tile.display-name;
+                            initial: tile.initial;
+                            avatar-tone: tile.avatar-tone;
+                            unit: root.u * 0.78;
+                            pin-toggled => { root.pin-participant(tile.peer-id); }
+                        }
+                    }
+
+                    Rectangle {
+                        width: deck-bar.arrow-w;
+                        height: stage-area.deck-h;
+                        border-radius: 9px;
+                        background: right-touch.has-hover ? Theme.scroll-arrow-hover : Theme.scroll-arrow-bg;
+                        border-width: 1px;
+                        border-color: right-touch.has-hover ? Theme.input-border-hover : Theme.scroll-arrow-border;
+
+                        animate background { duration: 120ms; easing: ease-out; }
+                        animate border-color { duration: 120ms; easing: ease-out; }
+
+                        Path {
+                            width: 15px;
+                            height: 15px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            stroke: deck-flick.content-x > (-deck-bar.max-scroll + 1px) ? Theme.scroll-arrow-active : Theme.scroll-arrow-idle;
+                            stroke-width: 2.3px;
+                            fill: transparent;
+                            commands: "M 9 6 L 15 12 L 9 18";
+                        }
+
+                        right-touch := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            clicked => {
+                                deck-flick.content-x = max(-deck-bar.max-scroll, deck-flick.content-x - deck-bar.step-x);
+                            }
+                        }
+                    }
+                }
+            }
+
+            VideoTile {
+                x: 0px;
+                y: stage-area.stage-top;
+                width: stage-area.width;
+                height: stage-area.height - stage-area.stage-top;
+                corner-radius: 14px;
+                frame: root.main-tile.frame;
+                cam-on: root.main-tile.cam-on;
+                is-screen: root.main-tile.is-screen;
+                is-speaking: root.main-tile.is-speaking;
+                audio-playing: root.main-tile.audio-playing;
+                is-muted: root.main-tile.is-muted;
+                is-pinned: root.main-tile.is-pinned;
+                is-active-stage: false;
+                is-local: root.main-tile.is-local;
+                is-mini: false;
+                can-pin: stage-area.has-deck;
+                allow-zoom: root.main-tile.is-screen;
+                zoom-level <=> root.screen-zoom;
+                display-name: root.main-tile.display-name;
+                initial: root.main-tile.initial;
+                avatar-tone: root.main-tile.avatar-tone;
+                unit: root.u;
+                pin-toggled => { root.pin-participant(root.main-tile.peer-id); }
+            }
+        }
+
+        HorizontalLayout {
+            x: root.pad;
+            y: 11px;
+            width: self.preferred-width;
+            height: root.top-h;
+            spacing: 8px;
+
+            if root.active-code != "" : Rectangle {
+                width: code-inner.preferred-width + 2px;
+                height: root.top-h;
+                border-radius: 10px;
+                background: Theme.pill-bg;
+                border-width: 1px;
+                border-color: Theme.pill-border;
+
+                animate background { duration: 150ms; easing: ease-out; }
+                animate border-color { duration: 150ms; easing: ease-out; }
+
+                code-inner := HorizontalLayout {
+                    width: parent.width;
+                    height: parent.height;
+                    padding-left: 10px;
+                    padding-right: 6px;
+                    spacing: 7px;
+                    alignment: center;
+
+                    if !root.is-mobile : Text {
+                        text: "CODE";
+                        font-family: "Consolas";
+                        color: Theme.text-muted;
+                        font-size: 10px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+
+                    Text {
+                        text: root.active-code;
+                        font-family: "Consolas";
+                        color: Theme.text-primary;
+                        font-size: 13px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle {
+                        width: 24px;
+                        height: 24px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 6px;
+                        background: copy-code.has-hover ? Theme.pill-btn-hover : transparent;
+
+                        animate background { duration: 100ms; easing: ease-out; }
+
+                        if !root.code-copied : Path {
+                            width: 14px;
+                            height: 14px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            stroke: Theme.text-secondary;
+                            stroke-width: 1.8px;
+                            fill: transparent;
+                            commands: "M 9 9 L 19 9 L 19 20 L 9 20 Z M 5 15 L 5 5 L 15 5";
+                        }
+
+                        if root.code-copied : Path {
+                            width: 14px;
+                            height: 14px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            stroke: Theme.speaking;
+                            stroke-width: 2.2px;
+                            fill: transparent;
+                            commands: "M 5 13 L 10 18 L 19 7";
+                        }
+
+                        copy-code := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            clicked => { root.copy-active-code(); }
+                        }
+                    }
+                }
+            }
+
+            if root.security-code-line-1 != "" : Rectangle {
+                width: root.is-mobile ? root.top-h : (verify-inner.preferred-width + 2px);
+                height: root.top-h;
+                border-radius: 10px;
+                background: root.e2ee-verified
+                    ? (shield-touch.has-hover ? Theme.sage-hover : Theme.sage-bg)
+                    : (shield-touch.has-hover ? Theme.pill-btn-hover : Theme.pill-bg);
+                border-width: 1px;
+                border-color: root.e2ee-verified ? Theme.sage-border : Theme.pill-border;
+
+                animate background { duration: 140ms; easing: ease-out; }
+                animate border-color { duration: 140ms; easing: ease-out; }
+
+                verify-inner := HorizontalLayout {
+                    width: parent.width;
+                    height: parent.height;
+                    padding-left: root.is-mobile ? 0px : 10px;
+                    padding-right: root.is-mobile ? 0px : 11px;
+                    spacing: root.is-mobile ? 0px : 6px;
+                    alignment: center;
+
+                    Path {
+                        width: 14px;
+                        height: 14px;
+                        y: (parent.height - self.height) / 2;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        stroke: root.e2ee-verified ? Theme.sage-fg : Theme.text-secondary;
+                        stroke-width: 1.9px;
+                        fill: transparent;
+                        commands: "M 12 3 L 19 6 L 19 12 C 19 16.5 16 19.8 12 21 C 8 19.8 5 16.5 5 12 L 5 6 Z M 9 12 L 11 14 L 15 10";
+                    }
+
+                    if !root.is-mobile : Text {
+                        text: "Verify";
+                        color: root.e2ee-verified ? Theme.sage-fg : Theme.text-primary;
+                        font-size: 12.5px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                    }
+                }
+
+                shield-touch := TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    clicked => { root.security-modal-open = !root.security-modal-open; }
+                }
+            }
+        }
+
+        top-right := HorizontalLayout {
+            x: parent.width - self.width - root.pad;
+            y: 11px;
+            width: self.preferred-width;
+            height: root.top-h;
+            spacing: 8px;
+
+            Rectangle {
+                width: root.is-mobile ? root.top-h : max(82px, view-inner.preferred-width + 2px);
+                height: root.top-h;
+                border-radius: 10px;
+                background: view-touch.has-hover ? Theme.pill-btn-hover : Theme.pill-bg;
+                border-width: 1px;
+                border-color: Theme.pill-border;
+
+                animate background { duration: 140ms; easing: ease-out; }
+                animate border-color { duration: 140ms; easing: ease-out; }
+
+                view-inner := HorizontalLayout {
+                    width: parent.width;
+                    height: parent.height;
+                    padding-left: root.is-mobile ? 0px : 11px;
+                    padding-right: root.is-mobile ? 0px : 12px;
+                    spacing: root.is-mobile ? 0px : 6px;
+                    alignment: center;
+
+                    Path {
+                        width: 14px;
+                        height: 14px;
+                        y: (parent.height - self.height) / 2;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        stroke: Theme.text-primary;
+                        stroke-width: 1.8px;
+                        fill: transparent;
+                        commands: root.stage-mode
+                            ? "M 3 4 L 21 4 L 21 9 L 3 9 Z M 3 12 L 21 12 L 21 20 L 3 20 Z"
+                            : "M 3 3 L 10 3 L 10 10 L 3 10 Z M 14 3 L 21 3 L 21 10 L 14 10 Z M 3 14 L 10 14 L 10 21 L 3 21 Z M 14 14 L 21 14 L 21 21 L 14 21 Z";
+                    }
+
+                    if !root.is-mobile : Text {
+                        text: root.view-mode-label;
+                        color: Theme.text-primary;
+                        font-size: 12.5px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                    }
+                }
+
+                view-touch := TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    clicked => { root.cycle-view-mode(); }
+                }
+            }
+
+            Rectangle {
+                width: root.top-h;
+                height: root.top-h;
+                border-radius: root.top-h / 2;
+                background: theme-btn.has-hover ? Theme.pill-btn-hover : Theme.pill-bg;
+                border-width: 1px;
+                border-color: Theme.pill-border;
+
+                animate background { duration: 140ms; easing: ease-out; }
+                animate border-color { duration: 140ms; easing: ease-out; }
+
+                Path {
+                    width: 15px;
+                    height: 15px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    stroke: Theme.text-primary;
+                    stroke-width: 1.8px;
+                    fill: transparent;
+                    commands: Theme.dark
+                        ? "M 20 14.5 A 7.5 7.5 0 1 1 11.5 4 A 6 6 0 0 0 20 14.5 Z"
+                        : "M 12 8 A 4 4 0 1 0 12 16 A 4 4 0 1 0 12 8 M 12 2.5 L 12 4.8 M 12 19.2 L 12 21.5 M 4.8 12 L 2.5 12 M 21.5 12 L 19.2 12 M 6.9 6.9 L 5.3 5.3 M 18.7 18.7 L 17.1 17.1 M 17.1 6.9 L 18.7 5.3 M 5.3 18.7 L 6.9 17.1";
+                }
+
+                theme-btn := TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    clicked => {
+                        Theme.dark = !Theme.dark;
+                        root.theme-toggled(Theme.dark);
+                    }
+                }
+            }
+        }
+
+        if root.security-modal-open && root.security-code-line-1 != "" : Rectangle {
+            x: root.pad;
+            y: root.top-safe;
+            width: min(parent.width - root.pad * 2, 310px);
+            height: sec-col.preferred-height;
+            border-radius: 14px;
+            background: Theme.card;
+            border-width: 1px;
+            border-color: Theme.card-border;
+
+            animate background { duration: 150ms; easing: ease-out; }
+            animate border-color { duration: 150ms; easing: ease-out; }
+
+            sec-col := VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+                alignment: start;
+
+                HorizontalLayout {
+                    alignment: space-between;
+
+                    Text {
+                        text: "Verify Security Code";
+                        color: Theme.text-primary;
+                        font-size: 14px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle {
+                        width: 24px;
+                        height: 24px;
+                        border-radius: 6px;
+                        background: sec-cls.has-hover ? Theme.pill-btn-hover : transparent;
+
+                        animate background { duration: 100ms; easing: ease-out; }
+
+                        Path {
+                            width: 12px;
+                            height: 12px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            stroke: Theme.text-secondary;
+                            stroke-width: 2px;
+                            fill: transparent;
+                            commands: "M 6 6 L 18 18 M 18 6 L 6 18";
+                        }
+
+                        sec-cls := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            clicked => { root.security-modal-open = false; }
+                        }
+                    }
+                }
+
+                Text {
+                    text: "SPAKE2 P-384 · SHA-384 · ChaCha20-Poly1305";
+                    font-family: "Consolas";
+                    color: Theme.text-muted;
+                    font-size: 10px;
+                    font-weight: 500;
+                }
+
+                Text {
+                    text: "If these numbers match on every screen, this call is end-to-end encrypted.";
+                    color: Theme.text-secondary;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+
+                Rectangle {
+                    width: 100%;
+                    height: 60px;
+                    border-radius: 10px;
+                    background: Theme.input-bg;
+                    border-width: 1px;
+                    border-color: Theme.input-border;
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 5px;
+
+                        Text {
+                            text: root.security-code-line-1;
+                            font-family: "Consolas";
+                            color: Theme.text-primary;
+                            font-size: 13px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                        }
+
+                        Text {
+                            text: root.security-code-line-2;
+                            font-family: "Consolas";
+                            color: Theme.text-primary;
+                            font-size: 13px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    width: 100%;
+                    height: 36px;
+                    border-radius: 9px;
+                    background: (root.e2ee-verified || match-hit.has-hover) ? Theme.sage-bg : Theme.input-bg;
+                    border-width: 1px;
+                    border-color: (root.e2ee-verified || match-hit.has-hover) ? Theme.sage-border : Theme.input-border;
+
+                    animate background { duration: 120ms; easing: ease-out; }
+                    animate border-color { duration: 120ms; easing: ease-out; }
+
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 7px;
+
+                        Path {
+                            width: 14px;
+                            height: 14px;
+                            y: (parent.height - self.height) / 2;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            stroke: (root.e2ee-verified || match-hit.has-hover) ? Theme.sage-fg : Theme.text-secondary;
+                            stroke-width: 2px;
+                            fill: transparent;
+                            commands: "M 12 3 L 19 6 L 19 12 C 19 16.5 16 19.8 12 21 C 8 19.8 5 16.5 5 12 L 5 6 Z M 9 12 L 11 14 L 15 10";
+                        }
+
+                        Text {
+                            text: "They match";
+                            color: (root.e2ee-verified || match-hit.has-hover) ? Theme.sage-fg : Theme.text-primary;
+                            font-size: 12.5px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    match-hit := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        clicked => { root.confirm-security-match(); }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            width: dock-row.preferred-width + 2px;
+            height: root.dock-btn + 14px;
+            x: (parent.width - self.width) / 2;
+            y: parent.height - self.height - 12px;
+            border-radius: 16px;
+            background: Theme.pill-bg;
+            border-width: 1px;
+            border-color: Theme.pill-border;
+
+            animate background { duration: 150ms; easing: ease-out; }
+            animate border-color { duration: 150ms; easing: ease-out; }
+
+            dock-row := HorizontalLayout {
+                width: parent.width;
+                height: parent.height;
+                padding-left: 8px;
+                padding-right: 8px;
+                spacing: 8px;
+                alignment: center;
+
+                Rectangle {
+                    width: root.dock-btn;
+                    height: root.dock-btn;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 11px;
+                    background: root.mic-muted
+                        ? Theme.muted-soft-bg
+                        : (mic-touch.has-hover ? Theme.pill-btn-hover : transparent);
+                    border-width: (!root.mic-muted && root.local-speaking) ? 1.6px : (root.mic-muted ? 1px : 0px);
+                    border-color: (!root.mic-muted && root.local-speaking) ? Theme.speaking : Theme.muted-soft-border;
+
+                    animate background { duration: 110ms; easing: ease-out; }
+                    animate border-color { duration: 100ms; easing: ease-out; }
+
+                    Path {
+                        width: 18px;
+                        height: 18px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        stroke: root.mic-muted ? Theme.muted-soft-fg : ((!root.mic-muted && root.local-speaking) ? Theme.speaking : Theme.text-primary);
+                        stroke-width: 1.9px;
+                        fill: transparent;
+                        commands: "M 9 5 C 9 3.3 10.3 2 12 2 C 13.7 2 15 3.3 15 5 L 15 12 C 15 13.7 13.7 15 12 15 C 10.3 15 9 13.7 9 12 Z M 5 11 C 5 14.9 8.1 18 12 18 C 15.9 18 19 14.9 19 11 M 12 18 L 12 22 M 8 22 L 16 22";
+                    }
+
+                    if root.mic-muted : Path {
+                        width: 18px;
+                        height: 18px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        stroke: Theme.muted-soft-fg;
+                        stroke-width: 2.1px;
+                        fill: transparent;
+                        commands: "M 3 3 L 21 21";
+                    }
+
+                    mic-touch := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        clicked => { root.toggle-mic(); }
+                    }
+                }
+
+                Rectangle {
+                    width: root.dock-btn;
+                    height: root.dock-btn;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 11px;
+                    background: cam-touch.has-hover ? Theme.pill-btn-hover : transparent;
+
+                    animate background { duration: 110ms; easing: ease-out; }
+
+                    Path {
+                        width: 18px;
+                        height: 18px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        stroke: root.camera-enabled ? Theme.text-primary : Theme.text-secondary;
+                        stroke-width: 1.9px;
+                        fill: transparent;
+                        commands: "M 3 7 C 3 5.9 3.9 5 5 5 L 14 5 C 15.1 5 16 5.9 16 7 L 16 17 C 16 18.1 15.1 19 14 19 L 5 19 C 3.9 19 3 18.1 3 17 Z M 16 10 L 21 7 L 21 17 L 16 14 Z";
+                    }
+
+                    if !root.camera-enabled : Path {
+                        width: 18px;
+                        height: 18px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        stroke: Theme.text-secondary;
+                        stroke-width: 2.1px;
+                        fill: transparent;
+                        commands: "M 3 3 L 21 21";
+                    }
+
+                    cam-touch := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        clicked => { root.toggle-camera(); }
+                    }
+                }
+
+                Rectangle {
+                    width: root.dock-btn;
+                    height: root.dock-btn;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 11px;
+                    background: root.screen-sharing
+                        ? (scr-touch.has-hover ? Theme.sage-hover : Theme.sage-bg)
+                        : (scr-touch.has-hover ? Theme.pill-btn-hover : transparent);
+                    border-width: root.screen-sharing ? 1px : 0px;
+                    border-color: Theme.sage-border;
+
+                    animate background { duration: 110ms; easing: ease-out; }
+                    animate border-color { duration: 100ms; easing: ease-out; }
+
+                    Path {
+                        width: 18px;
+                        height: 18px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        stroke: root.screen-sharing ? Theme.sage-fg : Theme.text-primary;
+                        stroke-width: 1.9px;
+                        fill: transparent;
+                        commands: "M 3 5 C 3 3.9 3.9 3 5 3 L 19 3 C 20.1 3 21 3.9 21 5 L 21 15 C 21 16.1 20.1 17 19 17 L 5 17 C 3.9 17 3 16.1 3 15 Z M 8 21 L 16 21 M 12 17 L 12 21 M 12 13 L 12 7 M 9 10 L 12 7 L 15 10";
+                    }
+
+                    scr-touch := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        clicked => { root.toggle-screen(); }
+                    }
+                }
+
+                Rectangle {
+                    width: 1px;
+                    height: 22px;
+                    y: (parent.height - self.height) / 2;
+                    background: Theme.divider;
+                }
+
+                Rectangle {
+                    width: root.dock-btn + 6px;
+                    height: root.dock-btn;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 11px;
+                    background: end-touch.has-hover ? Theme.danger-hover : Theme.danger;
+
+                    animate background { duration: 100ms; easing: ease-out; }
+
+                    Path {
+                        width: 19px;
+                        height: 19px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        fill: #FFFFFF;
+                        commands: "M 3 14 C 6.5 10.2 17.5 10.2 21 14 L 22 15.2 L 19 18 L 16.2 15.5 L 16 13.5 C 13.5 12.7 10.5 12.7 8 13.5 L 7.8 15.5 L 5 18 L 2 15.2 Z";
+                    }
+
+                    end-touch := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        clicked => { root.end-call(); }
+                    }
+                }
+            }
+        }
+
+        if root.share-picker-open : Rectangle {
+            width: 100%;
+            height: 100%;
+            background: Theme.scrim;
+
+            TouchArea {
+                width: 100%;
+                height: 100%;
+                clicked => { root.close-share-picker(); }
+            }
+
+            Rectangle {
+                width: min(parent.width - 28px, 470px);
+                height: min(parent.height - 48px, 440px);
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: 16px;
+                background: Theme.card;
+                border-width: 1px;
+                border-color: Theme.card-border;
+                clip: true;
+
+                animate background { duration: 150ms; easing: ease-out; }
+
+                TouchArea {
+                    width: 100%;
+                    height: 100%;
+                }
+
+                VerticalLayout {
+                    width: 100%;
+                    height: 100%;
+                    padding: 20px;
+                    spacing: 14px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+
+                        VerticalLayout {
+                            spacing: 3px;
+
+                            Text {
+                                text: "Share";
+                                color: Theme.text-primary;
+                                font-size: 18px;
+                                font-weight: 700;
+                            }
+
+                            Text {
+                                text: "Pick a source. Audio shares separately and stops the moment you end the share.";
+                                color: Theme.text-secondary;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+
+                            Rectangle {
+                                width: 30px;
+                                height: 30px;
+                                border-radius: 8px;
+                                background: ref-touch.has-hover ? Theme.pill-btn-hover : Theme.pill-btn;
+                                border-width: 1px;
+                                border-color: Theme.pill-border;
+
+                                animate background { duration: 100ms; easing: ease-out; }
+
+                                Path {
+                                    width: 14px;
+                                    height: 14px;
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    stroke: Theme.text-primary;
+                                    stroke-width: 1.9px;
+                                    fill: transparent;
+                                    commands: "M 20 11 A 8 8 0 1 0 18.5 16.5 M 20 5 L 20 11 L 14 11";
+                                }
+
+                                ref-touch := TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    clicked => { root.refresh-share-sources(); }
+                                }
+                            }
+
+                            Rectangle {
+                                width: 30px;
+                                height: 30px;
+                                border-radius: 8px;
+                                background: cls-touch.has-hover ? Theme.pill-btn-hover : Theme.pill-btn;
+                                border-width: 1px;
+                                border-color: Theme.pill-border;
+
+                                animate background { duration: 100ms; easing: ease-out; }
+
+                                Path {
+                                    width: 13px;
+                                    height: 13px;
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    stroke: Theme.text-primary;
+                                    stroke-width: 1.9px;
+                                    fill: transparent;
+                                    commands: "M 6 6 L 18 18 M 18 6 L 6 18";
+                                }
+
+                                cls-touch := TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    clicked => { root.close-share-picker(); }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        width: 100%;
+                        height: 36px;
+                        border-radius: 9px;
+                        background: Theme.input-bg;
+                        border-width: 1px;
+                        border-color: Theme.input-border;
+
+                        HorizontalLayout {
+                            padding: 3px;
+                            spacing: 3px;
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                border-radius: 6px;
+                                background: root.share-picker-tab == 0 ? Theme.card : transparent;
+                                border-width: root.share-picker-tab == 0 ? 1px : 0px;
+                                border-color: Theme.card-border;
+
+                                animate background { duration: 120ms; easing: ease-out; }
+
+                                Text {
+                                    width: 100%;
+                                    height: 100%;
+                                    text: "Entire Screen";
+                                    color: root.share-picker-tab == 0 ? Theme.text-primary : Theme.text-secondary;
+                                    font-size: 12.5px;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+
+                                TouchArea {
+                                    clicked => { root.share-picker-tab = 0; }
+                                }
+                            }
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                border-radius: 6px;
+                                background: root.share-picker-tab == 1 ? Theme.card : transparent;
+                                border-width: root.share-picker-tab == 1 ? 1px : 0px;
+                                border-color: Theme.card-border;
+
+                                animate background { duration: 120ms; easing: ease-out; }
+
+                                Text {
+                                    width: 100%;
+                                    height: 100%;
+                                    text: "Window";
+                                    color: root.share-picker-tab == 1 ? Theme.text-primary : Theme.text-secondary;
+                                    font-size: 12.5px;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+
+                                TouchArea {
+                                    clicked => { root.share-picker-tab = 1; }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        height: 30px;
+                        spacing: 10px;
+                        alignment: start;
+
+                        Rectangle {
+                            width: aud-row.preferred-width + 2px;
+                            height: 30px;
+                            border-radius: 8px;
+                            background: aud-hit.has-hover ? Theme.pill-btn-hover : Theme.pill-btn;
+                            border-width: 1px;
+                            border-color: ((root.share-picker-tab == 0 && root.share-screen-audio) || (root.share-picker-tab == 1 && root.share-window-audio))
+                                ? Theme.sage-border
+                                : Theme.pill-border;
+
+                            animate background { duration: 110ms; easing: ease-out; }
+                            animate border-color { duration: 110ms; easing: ease-out; }
+
+                            aud-row := HorizontalLayout {
+                                width: parent.width;
+                                height: parent.height;
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 8px;
+                                alignment: center;
+
+                                Path {
+                                    width: 14px;
+                                    height: 14px;
+                                    y: (parent.height - self.height) / 2;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    stroke: ((root.share-picker-tab == 0 && root.share-screen-audio) || (root.share-picker-tab == 1 && root.share-window-audio))
+                                        ? Theme.speaking
+                                        : Theme.text-muted;
+                                    stroke-width: 1.9px;
+                                    fill: transparent;
+                                    commands: "M 4 9 L 8 9 L 13 5 L 13 19 L 8 15 L 4 15 Z M 16 9 C 17.6 10.6 17.6 13.4 16 15 M 18.8 6.5 C 21.6 9.5 21.6 14.5 18.8 17.5";
+                                }
+
+                                Text {
+                                    text: root.share-picker-tab == 0 ? "Share screen audio" : "Share window audio";
+                                    color: Theme.text-primary;
+                                    font-size: 12px;
+                                    font-weight: 500;
+                                    vertical-alignment: center;
+                                }
+
+                                Rectangle {
+                                    width: 30px;
+                                    height: 17px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 8.5px;
+                                    background: ((root.share-picker-tab == 0 && root.share-screen-audio) || (root.share-picker-tab == 1 && root.share-window-audio))
+                                        ? Theme.speaking
+                                        : Theme.input-border;
+
+                                    animate background { duration: 120ms; easing: ease-out; }
+
+                                    Rectangle {
+                                        width: 13px;
+                                        height: 13px;
+                                        x: ((root.share-picker-tab == 0 && root.share-screen-audio) || (root.share-picker-tab == 1 && root.share-window-audio)) ? 15px : 2px;
+                                        y: 2px;
+                                        border-radius: 6.5px;
+                                        background: #FFFFFF;
+
+                                        animate x { duration: 120ms; easing: ease-out; }
+                                    }
+                                }
+                            }
+
+                            aud-hit := TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                clicked => {
+                                    if (root.share-picker-tab == 0) {
+                                        root.share-screen-audio = !root.share-screen-audio;
+                                    } else {
+                                        root.share-window-audio = !root.share-window-audio;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.share-picker-tab == 0 : scr-list := Flickable {
+                        width: 100%;
+                        vertical-stretch: 1;
+                        property <length> card-gap: 10px;
+                        property <length> card-w: max(120px, (self.width - self.card-gap) / 2);
+                        property <length> card-h: 88px;
+                        content-width: self.width;
+                        content-height: max(self.height, root.share-screens-rows * (self.card-h + self.card-gap));
+
+                        for item in root.share-screens : ShareSourceCard {
+                            x: item.card-col * (scr-list.card-w + scr-list.card-gap);
+                            y: item.card-row * (scr-list.card-h + scr-list.card-gap);
+                            width: scr-list.card-w;
+                            height: scr-list.card-h;
+                            item: item;
+                            selected: !root.share-selected-is-window && root.share-selected-id == item.id;
+                            clicked-card(id, is-win) => {
+                                root.share-selected-id = id;
+                                root.share-selected-is-window = is-win;
+                            }
+                        }
+
+                        if root.share-screens.length == 0 : Text {
+                            width: 100%;
+                            height: 80px;
+                            text: "No screens detected";
+                            color: Theme.text-muted;
+                            font-size: 13px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    if root.share-picker-tab == 1 : win-list := Flickable {
+                        width: 100%;
+                        vertical-stretch: 1;
+                        property <length> card-gap: 10px;
+                        property <length> card-w: max(120px, (self.width - self.card-gap) / 2);
+                        property <length> card-h: 88px;
+                        content-width: self.width;
+                        content-height: max(self.height, root.share-windows-rows * (self.card-h + self.card-gap));
+
+                        for item in root.share-windows : ShareSourceCard {
+                            x: item.card-col * (win-list.card-w + win-list.card-gap);
+                            y: item.card-row * (win-list.card-h + win-list.card-gap);
+                            width: win-list.card-w;
+                            height: win-list.card-h;
+                            item: item;
+                            selected: root.share-selected-is-window && root.share-selected-id == item.id;
+                            clicked-card(id, is-win) => {
+                                root.share-selected-id = id;
+                                root.share-selected-is-window = is-win;
+                            }
+                        }
+
+                        if root.share-windows.length == 0 : Text {
+                            width: 100%;
+                            height: 80px;
+                            text: "No open windows";
+                            color: Theme.text-muted;
+                            font-size: 13px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        height: 36px;
+                        spacing: 10px;
+                        alignment: end;
+
+                        Rectangle {
+                            width: 78px;
+                            height: 36px;
+                            border-radius: 9px;
+                            background: cancel-hit.has-hover ? Theme.pill-btn-hover : transparent;
+                            border-width: 1px;
+                            border-color: Theme.pill-border;
+
+                            animate background { duration: 100ms; easing: ease-out; }
+
+                            Text {
+                                width: 100%;
+                                height: 100%;
+                                text: "Cancel";
+                                color: Theme.text-primary;
+                                font-size: 13px;
+                                font-weight: 500;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+
+                            cancel-hit := TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                clicked => { root.close-share-picker(); }
+                            }
+                        }
+
+                        Rectangle {
+                            width: 84px;
+                            height: 36px;
+                            border-radius: 9px;
+                            background: root.share-selected-id >= 0
+                                ? (confirm-share-hit.has-hover ? Theme.btn-primary-hover : Theme.btn-primary-bg)
+                                : Theme.input-bg;
+
+                            animate background { duration: 100ms; easing: ease-out; }
+
+                            Text {
+                                width: 100%;
+                                height: 100%;
+                                text: "Share";
+                                color: root.share-selected-id >= 0 ? Theme.btn-primary-fg : Theme.text-muted;
+                                font-size: 13px;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+
+                            confirm-share-hit := TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                enabled: root.share-selected-id >= 0;
+                                clicked => {
+                                    root.select-share-source(
+                                        root.share-selected-id,
+                                        root.share-selected-is-window,
+                                        root.share-selected-is-window ? root.share-window-audio : root.share-screen-audio
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,154 @@
+# ==============================================================================
+# Hush — .gitignore for Public GitHub Publishing
+# ==============================================================================
+# Tracked intentionally:
+#   - Cargo.lock (workspace ships binaries: app-client, core-relay)
+#   - deny.toml
+#   - crates/core-crypto/tests/vectors/ (NIST ACVP FIPS 203 test vectors)
+
+# ------------------------------------------------------------------------------
+# Rust / Cargo Build & Tooling Artifacts
+# ------------------------------------------------------------------------------
+/target/
+/crates/*/target/
+**/*.rs.bk
+*.pdb
+*.crate
+*.dSYM/
+*.profraw
+*.profdata
+*.gcda
+*.gcno
+/coverage/
+lcov.info
+flamegraph.svg
+perf.data*
+
+# Machine-local Cargo overrides (e.g. local target-dir path)
+/.cargo/
+
+# ------------------------------------------------------------------------------
+# Compiled Binaries, Native Libraries & Distribution Packages
+# ------------------------------------------------------------------------------
+/dist/
+*.exe
+*.dll
+*.so
+*.so.*
+*.dylib
+*.a
+*.lib
+*.exp
+*.ilk
+*.obj
+*.o
+*.msi
+*.msix
+*.appx
+*.app
+*.dmg
+*.pkg
+*.AppImage
+*.deb
+*.rpm
+
+# ------------------------------------------------------------------------------
+# Project Internal / Scratch / Non-Public Directories
+# ------------------------------------------------------------------------------
+# Internal handoff patches and temporary crate snapshots
+/.hush-handoff/
+
+# Local UI redesign screenshots, contact reference images, and pre-redesign backups
+/.reference-frames/
+
+# Legacy v1 stub (obsolete Cargo.toml, dead CI workflow, empty web-pwa)
+/archive_v1/
+
+# Orphaned source outside workspace members
+/crates/src/
+
+# ------------------------------------------------------------------------------
+# Runtime State, Secrets, Keys & Local Configs
+# ------------------------------------------------------------------------------
+# Fallback local profile folder/files written if APPDATA/HOME/XDG_CONFIG_HOME is unset
+/p2p-call-v2/
+profile.txt
+profile_*.txt
+
+# Environment files and credentials
+.env
+.env.*
+!.env.example
+!.env.template
+
+# Keys, certificates, and keystores
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.cer
+*.der
+*.jks
+*.keystore
+
+# ------------------------------------------------------------------------------
+# Logs, Patches & Temporary Files
+# ------------------------------------------------------------------------------
+*.log
+*.tmp
+*.temp
+*.bak
+*.orig
+*.rej
+*.patch
+*.diff
+*.swp
+*.swo
+*~
+
+# ------------------------------------------------------------------------------
+# Editors, IDEs & Local AI Tooling
+# ------------------------------------------------------------------------------
+.vscode/
+.idea/
+*.iml
+*.ipr
+*.iws
+.vs/
+*.suo
+*.user
+*.sln.docstates
+.zed/
+.fleet/
+*.code-workspace
+.claude/
+.cursor/
+.codex/
+
+# ------------------------------------------------------------------------------
+# Operating System Files
+# ------------------------------------------------------------------------------
+# Windows
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+ehthumbs_vista.db
+[Dd]esktop.ini
+$RECYCLE.BIN/
+*.lnk
+*.stackdump
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+
+# Linux
+.fuse_hidden*
+.directory
+.Trash-*
+.nfs*

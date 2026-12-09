@@ -1,0 +1,9 @@
+[bans]
+multiple-versions = "warn"
+deny = [
+    { name = "reqwest" },
+    { name = "ureq" },
+    { name = "hyper" },
+    { name = "opentelemetry" },
+    { name = "sentry" },
+]

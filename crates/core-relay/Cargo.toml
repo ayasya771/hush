@@ -1,0 +1,9 @@
+[package]
+name = "core-relay"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+core-crypto = { path = "../core-crypto" }
+core-net = { path = "../core-net" }

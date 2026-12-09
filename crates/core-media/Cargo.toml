@@ -1,0 +1,19 @@
+[package]
+name = "core-media"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cameras.workspace = true
+core-dsp = { path = "../core-dsp" }
+cpal.workspace = true
+ringbuf.workspace = true
+rusty-opus.workspace = true
+rusty_h264.workspace = true
+thiserror.workspace = true
+xcap.workspace = true
+
+[dev-dependencies]
+core-crypto = { path = "../core-crypto" }
+core-net = { path = "../core-net" }
