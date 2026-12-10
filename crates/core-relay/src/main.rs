@@ -33,6 +33,28 @@ struct RoomState {
     last_active: Instant,
 }
 
+fn best_addr(
+    candidates: impl Iterator<Item = (SocketAddr, Instant)>,
+    joiner_addr: SocketAddr,
+    avoid_broker: Option<SocketAddr>,
+    now: Instant,
+) -> Option<SocketAddr> {
+    let mut best_any: Option<(SocketAddr, Instant)> = None;
+    let mut best_alt: Option<(SocketAddr, Instant)> = None;
+    for (addr, seen) in candidates {
+        if addr == joiner_addr || now.duration_since(seen) >= MEMBER_ALIVE_WINDOW {
+            continue;
+        }
+        if best_any.is_none_or(|(_, t)| seen > t) {
+            best_any = Some((addr, seen));
+        }
+        if avoid_broker != Some(addr) && best_alt.is_none_or(|(_, t)| seen > t) {
+            best_alt = Some((addr, seen));
+        }
+    }
+    best_alt.or(best_any).map(|(addr, _)| addr)
+}
+
 fn pick_alive_broker(
     entry: &SlotEntry,
     room: Option<&RoomState>,
@@ -40,55 +62,21 @@ fn pick_alive_broker(
     avoid_broker: Option<SocketAddr>,
     now: Instant,
 ) -> Option<SocketAddr> {
-    let mut reg_alive: Vec<(SocketAddr, Instant)> = entry
-        .registrants
-        .values()
-        .copied()
-        .filter(|&(addr, seen)| {
-            addr != joiner_addr && now.duration_since(seen) < MEMBER_ALIVE_WINDOW
-        })
-        .collect();
-    reg_alive.sort_by(|a, b| b.1.cmp(&a.1));
-
-    if let Some(avoid) = avoid_broker
-        && let Some(&(alt, _)) = reg_alive.iter().find(|&&(addr, _)| addr != avoid)
-    {
-        return Some(alt);
+    if let Some(addr) = best_addr(entry.registrants.values().copied(), joiner_addr, avoid_broker, now) {
+        return Some(addr);
     }
-    if let Some(&(best, _)) = reg_alive.first() {
-        return Some(best);
-    }
-
     if let Some(r) = room {
-        let mut alive: Vec<&MemberEntry> = r
-            .members
-            .values()
-            .filter(|m| {
-                m.addr != joiner_addr && now.duration_since(m.last_seen) < MEMBER_ALIVE_WINDOW
-            })
-            .collect();
-        alive.sort_by(|a, b| b.last_seen.cmp(&a.last_seen));
-
-        if let Some(avoid) = avoid_broker
-            && let Some(alt) = alive.iter().find(|m| m.addr != avoid)
-        {
-            return Some(alt.addr);
-        }
-        if let Some(best) = alive.first() {
-            return Some(best.addr);
-        }
-        return None;
+        return best_addr(
+            r.members.values().map(|m| (m.addr, m.last_seen)),
+            joiner_addr,
+            avoid_broker,
+            now,
+        );
     }
-
-    if entry.host_addr != joiner_addr
-        && now.duration_since(entry.last_refreshed) < MEMBER_ALIVE_WINDOW
-    {
-        Some(entry.host_addr)
-    } else {
-        None
-    }
+    (entry.host_addr != joiner_addr
+        && now.duration_since(entry.last_refreshed) < MEMBER_ALIVE_WINDOW)
+        .then_some(entry.host_addr)
 }
-
 fn slot_is_alive(entry: &SlotEntry, room: Option<&RoomState>, now: Instant) -> bool {
     entry
         .registrants
@@ -106,7 +94,7 @@ fn main() -> std::io::Result<()> {
         .nth(1)
         .unwrap_or_else(|| "0.0.0.0:3478".to_string());
     let socket = bind_relay_udp(&bind_addr)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
 
     let mut slots: HashMap<[u8; 8], SlotEntry> = HashMap::new();
     let mut rooms: HashMap<u32, RoomState> = HashMap::new();
@@ -481,5 +469,54 @@ fn handle_control(
         ControlSignal::SlotLocked { .. }
         | ControlSignal::SlotExpired { .. }
         | ControlSignal::SlotTaken { .. } => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn punch_requires_authenticated_room_member_and_source() {
+        let relay = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let host = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let outsider = UdpSocket::bind("127.0.0.1:0").unwrap();
+        host.set_read_timeout(Some(Duration::from_millis(60))).unwrap();
+        peer.set_read_timeout(Some(Duration::from_millis(60))).unwrap();
+        let host_addr = host.local_addr().unwrap();
+        let peer_addr = peer.local_addr().unwrap();
+        let outsider_addr = outsider.local_addr().unwrap();
+
+        let mut slots = HashMap::new();
+        let mut rooms = HashMap::new();
+        let mut guards = SourceGuards::new(Limits::from_env());
+        let now = Instant::now();
+
+        let mut members = HashMap::new();
+        members.insert(1, MemberEntry { addr: host_addr, last_seen: now });
+        members.insert(2, MemberEntry { addr: peer_addr, last_seen: now });
+        rooms.insert(77, RoomState { members, last_active: now });
+
+        for sig in [
+            ControlSignal::PunchProbe { room_id: 77, sender_id: 3 },
+            ControlSignal::PunchAck { room_id: 77, sender_id: 3 },
+            ControlSignal::PunchProbe { room_id: 77, sender_id: 1 },
+        ] {
+            let raw = sig.encode();
+            handle_control(&relay, outsider_addr, sig, &mut slots, &mut rooms, &mut guards, &raw, now);
+        }
+
+        assert_eq!(rooms[&77].members.len(), 2);
+        assert_eq!(rooms[&77].members[&1].addr, host_addr);
+        let mut buf = [0u8; 64];
+        assert!(host.recv_from(&mut buf).is_err());
+        assert!(peer.recv_from(&mut buf).is_err());
+
+        let valid = ControlSignal::PunchProbe { room_id: 77, sender_id: 1 };
+        let raw = valid.encode();
+        handle_control(&relay, host_addr, valid, &mut slots, &mut rooms, &mut guards, &raw, now);
+        let (n, _) = peer.recv_from(&mut buf).unwrap();
+        assert_eq!(&buf[..n], raw.as_slice());
     }
 }
