@@ -2840,7 +2840,7 @@ fn handle_incoming_control(
             spake2_share,
             version,
         } => {
-            if sender_id == rt.session.local_sender_id
+            if rt.session.sender_id_in_use(sender_id)
                 || rt.pending_joiner_handshake.is_some()
                 || !rt.session.accepts_code_attempt(&slot_id)
             {
@@ -2957,6 +2957,7 @@ fn handle_incoming_control(
             }
             if let Ok(spake2_key) = pending.hs.verify_peer_confirmation(&mac) {
                 insert_remote_peer_sorted(rt, sender_id);
+                rt.session.note_sender_id(sender_id);
                 rt.remote_last_seen.insert(sender_id, now);
                 if src == rt.configured_relay {
                     rt.has_relay_peers = true;

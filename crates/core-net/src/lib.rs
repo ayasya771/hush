@@ -8,7 +8,7 @@ use core_crypto::{
     SPAKE2_SHARE_LEN, WRAPPED_KEY_LEN,
 };
 use socket2::{Domain, Protocol, Socket, Type};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -198,7 +198,7 @@ impl StreamSeqTracker {
             self.window_received = self.window_received.saturating_add(1);
             self.window_expected = self.window_expected.saturating_add((delta as u32).min(256));
         } else if delta < 0 {
-            let back = (-delta) as u32;
+            let back = delta.unsigned_abs();
             if back < 64 {
                 let bit = 1u64 << back;
                 if (self.seen_mask & bit) == 0 {
@@ -1021,6 +1021,7 @@ pub struct MeetingSession {
     pub speakers: HashMap<u16, ActiveSpeakerTracker>,
     wrong_codes: HashMap<[u8; 8], u8>,
     unscheduled_code_changes: u8,
+    seen_sender_ids: HashSet<u16>,
 }
 
 impl Drop for MeetingSession {
@@ -1062,6 +1063,7 @@ impl MeetingSession {
             speakers: HashMap::new(),
             wrong_codes: HashMap::new(),
             unscheduled_code_changes: 0,
+            seen_sender_ids: HashSet::new(),
         }
     }
 
@@ -1345,7 +1347,7 @@ impl MeetingSession {
     }
 
     pub fn decrypt_incoming(
-        &self,
+        &mut self,
         packet: &[u8],
     ) -> Result<Option<(MicroSfuHeader, Vec<u8>)>, NetError> {
         if packet.len() < MICRO_SFU_HEADER_LEN {
@@ -1354,7 +1356,17 @@ impl MeetingSession {
         let Some(ref cipher) = self.cipher else {
             return Ok(None);
         };
-        Ok(Some(cipher.open_packet(packet)?))
+        let (header, plain) = cipher.open_packet(packet)?;
+        self.seen_sender_ids.insert(header.sender_id);
+        Ok(Some((header, plain)))
+    }
+
+    pub fn note_sender_id(&mut self, sender_id: u16) {
+        self.seen_sender_ids.insert(sender_id);
+    }
+
+    pub fn sender_id_in_use(&self, sender_id: u16) -> bool {
+        sender_id == self.local_sender_id || self.seen_sender_ids.contains(&sender_id)
     }
 }
 

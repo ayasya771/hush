@@ -5,6 +5,7 @@ members = [
     "crates/core-dsp",
     "crates/core-net",
     "crates/core-relay",
+    "crates/core-group",
     "crates/core-media",
     "crates/app-client",
 ]
