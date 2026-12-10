@@ -334,3 +334,45 @@ fn official_hpke_pq_kem_0x0051_vector_matches_go_testdata() {
         assert_eq!(ctx.export(c, exp.len()).unwrap().as_slice(), exp.as_slice());
     }
 }
+
+#[test]
+fn meeting_group_pake_join_v3_media_and_sas_lifecycle() {
+    use core_crypto::{SessionKey, open_pake_payload, seal_pake_payload};
+    use core_group::MeetingPeer;
+
+    let pake = SessionKey::from_bytes([0x42; 32]);
+    let slot = [0x11; 8];
+
+    let mut alice = MeetingPeer::new(b"alice").unwrap().create_meeting().unwrap();
+    let bob_peer = MeetingPeer::new(b"bob").unwrap();
+    let sealed_kp = seal_pake_payload(&pake, &slot, 2, 1, &bob_peer.key_package_bytes().unwrap()).unwrap();
+    let (_, w_bob) = alice.add_member(&open_pake_payload(&pake, &slot, 2, 1, &sealed_kp).unwrap()).unwrap();
+    let sealed_w = seal_pake_payload(&pake, &slot, 2, 2, &w_bob).unwrap();
+    let mut bob = bob_peer.join_meeting(&open_pake_payload(&pake, &slot, 2, 2, &sealed_w).unwrap()).unwrap();
+
+    assert_eq!(alice.security_code().unwrap(), bob.security_code().unwrap());
+    let sas_e1 = alice.security_code().unwrap();
+    let e1_pkt = alice.seal_media(7, 2, 0, 1, b"voice-e1").unwrap();
+    assert_eq!(bob.open_media(&e1_pkt).unwrap().1, b"voice-e1");
+
+    let carol_peer = MeetingPeer::new(b"carol").unwrap();
+    let (c_carol, w_carol) = alice.add_member(&carol_peer.key_package_bytes().unwrap()).unwrap();
+    bob.process_commit(&c_carol).unwrap();
+    let carol = carol_peer.join_meeting(&w_carol).unwrap();
+
+    assert_eq!(alice.security_code().unwrap(), carol.security_code().unwrap());
+    assert_ne!(alice.security_code().unwrap(), sas_e1);
+    assert_eq!(bob.open_media(&e1_pkt).unwrap().1, b"voice-e1");
+    assert!(carol.open_media(&e1_pkt).is_err());
+
+    let e2_bob = bob.seal_media(7, 2, 0, 2, b"voice-e2").unwrap();
+    assert_eq!(carol.open_media(&e2_bob).unwrap().1, b"voice-e2");
+    let mut forged = e2_bob.clone();
+    forged[8..10].copy_from_slice(&alice.leaf_index().to_be_bytes());
+    assert!(carol.open_media(&forged).is_err());
+
+    let c_rm = alice.remove_member(bob.leaf_index()).unwrap();
+    let _ = bob.process_commit(&c_rm);
+    let e3_pkt = alice.seal_media(7, 2, 0, 3, b"after-bob").unwrap();
+    assert!(bob.open_media(&e3_pkt).is_err());
+}

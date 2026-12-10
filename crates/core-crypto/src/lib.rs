@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 pub mod mlkem1024_p384;
 pub mod pq_mlkem1024;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
@@ -200,19 +201,184 @@ pub fn derive_room_peer_tag(device_key: &[u8; 32], room_id: u32) -> [u8; 8] {
     tag
 }
 
-pub fn derive_security_code(session_key: &SessionKey) -> (String, String) {
-    let hk = Hkdf::<Sha384>::new(
-        Some(b"p2pcall-security-code-p384-salt"),
-        session_key.as_bytes(),
-    );
-    let mut okm = [0u8; 32];
-    let _ = hk.expand(b"e2ee-p384-verification-fingerprint", &mut okm);
-    let mut groups = Vec::with_capacity(8);
-    for chunk in okm.chunks_exact(4) {
-        let num = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) % 100_000;
-        groups.push(format!("{num:05}"));
-    }
+pub fn derive_security_code_from_material(salt: &[u8], info: &[u8], material: &[u8]) -> (String, String) {
+    let hk = Hkdf::<Sha384>::new(Some(salt), material);
+    let mut okm = Zeroizing::new([0u8; 32]);
+    let _ = hk.expand(info, &mut okm[..]);
+    let groups: Vec<String> = okm
+        .chunks_exact(4)
+        .map(|c| format!("{:05}", u32::from_be_bytes([c[0], c[1], c[2], c[3]]) % 100_000))
+        .collect();
     (groups[0..4].join("  "), groups[4..8].join("  "))
+}
+
+pub fn derive_security_code(session_key: &SessionKey) -> (String, String) {
+    derive_security_code_from_material(
+        b"p2pcall-security-code-p384-salt",
+        b"e2ee-p384-verification-fingerprint",
+        session_key.as_bytes(),
+    )
+}
+
+pub const MEDIA_V3_HEADER_LEN: usize = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MediaV3Header {
+    pub room_id: u32,
+    pub epoch: u32,
+    pub sender_id: u16,
+    pub stream_tier: u8,
+    pub media_kind: u8,
+    pub seq_num: u32,
+}
+
+impl MediaV3Header {
+    pub fn to_bytes(self) -> [u8; MEDIA_V3_HEADER_LEN] {
+        let mut out = [0u8; MEDIA_V3_HEADER_LEN];
+        out[0..4].copy_from_slice(&self.room_id.to_be_bytes());
+        out[4..8].copy_from_slice(&self.epoch.to_be_bytes());
+        out[8..10].copy_from_slice(&self.sender_id.to_be_bytes());
+        out[10] = self.stream_tier;
+        out[11] = self.media_kind;
+        out[12..16].copy_from_slice(&self.seq_num.to_be_bytes());
+        out
+    }
+
+    pub fn from_bytes(buf: &[u8]) -> Result<Self, CryptoError> {
+        if buf.len() < MEDIA_V3_HEADER_LEN {
+            return Err(CryptoError::InvalidHeader);
+        }
+        Ok(Self {
+            room_id: u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]),
+            epoch: u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]),
+            sender_id: u16::from_be_bytes([buf[8], buf[9]]),
+            stream_tier: buf[10],
+            media_kind: buf[11],
+            seq_num: u32::from_be_bytes([buf[12], buf[13], buf[14], buf[15]]),
+        })
+    }
+
+    fn nonce(self) -> [u8; 12] {
+        let mut n = [0u8; 12];
+        n[0..4].copy_from_slice(&self.epoch.to_be_bytes());
+        n[4..6].copy_from_slice(&self.sender_id.to_be_bytes());
+        n[6] = self.media_kind;
+        n[8..12].copy_from_slice(&self.seq_num.to_be_bytes());
+        n
+    }
+}
+
+pub struct EpochMediaCipher {
+    local_leaf: u16,
+    current_epoch: u32,
+    current: HashMap<u16, SessionKey>,
+    prev_epoch: Option<u32>,
+    prev: HashMap<u16, SessionKey>,
+}
+
+impl EpochMediaCipher {
+    pub fn new(local_leaf: u16, epoch: u64, keys: impl IntoIterator<Item = (u16, SessionKey)>) -> Self {
+        Self {
+            local_leaf,
+            current_epoch: epoch as u32,
+            current: keys.into_iter().collect(),
+            prev_epoch: None,
+            prev: HashMap::new(),
+        }
+    }
+
+    pub fn advance_epoch(&mut self, epoch: u64, keys: impl IntoIterator<Item = (u16, SessionKey)>) {
+        self.prev_epoch = Some(self.current_epoch);
+        self.prev = core::mem::replace(&mut self.current, keys.into_iter().collect());
+        self.current_epoch = epoch as u32;
+    }
+
+    pub fn seal(
+        &self,
+        room_id: u32,
+        stream_tier: u8,
+        media_kind: u8,
+        seq_num: u32,
+        plaintext: &[u8],
+    ) -> Result<Vec<u8>, CryptoError> {
+        let key = self.current.get(&self.local_leaf).ok_or(CryptoError::AeadFailure)?;
+        let header = MediaV3Header {
+            room_id,
+            epoch: self.current_epoch,
+            sender_id: self.local_leaf,
+            stream_tier,
+            media_kind,
+            seq_num,
+        };
+        let hdr = header.to_bytes();
+        let nonce = header.nonce();
+        let ct = ChaCha20Poly1305::new(Key::from_slice(key.as_bytes()))
+            .encrypt(Nonce::from_slice(&nonce), Payload { msg: plaintext, aad: &hdr })
+            .map_err(|_| CryptoError::AeadFailure)?;
+        let mut pkt = Vec::with_capacity(MEDIA_V3_HEADER_LEN + ct.len());
+        pkt.extend_from_slice(&hdr);
+        pkt.extend_from_slice(&ct);
+        Ok(pkt)
+    }
+
+    pub fn open(&self, packet: &[u8]) -> Result<(MediaV3Header, Vec<u8>), CryptoError> {
+        let header = MediaV3Header::from_bytes(packet)?;
+        let key = if header.epoch == self.current_epoch {
+            self.current.get(&header.sender_id)
+        } else if self.prev_epoch == Some(header.epoch) {
+            self.prev.get(&header.sender_id)
+        } else {
+            None
+        }
+        .ok_or(CryptoError::AeadFailure)?;
+        let nonce = header.nonce();
+        let pt = ChaCha20Poly1305::new(Key::from_slice(key.as_bytes()))
+            .decrypt(
+                Nonce::from_slice(&nonce),
+                Payload { msg: &packet[MEDIA_V3_HEADER_LEN..], aad: &packet[..MEDIA_V3_HEADER_LEN] },
+            )
+            .map_err(|_| CryptoError::AeadFailure)?;
+        Ok((header, pt))
+    }
+}
+
+fn pake_nonce_aad(slot_id: &[u8; 8], sender_id: u16, dir: u8) -> ([u8; 12], [u8; 23]) {
+    let mut nonce = [0u8; 12];
+    nonce[0..8].copy_from_slice(slot_id);
+    nonce[8..10].copy_from_slice(&sender_id.to_be_bytes());
+    nonce[10] = dir;
+    let mut aad = [0u8; 23];
+    aad[0..12].copy_from_slice(b"hush-pake-v3");
+    aad[12..20].copy_from_slice(slot_id);
+    aad[20..22].copy_from_slice(&sender_id.to_be_bytes());
+    aad[22] = dir;
+    (nonce, aad)
+}
+
+pub fn seal_pake_payload(
+    pake_key: &SessionKey,
+    slot_id: &[u8; 8],
+    sender_id: u16,
+    dir: u8,
+    plaintext: &[u8],
+) -> Result<Vec<u8>, CryptoError> {
+    let (nonce, aad) = pake_nonce_aad(slot_id, sender_id, dir);
+    ChaCha20Poly1305::new(Key::from_slice(pake_key.as_bytes()))
+        .encrypt(Nonce::from_slice(&nonce), Payload { msg: plaintext, aad: &aad })
+        .map_err(|_| CryptoError::AeadFailure)
+}
+
+pub fn open_pake_payload(
+    pake_key: &SessionKey,
+    slot_id: &[u8; 8],
+    sender_id: u16,
+    dir: u8,
+    ciphertext: &[u8],
+) -> Result<Vec<u8>, CryptoError> {
+    let (nonce, aad) = pake_nonce_aad(slot_id, sender_id, dir);
+    ChaCha20Poly1305::new(Key::from_slice(pake_key.as_bytes()))
+        .decrypt(Nonce::from_slice(&nonce), Payload { msg: ciphertext, aad: &aad })
+        .map_err(|_| CryptoError::AeadFailure)
 }
 
 pub fn derive_mutual_pin(session_key: &SessionKey, epoch: u64) -> Result<PinCode, CryptoError> {
