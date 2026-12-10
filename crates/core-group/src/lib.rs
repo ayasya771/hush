@@ -392,12 +392,12 @@ impl MeetingPeer {
             .to_bytes()?)
     }
 
-    pub fn create_meeting(self) -> Result<MeetingGroup, GroupCryptoError> {
+    pub fn create_meeting(&self) -> Result<MeetingGroup, GroupCryptoError> {
         let group = self.client.group_builder()?.build()?;
         MeetingGroup::from_group(group)
     }
 
-    pub fn join_meeting(self, welcome_bytes: &[u8]) -> Result<MeetingGroup, GroupCryptoError> {
+    pub fn join_meeting(&self, welcome_bytes: &[u8]) -> Result<MeetingGroup, GroupCryptoError> {
         let welcome = MlsMessage::from_bytes(welcome_bytes)?;
         let (group, _) = self.client.join_group(None, &welcome, None)?;
         MeetingGroup::from_group(group)

@@ -206,8 +206,8 @@ pub fn derive_security_code_from_material(salt: &[u8], info: &[u8], material: &[
     let mut okm = Zeroizing::new([0u8; 32]);
     let _ = hk.expand(info, &mut okm[..]);
     let groups: Vec<String> = okm
-        .chunks_exact(4)
-        .map(|c| format!("{:05}", u32::from_be_bytes([c[0], c[1], c[2], c[3]]) % 100_000))
+        .as_chunks::<4>().0.iter()
+        .map(|c| format!("{:05}", u32::from_be_bytes(*c) % 100_000))
         .collect();
     (groups[0..4].join("  "), groups[4..8].join("  "))
 }
