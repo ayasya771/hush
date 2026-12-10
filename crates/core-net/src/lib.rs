@@ -3,9 +3,9 @@ pub mod cookie;
 pub mod relay_link;
 
 use core_crypto::{
-    compute_slot_id, derive_mutual_pin, MediaCipher, MicroSfuHeader, PinCode, SessionKey,
-    CONFIRM_MAC_LEN, MAX_AUTH_ATTEMPTS, MICRO_SFU_HEADER_LEN, ORG_REJOIN_SECRET_LEN,
-    SPAKE2_SHARE_LEN, WRAPPED_KEY_LEN,
+    CONFIRM_MAC_LEN, MAX_AUTH_ATTEMPTS, MICRO_SFU_HEADER_LEN, MediaCipher, MicroSfuHeader,
+    ORG_REJOIN_SECRET_LEN, PinCode, SPAKE2_SHARE_LEN, SessionKey, WRAPPED_KEY_LEN, compute_slot_id,
+    derive_mutual_pin,
 };
 use socket2::{Domain, Protocol, Socket, Type};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -303,11 +303,9 @@ impl RxLinkMonitor {
             total_exp += e as u64;
         }
         let lost = total_exp.saturating_sub(total_rx);
-        let loss_bps = if total_exp > 0 {
-            ((lost * 10_000) / total_exp).min(10_000) as u16
-        } else {
-            0
-        };
+        let loss_bps = (lost * 10_000)
+            .checked_div(total_exp)
+            .map_or(10_000, |v| v.min(10_000)) as u16;
         let flags = if self.video_observed { 1 } else { 0 };
 
         self.window_start = now;
@@ -388,8 +386,7 @@ impl GccRateController {
             self.bad_streak = 0;
         }
 
-        let should_backoff =
-            (severe_loss && self.bad_streak >= 2) || self.bad_streak >= 3;
+        let should_backoff = (severe_loss && self.bad_streak >= 2) || self.bad_streak >= 3;
 
         if should_backoff {
             let mut next = ((self.target_video_kbps * 70) / 100).max(20);
@@ -575,7 +572,8 @@ impl NetworkImpairment {
         }
 
         let jitter = (self.next_f64() * self.profile.jitter_ms() as f64) as u64;
-        let deliver_at = finish_tx + Duration::from_millis(self.profile.one_way_delay_ms() + jitter);
+        let deliver_at =
+            finish_tx + Duration::from_millis(self.profile.one_way_delay_ms() + jitter);
         self.queue.push((deliver_at, dst, pkt));
         true
     }
@@ -1035,7 +1033,12 @@ impl Drop for MeetingSession {
 impl MeetingSession {
     pub fn new_waiting(room_id: u32, local_sender_id: u16, now: Instant) -> Result<Self, NetError> {
         let initial_pin = PinCode::generate()?;
-        Ok(Self::new_waiting_with_pin(room_id, local_sender_id, initial_pin, now))
+        Ok(Self::new_waiting_with_pin(
+            room_id,
+            local_sender_id,
+            initial_pin,
+            now,
+        ))
     }
 
     pub fn new_waiting_with_pin(
@@ -1197,7 +1200,11 @@ impl MeetingSession {
         }
     }
 
-    pub fn sync_epoch(&mut self, remote_epoch: u64, now: Instant) -> Result<Option<[u8; 8]>, NetError> {
+    pub fn sync_epoch(
+        &mut self,
+        remote_epoch: u64,
+        now: Instant,
+    ) -> Result<Option<[u8; 8]>, NetError> {
         if remote_epoch <= self.epoch {
             return Ok(None);
         }
@@ -1426,7 +1433,7 @@ pub fn bind_lan_discovery_udp() -> Result<UdpSocket, NetError> {
 mod tests {
     use super::*;
     use core_crypto::{
-        derive_organizer_rejoin, unwrap_room_key, wrap_room_key, Spake2Handshake, Spake2Role,
+        Spake2Handshake, Spake2Role, derive_organizer_rejoin, unwrap_room_key, wrap_room_key,
     };
 
     #[test]
@@ -1502,7 +1509,11 @@ mod tests {
         host.on_participant_joined(4);
         assert_eq!(host.mutual_pin().unwrap(), m0);
         assert_eq!(host.layout_mode(), LayoutMode::FourPeerGrid);
-        assert!(host.tick(t0 + Duration::from_secs(599), true).unwrap().is_none());
+        assert!(
+            host.tick(t0 + Duration::from_secs(599), true)
+                .unwrap()
+                .is_none()
+        );
 
         let old_slot = host.tick(t0 + Duration::from_secs(600), true).unwrap();
         assert!(old_slot.is_some());

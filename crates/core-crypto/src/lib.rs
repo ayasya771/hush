@@ -5,9 +5,9 @@ pub mod pq_mlkem1024;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use hkdf::Hkdf;
+use p384::elliptic_curve::Group;
 use p384::elliptic_curve::ff::PrimeField;
 use p384::elliptic_curve::sec1::ToSec1Point;
-use p384::elliptic_curve::Group;
 use p384::{AffinePoint, FieldBytes, ProjectivePoint, PublicKey, Scalar};
 use sha2::{Digest, Sha384};
 use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
@@ -123,7 +123,9 @@ fn pin_char(index: u8) -> u8 {
 fn is_pin_char(byte: u8) -> Choice {
     PIN_ALPHABET
         .iter()
-        .fold(Choice::from(0), |found, candidate| found | candidate.ct_eq(&byte))
+        .fold(Choice::from(0), |found, candidate| {
+            found | candidate.ct_eq(&byte)
+        })
 }
 
 fn hmac_sha384(key: &[u8], parts: &[&[u8]]) -> [u8; CONFIRM_MAC_LEN] {
@@ -177,7 +179,10 @@ pub fn derive_organizer_rejoin(
 ) -> ([u8; 8], [u8; ORG_REJOIN_SECRET_LEN]) {
     let slot_mac = hmac_sha384(
         device_key,
-        &[b"p2pcall-org-rejoin-slot-p384", initial_pin.as_str().as_bytes()],
+        &[
+            b"p2pcall-org-rejoin-slot-p384",
+            initial_pin.as_str().as_bytes(),
+        ],
     );
     let mut slot = [0u8; 8];
     slot.copy_from_slice(&slot_mac[..8]);
@@ -202,12 +207,18 @@ pub fn derive_room_peer_tag(device_key: &[u8; 32], room_id: u32) -> [u8; 8] {
     tag
 }
 
-pub fn derive_security_code_from_material(salt: &[u8], info: &[u8], material: &[u8]) -> (String, String) {
+pub fn derive_security_code_from_material(
+    salt: &[u8],
+    info: &[u8],
+    material: &[u8],
+) -> (String, String) {
     let hk = Hkdf::<Sha384>::new(Some(salt), material);
     let mut okm = Zeroizing::new([0u8; 32]);
     let _ = hk.expand(info, &mut okm[..]);
     let groups: Vec<String> = okm
-        .as_chunks::<4>().0.iter()
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|c| format!("{:05}", u32::from_be_bytes(*c) % 100_000))
         .collect();
     (groups[0..4].join("  "), groups[4..8].join("  "))
@@ -278,7 +289,11 @@ pub struct EpochMediaCipher {
 }
 
 impl EpochMediaCipher {
-    pub fn new(local_leaf: u16, epoch: u64, keys: impl IntoIterator<Item = (u16, SessionKey)>) -> Self {
+    pub fn new(
+        local_leaf: u16,
+        epoch: u64,
+        keys: impl IntoIterator<Item = (u16, SessionKey)>,
+    ) -> Self {
         Self {
             local_leaf,
             current_epoch: epoch as u32,
@@ -309,7 +324,10 @@ impl EpochMediaCipher {
         seq_num: u32,
         plaintext: &[u8],
     ) -> Result<Vec<u8>, CryptoError> {
-        let key = self.current.get(&self.local_leaf).ok_or(CryptoError::AeadFailure)?;
+        let key = self
+            .current
+            .get(&self.local_leaf)
+            .ok_or(CryptoError::AeadFailure)?;
         let header = MediaV3Header {
             room_id,
             epoch: self.current_epoch,
@@ -321,7 +339,13 @@ impl EpochMediaCipher {
         let hdr = header.to_bytes();
         let nonce = header.nonce();
         let ct = ChaCha20Poly1305::new(Key::from_slice(key.as_bytes()))
-            .encrypt(Nonce::from_slice(&nonce), Payload { msg: plaintext, aad: &hdr })
+            .encrypt(
+                Nonce::from_slice(&nonce),
+                Payload {
+                    msg: plaintext,
+                    aad: &hdr,
+                },
+            )
             .map_err(|_| CryptoError::AeadFailure)?;
         let mut pkt = Vec::with_capacity(MEDIA_V3_HEADER_LEN + ct.len());
         pkt.extend_from_slice(&hdr);
@@ -343,7 +367,10 @@ impl EpochMediaCipher {
         let pt = ChaCha20Poly1305::new(Key::from_slice(key.as_bytes()))
             .decrypt(
                 Nonce::from_slice(&nonce),
-                Payload { msg: &packet[MEDIA_V3_HEADER_LEN..], aad: &packet[..MEDIA_V3_HEADER_LEN] },
+                Payload {
+                    msg: &packet[MEDIA_V3_HEADER_LEN..],
+                    aad: &packet[..MEDIA_V3_HEADER_LEN],
+                },
             )
             .map_err(|_| CryptoError::AeadFailure)?;
         Ok((header, pt))
@@ -372,7 +399,13 @@ pub fn seal_pake_payload(
 ) -> Result<Vec<u8>, CryptoError> {
     let (nonce, aad) = pake_nonce_aad(slot_id, sender_id, dir);
     ChaCha20Poly1305::new(Key::from_slice(pake_key.as_bytes()))
-        .encrypt(Nonce::from_slice(&nonce), Payload { msg: plaintext, aad: &aad })
+        .encrypt(
+            Nonce::from_slice(&nonce),
+            Payload {
+                msg: plaintext,
+                aad: &aad,
+            },
+        )
         .map_err(|_| CryptoError::AeadFailure)
 }
 
@@ -385,12 +418,21 @@ pub fn open_pake_payload(
 ) -> Result<Vec<u8>, CryptoError> {
     let (nonce, aad) = pake_nonce_aad(slot_id, sender_id, dir);
     ChaCha20Poly1305::new(Key::from_slice(pake_key.as_bytes()))
-        .decrypt(Nonce::from_slice(&nonce), Payload { msg: ciphertext, aad: &aad })
+        .decrypt(
+            Nonce::from_slice(&nonce),
+            Payload {
+                msg: ciphertext,
+                aad: &aad,
+            },
+        )
         .map_err(|_| CryptoError::AeadFailure)
 }
 
 pub fn derive_mutual_pin(session_key: &SessionKey, epoch: u64) -> Result<PinCode, CryptoError> {
-    let hk = Hkdf::<Sha384>::new(Some(b"p2pcall-mutual-pin-p384-salt"), session_key.as_bytes());
+    let hk = Hkdf::<Sha384>::new(
+        Some(b"p2pcall-mutual-pin-p384-salt"),
+        session_key.as_bytes(),
+    );
     let mut info = Vec::with_capacity(23);
     info.extend_from_slice(b"mutual-pin-p384");
     info.extend_from_slice(&epoch.to_be_bytes());

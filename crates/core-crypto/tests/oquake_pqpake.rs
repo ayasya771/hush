@@ -191,7 +191,10 @@ fn official_appendix_e2_oquake_1024_vector() {
     .unwrap();
     assert_eq!(resp_msg.len(), OQUAKE_RESP_LEN);
     assert_eq!(resp_msg.as_slice(), hex_field(sec, "resp_msg").as_slice());
-    assert_eq!(resp_key.as_bytes().as_slice(), hex_field(sec, "key").as_slice());
+    assert_eq!(
+        resp_key.as_bytes().as_slice(),
+        hex_field(sec, "key").as_slice()
+    );
     assert_eq!(resp_th.as_slice(), hex_field(sec, "th").as_slice());
 
     let mut rng = OsEntropy;
@@ -204,13 +207,30 @@ fn official_appendix_e2_oquake_1024_vector() {
     let (bad_key, _) = oquake_finish(&state, &bad_resp, &mut rng).unwrap();
     assert!(!bad_key.constant_time_eq(&resp_key));
 
-    let (live_state, live_init) = oquake_init(&DST_OQUAKE_1024, b"Ab3!kZ", b"ctx", b"", &mut rng).unwrap();
-    let (live_resp, k_r, th_r) = oquake_respond(&DST_OQUAKE_1024, b"Ab3!kZ", b"ctx", b"", &live_init, &mut rng).unwrap();
+    let (live_state, live_init) =
+        oquake_init(&DST_OQUAKE_1024, b"Ab3!kZ", b"ctx", b"", &mut rng).unwrap();
+    let (live_resp, k_r, th_r) = oquake_respond(
+        &DST_OQUAKE_1024,
+        b"Ab3!kZ",
+        b"ctx",
+        b"",
+        &live_init,
+        &mut rng,
+    )
+    .unwrap();
     let (k_i, th_i) = oquake_finish(&live_state, &live_resp, &mut rng).unwrap();
     assert!(k_i.constant_time_eq(&k_r));
     assert_eq!(th_i, th_r);
 
-    let (wrong_resp, k_w, _) = oquake_respond(&DST_OQUAKE_1024, b"Ab3!kY", b"ctx", b"", &live_init, &mut rng).unwrap();
+    let (wrong_resp, k_w, _) = oquake_respond(
+        &DST_OQUAKE_1024,
+        b"Ab3!kY",
+        b"ctx",
+        b"",
+        &live_init,
+        &mut rng,
+    )
+    .unwrap();
     let (k_i_w, _) = oquake_finish(&live_state, &wrong_resp, &mut rng).unwrap();
     assert!(!k_i_w.constant_time_eq(&k_w));
 }
@@ -251,7 +271,10 @@ fn official_appendix_e4_cpaceoquake_stage2_and_combiner_vector() {
     )
     .unwrap();
     assert_eq!(msg3.as_slice(), hex_field(sec, "msg3").as_slice());
-    assert_eq!(oq_key.as_bytes().as_slice(), hex_field(sec, "oquake_key").as_slice());
+    assert_eq!(
+        oq_key.as_bytes().as_slice(),
+        hex_field(sec, "oquake_key").as_slice()
+    );
     assert_eq!(oq_th.as_slice(), hex_field(sec, "th").as_slice());
 
     let mut rng = OsEntropy;
@@ -259,8 +282,19 @@ fn official_appendix_e4_cpaceoquake_stage2_and_combiner_vector() {
     assert!(srv_oq_key.constant_time_eq(&oq_key));
     assert_eq!(srv_th, oq_th);
 
-    let client_key = combine_cpace_oquake_key(&DST_CPACEOQUAKE_X25519_1024, &cpace_isk, &oq_key, &oq_th).unwrap();
-    let server_key = combine_cpace_oquake_key(&DST_CPACEOQUAKE_X25519_1024, &cpace_isk, &srv_oq_key, &srv_th).unwrap();
+    let client_key =
+        combine_cpace_oquake_key(&DST_CPACEOQUAKE_X25519_1024, &cpace_isk, &oq_key, &oq_th)
+            .unwrap();
+    let server_key = combine_cpace_oquake_key(
+        &DST_CPACEOQUAKE_X25519_1024,
+        &cpace_isk,
+        &srv_oq_key,
+        &srv_th,
+    )
+    .unwrap();
     assert!(client_key.constant_time_eq(&server_key));
-    assert_eq!(client_key.as_bytes().as_slice(), hex_field(sec, "key").as_slice());
+    assert_eq!(
+        client_key.as_bytes().as_slice(),
+        hex_field(sec, "key").as_slice()
+    );
 }

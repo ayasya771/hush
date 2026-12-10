@@ -1,15 +1,15 @@
 use core_crypto::{
-    compute_slot_id, unwrap_room_key, wrap_room_key, MediaCipher, MicroSfuHeader, PinCode,
-    SessionKey, Spake2Handshake, Spake2Role,
+    MediaCipher, MicroSfuHeader, PinCode, SessionKey, Spake2Handshake, Spake2Role, compute_slot_id,
+    unwrap_room_key, wrap_room_key,
 };
 use core_dsp::{AudioCodecProfile, SAMPLE_RATE_HZ};
 use core_media::{
-    OpusVoiceDecoder, OpusVoiceEncoder, VoicePacketBundler, VoicePacketUnpacker,
-    VOICE_BUNDLE_TIER, VOICE_FRAME_SAMPLES,
+    OpusVoiceDecoder, OpusVoiceEncoder, VOICE_BUNDLE_TIER, VOICE_FRAME_SAMPLES, VoicePacketBundler,
+    VoicePacketUnpacker,
 };
 use core_net::{
-    ControlSignal, GccRateController, NetProfile, NetworkImpairment, QualityTier, RxLinkMonitor,
-    PROTOCOL_VERSION,
+    ControlSignal, GccRateController, NetProfile, NetworkImpairment, PROTOCOL_VERSION, QualityTier,
+    RxLinkMonitor,
 };
 use std::f64::consts::PI;
 use std::net::SocketAddr;
@@ -64,7 +64,9 @@ fn proof_p384_handshake_survives_2g_gprs_and_edge() {
         for step in 0..800 {
             let now = t0 + Duration::from_millis(step * 10);
 
-            if joiner_confirm_pkt.is_none() && now.duration_since(last_join_tx) >= Duration::from_millis(1_500) {
+            if joiner_confirm_pkt.is_none()
+                && now.duration_since(last_join_tx) >= Duration::from_millis(1_500)
+            {
                 net_a_to_b.enqueue(join_pkt.clone(), addr_b, now);
                 last_join_tx = now;
             }
@@ -82,7 +84,8 @@ fn proof_p384_handshake_survives_2g_gprs_and_edge() {
                         if let Some(ref reply) = host_reply_pkt {
                             net_b_to_a.enqueue(reply.clone(), addr_a, now);
                         } else {
-                            let (mut hs, h_share) = Spake2Handshake::start(Spake2Role::Host, &pin).unwrap();
+                            let (mut hs, h_share) =
+                                Spake2Handshake::start(Spake2Role::Host, &pin).unwrap();
                             host_mac = hs.process_peer_share(&spake2_share).unwrap();
                             let reply = ControlSignal::Spake2Reply {
                                 slot_id,
@@ -328,9 +331,18 @@ fn proof_2g_edge_and_gprs_voice_beats_the_norm() {
         ours_on_gprs.recovery_pct
     );
 
-    assert!(norm_on_edge.queue_drops >= 40, "baseline should overflow 48k EDGE");
-    assert_eq!(ours_on_edge.queue_drops, 0, "our EDGE mode must have zero queue overflow");
-    assert_eq!(ours_on_gprs.queue_drops, 0, "our GPRS mode must have zero queue overflow");
+    assert!(
+        norm_on_edge.queue_drops >= 40,
+        "baseline should overflow 48k EDGE"
+    );
+    assert_eq!(
+        ours_on_edge.queue_drops, 0,
+        "our EDGE mode must have zero queue overflow"
+    );
+    assert_eq!(
+        ours_on_gprs.queue_drops, 0,
+        "our GPRS mode must have zero queue overflow"
+    );
     assert!(ours_on_edge.avg_wire_kbps < 20.0);
     assert!(ours_on_gprs.avg_wire_kbps < 15.0);
     assert!(

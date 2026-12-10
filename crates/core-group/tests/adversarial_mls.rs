@@ -17,7 +17,10 @@ fn fill_prng(state: &mut u64, buf: &mut [u8]) {
 #[test]
 fn hostile_and_mutated_mls_and_v3_frames_never_panic_or_corrupt_state() {
     let mut rng = 0x5e70_cafe_1024_0014u64;
-    let mut alice = MeetingPeer::new(b"alice").unwrap().create_meeting().unwrap();
+    let mut alice = MeetingPeer::new(b"alice")
+        .unwrap()
+        .create_meeting()
+        .unwrap();
     let bob_peer = MeetingPeer::new(b"bob").unwrap();
     let bob_kp = bob_peer.key_package_bytes().unwrap();
 
@@ -58,7 +61,9 @@ fn hostile_and_mutated_mls_and_v3_frames_never_panic_or_corrupt_state() {
     assert_eq!(bob.open_media(&pkt).unwrap().1, b"frame");
 
     let carol_peer = MeetingPeer::new(b"carol").unwrap();
-    let (c_carol, w_carol) = alice.add_member(&carol_peer.key_package_bytes().unwrap()).unwrap();
+    let (c_carol, w_carol) = alice
+        .add_member(&carol_peer.key_package_bytes().unwrap())
+        .unwrap();
     for i in 0..64usize {
         let mut bad_c = c_carol.clone();
         let pos = (next_u64(&mut rng) as usize) % bad_c.len();
@@ -69,7 +74,10 @@ fn hostile_and_mutated_mls_and_v3_frames_never_panic_or_corrupt_state() {
     assert!(bob.process_commit(&c_carol).is_err());
     let carol = carol_peer.join_meeting(&w_carol).unwrap();
     assert_eq!(alice.security_code().unwrap(), bob.security_code().unwrap());
-    assert_eq!(alice.security_code().unwrap(), carol.security_code().unwrap());
+    assert_eq!(
+        alice.security_code().unwrap(),
+        carol.security_code().unwrap()
+    );
 }
 
 #[test]
@@ -80,7 +88,10 @@ fn pake_payload_aead_enforces_key_slot_sender_direction_and_integrity() {
     let other_slot = [0x11; 8];
 
     let ct = seal_pake_payload(&key, &slot, 7, 1, b"mls-key-package").unwrap();
-    assert_eq!(open_pake_payload(&key, &slot, 7, 1, &ct).unwrap(), b"mls-key-package");
+    assert_eq!(
+        open_pake_payload(&key, &slot, 7, 1, &ct).unwrap(),
+        b"mls-key-package"
+    );
     assert!(open_pake_payload(&other_key, &slot, 7, 1, &ct).is_err());
     assert!(open_pake_payload(&key, &other_slot, 7, 1, &ct).is_err());
     assert!(open_pake_payload(&key, &slot, 8, 1, &ct).is_err());

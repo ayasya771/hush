@@ -1,6 +1,6 @@
 mod limits;
 
-use core_crypto::{AttemptGuard, MicroSfuHeader, MICRO_SFU_HEADER_LEN};
+use core_crypto::{AttemptGuard, MICRO_SFU_HEADER_LEN, MicroSfuHeader};
 use core_net::chunk::{CHUNK_FRAME_TYPE, Chunk, Reassembler};
 use core_net::cookie::{COOKIE_FRAME_LEN, COOKIE_REQUEST_TYPE, CookieFrame, CookieJar};
 use core_net::relay_link::RELAY_COOKIE_SCOPE;
@@ -62,7 +62,12 @@ fn pick_alive_broker(
     avoid_broker: Option<SocketAddr>,
     now: Instant,
 ) -> Option<SocketAddr> {
-    if let Some(addr) = best_addr(entry.registrants.values().copied(), joiner_addr, avoid_broker, now) {
+    if let Some(addr) = best_addr(
+        entry.registrants.values().copied(),
+        joiner_addr,
+        avoid_broker,
+        now,
+    ) {
         return Some(addr);
     }
     if let Some(r) = room {
@@ -93,8 +98,7 @@ fn main() -> std::io::Result<()> {
     let bind_addr = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "0.0.0.0:3478".to_string());
-    let socket = bind_relay_udp(&bind_addr)
-        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    let socket = bind_relay_udp(&bind_addr).map_err(|e| std::io::Error::other(e.to_string()))?;
 
     let mut slots: HashMap<[u8; 8], SlotEntry> = HashMap::new();
     let mut rooms: HashMap<u32, RoomState> = HashMap::new();
@@ -363,9 +367,7 @@ fn handle_control(
             }
         }
         ControlSignal::Spake2Reply {
-            slot_id,
-            sender_id,
-            ..
+            slot_id, sender_id, ..
         } => {
             if let Some(entry) = slots.get_mut(&slot_id)
                 && let Some(pending) = entry.pending_joiners.get_mut(&sender_id)
@@ -376,9 +378,7 @@ fn handle_control(
             }
         }
         ControlSignal::KeyConfirm {
-            slot_id,
-            sender_id,
-            ..
+            slot_id, sender_id, ..
         } => {
             if let Some(entry) = slots.get(&slot_id)
                 && let Some(&(joiner_addr, broker_addr, true)) =
@@ -482,8 +482,10 @@ mod tests {
         let host = UdpSocket::bind("127.0.0.1:0").unwrap();
         let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
         let outsider = UdpSocket::bind("127.0.0.1:0").unwrap();
-        host.set_read_timeout(Some(Duration::from_millis(60))).unwrap();
-        peer.set_read_timeout(Some(Duration::from_millis(60))).unwrap();
+        host.set_read_timeout(Some(Duration::from_millis(60)))
+            .unwrap();
+        peer.set_read_timeout(Some(Duration::from_millis(60)))
+            .unwrap();
         let host_addr = host.local_addr().unwrap();
         let peer_addr = peer.local_addr().unwrap();
         let outsider_addr = outsider.local_addr().unwrap();
@@ -494,17 +496,53 @@ mod tests {
         let now = Instant::now();
 
         let mut members = HashMap::new();
-        members.insert(1, MemberEntry { addr: host_addr, last_seen: now });
-        members.insert(2, MemberEntry { addr: peer_addr, last_seen: now });
-        rooms.insert(77, RoomState { members, last_active: now });
+        members.insert(
+            1,
+            MemberEntry {
+                addr: host_addr,
+                last_seen: now,
+            },
+        );
+        members.insert(
+            2,
+            MemberEntry {
+                addr: peer_addr,
+                last_seen: now,
+            },
+        );
+        rooms.insert(
+            77,
+            RoomState {
+                members,
+                last_active: now,
+            },
+        );
 
         for sig in [
-            ControlSignal::PunchProbe { room_id: 77, sender_id: 3 },
-            ControlSignal::PunchAck { room_id: 77, sender_id: 3 },
-            ControlSignal::PunchProbe { room_id: 77, sender_id: 1 },
+            ControlSignal::PunchProbe {
+                room_id: 77,
+                sender_id: 3,
+            },
+            ControlSignal::PunchAck {
+                room_id: 77,
+                sender_id: 3,
+            },
+            ControlSignal::PunchProbe {
+                room_id: 77,
+                sender_id: 1,
+            },
         ] {
             let raw = sig.encode();
-            handle_control(&relay, outsider_addr, sig, &mut slots, &mut rooms, &mut guards, &raw, now);
+            handle_control(
+                &relay,
+                outsider_addr,
+                sig,
+                &mut slots,
+                &mut rooms,
+                &mut guards,
+                &raw,
+                now,
+            );
         }
 
         assert_eq!(rooms[&77].members.len(), 2);
@@ -513,9 +551,21 @@ mod tests {
         assert!(host.recv_from(&mut buf).is_err());
         assert!(peer.recv_from(&mut buf).is_err());
 
-        let valid = ControlSignal::PunchProbe { room_id: 77, sender_id: 1 };
+        let valid = ControlSignal::PunchProbe {
+            room_id: 77,
+            sender_id: 1,
+        };
         let raw = valid.encode();
-        handle_control(&relay, host_addr, valid, &mut slots, &mut rooms, &mut guards, &raw, now);
+        handle_control(
+            &relay,
+            host_addr,
+            valid,
+            &mut slots,
+            &mut rooms,
+            &mut guards,
+            &raw,
+            now,
+        );
         let (n, _) = peer.recv_from(&mut buf).unwrap();
         assert_eq!(&buf[..n], raw.as_slice());
     }

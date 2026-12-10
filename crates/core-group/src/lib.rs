@@ -5,6 +5,15 @@ use core_crypto::mlkem1024_p384::{
     mlkem1024_p384_derive_key_pair, mlkem1024_p384_encaps,
 };
 use core_crypto::pq_mlkem1024::{EntropySource, OsEntropy, shake256_fill};
+use core_crypto::{
+    CryptoError, EpochMediaCipher, MediaV3Header, SessionKey, derive_security_code_from_material,
+};
+use mls_rs::client_builder::{BaseConfig, WithCryptoProvider, WithIdentityProvider};
+use mls_rs::error::MlsError;
+use mls_rs::group::{CommitEffect, ReceivedMessage};
+use mls_rs::identity::SigningIdentity;
+use mls_rs::identity::basic::{BasicCredential, BasicIdentityProvider};
+use mls_rs::{Client, Group, MlsMessage};
 use mls_rs_core::crypto::{
     CipherSuite, CipherSuiteProvider, CryptoProvider, HpkeCiphertext, HpkePsk, HpkePublicKey,
     HpkeSecretKey, SignaturePublicKey, SignatureSecretKey,
@@ -15,13 +24,6 @@ use mls_rs_crypto_rustcrypto::kdf::Kdf;
 use mls_rs_crypto_rustcrypto::{RustCryptoCipherSuite, RustCryptoError};
 use mls_rs_crypto_traits::{KemResult, KemType};
 use thiserror::Error;
-use core_crypto::{CryptoError, EpochMediaCipher, MediaV3Header, SessionKey, derive_security_code_from_material};
-use mls_rs::client_builder::{BaseConfig, WithCryptoProvider, WithIdentityProvider};
-use mls_rs::error::MlsError;
-use mls_rs::identity::SigningIdentity;
-use mls_rs::identity::basic::{BasicCredential, BasicIdentityProvider};
-use mls_rs::group::{CommitEffect, ReceivedMessage};
-use mls_rs::{Client, Group, MlsMessage};
 use zeroize::{Zeroize, Zeroizing};
 
 pub const SUITE_ID: u16 = 0x0014;
@@ -364,7 +366,6 @@ impl CryptoProvider for HybridCrypto {
     }
 }
 
-
 pub type HushMlsConfig =
     WithCryptoProvider<HybridCrypto, WithIdentityProvider<BasicIdentityProvider, BaseConfig>>;
 
@@ -410,7 +411,9 @@ pub struct MeetingGroup {
 }
 
 impl MeetingGroup {
-    fn export_epoch_keys(group: &mut Group<HushMlsConfig>) -> Result<Vec<(u16, SessionKey)>, GroupCryptoError> {
+    fn export_epoch_keys(
+        group: &mut Group<HushMlsConfig>,
+    ) -> Result<Vec<(u16, SessionKey)>, GroupCryptoError> {
         let mut ctx = [0u8; 12];
         ctx[..8].copy_from_slice(&group.current_epoch().to_be_bytes());
         let mut keys = Vec::new();
@@ -463,17 +466,27 @@ impl MeetingGroup {
         ))
     }
 
-    pub fn add_member(&mut self, key_package_bytes: &[u8]) -> Result<(Vec<u8>, Vec<u8>), GroupCryptoError> {
+    pub fn add_member(
+        &mut self,
+        key_package_bytes: &[u8],
+    ) -> Result<(Vec<u8>, Vec<u8>), GroupCryptoError> {
         let kp = MlsMessage::from_bytes(key_package_bytes)?;
         let commit = self.group.commit_builder().add_member(kp)?.build()?;
         self.group.apply_pending_commit()?;
         self.rotate_media()?;
-        let welcome = commit.welcome_messages.first().ok_or(GroupCryptoError::Kem)?;
+        let welcome = commit
+            .welcome_messages
+            .first()
+            .ok_or(GroupCryptoError::Kem)?;
         Ok((commit.commit_message.to_bytes()?, welcome.to_bytes()?))
     }
 
     pub fn remove_member(&mut self, leaf: u16) -> Result<Vec<u8>, GroupCryptoError> {
-        let commit = self.group.commit_builder().remove_member(leaf as u32)?.build()?;
+        let commit = self
+            .group
+            .commit_builder()
+            .remove_member(leaf as u32)?
+            .build()?;
         self.group.apply_pending_commit()?;
         self.rotate_media()?;
         Ok(commit.commit_message.to_bytes()?)
@@ -505,7 +518,9 @@ impl MeetingGroup {
         seq_num: u32,
         plaintext: &[u8],
     ) -> Result<Vec<u8>, GroupCryptoError> {
-        Ok(self.media.seal(room_id, stream_tier, media_kind, seq_num, plaintext)?)
+        Ok(self
+            .media
+            .seal(room_id, stream_tier, media_kind, seq_num, plaintext)?)
     }
 
     pub fn open_media(&self, packet: &[u8]) -> Result<(MediaV3Header, Vec<u8>), GroupCryptoError> {

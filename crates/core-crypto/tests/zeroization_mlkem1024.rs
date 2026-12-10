@@ -93,10 +93,12 @@ fn centered(value: u16) -> i16 {
 
 fn decoded_secret_polys(dk_pke: &[u8]) -> Vec<[i16; N]> {
     dk_pke
-        .chunks_exact(384)
+        .as_chunks::<384>()
+        .0
+        .iter()
         .map(|encoded| {
             let mut poly = [0i16; N];
-            for (i, b) in encoded.chunks_exact(3).enumerate() {
+            for (i, &b) in encoded.as_chunks::<3>().0.iter().enumerate() {
                 let (b0, b1, b2) = (b[0] as u16, b[1] as u16, b[2] as u16);
                 poly[2 * i] = centered(b0 | ((b1 & 0x0f) << 8));
                 poly[2 * i + 1] = centered((b1 >> 4) | (b2 << 4));

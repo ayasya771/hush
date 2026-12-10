@@ -1,6 +1,6 @@
 use nnnoiseless::DenoiseState;
-use ringbuf::traits::{Consumer, Producer, Split};
 use ringbuf::HeapRb;
+use ringbuf::traits::{Consumer, Producer, Split};
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 use thiserror::Error;
 
@@ -408,13 +408,17 @@ impl VoiceEnhancer {
             (energy.sqrt() * 28.0).clamp(0.0, 1.0)
         };
 
-        let frame_rms = (stage_out.iter().map(|&v| v * v).sum::<f32>() / FRAME_10MS_SAMPLES as f32)
-            .sqrt();
+        let frame_rms =
+            (stage_out.iter().map(|&v| v * v).sum::<f32>() / FRAME_10MS_SAMPLES as f32).sqrt();
 
         if vad < 0.45 {
-            let alpha = if frame_rms < self.noise_floor { 0.14 } else { 0.05 };
-            self.noise_floor = (self.noise_floor * (1.0 - alpha) + frame_rms * alpha)
-                .clamp(0.0002, 0.05);
+            let alpha = if frame_rms < self.noise_floor {
+                0.14
+            } else {
+                0.05
+            };
+            self.noise_floor =
+                (self.noise_floor * (1.0 - alpha) + frame_rms * alpha).clamp(0.0002, 0.05);
         }
 
         if vad > 0.50 && pre_rms > 0.001 {
@@ -619,7 +623,11 @@ pub struct YuvI420Frame {
 
 impl YuvI420Frame {
     pub fn validate(&self) -> Result<(), DspError> {
-        if self.width < 2 || self.height < 2 || self.width % 2 != 0 || self.height % 2 != 0 {
+        if self.width < 2
+            || self.height < 2
+            || !self.width.is_multiple_of(2)
+            || !self.height.is_multiple_of(2)
+        {
             return Err(DspError::InvalidYuvDimensions);
         }
         let y_len = self.width * self.height;
@@ -721,9 +729,9 @@ impl LocalCameraEnhancer {
         for i in 0..256 {
             let norm = ((i as f32 - self.smoothed_black) * inv_span).clamp(0.0, 1.0);
             let gamma_lifted = norm.powf(self.smoothed_gamma);
-            let s_curve =
-                (gamma_lifted + 0.22 * gamma_lifted * (1.0 - gamma_lifted) * (gamma_lifted - 0.5))
-                    .clamp(0.0, 1.0);
+            let s_curve = (gamma_lifted
+                + 0.22 * gamma_lifted * (1.0 - gamma_lifted) * (gamma_lifted - 0.5))
+                .clamp(0.0, 1.0);
             let mapped = 16.0 + s_curve * 219.0;
             let final_y = if i > 200 {
                 let t = ((i - 200) as f32 / 35.0).clamp(0.0, 1.0);
@@ -846,8 +854,8 @@ mod tests {
                 seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
                 let white = ((seed >> 8) as f32 / 8_388_608.0) - 1.0;
                 let t = sample_idx as f64 / SAMPLE_RATE_HZ as f64;
-                let hum = (0.08 * (2.0 * PI * 50.0 * t).sin()
-                    + 0.04 * (2.0 * PI * 100.0 * t).sin()) as f32;
+                let hum = (0.08 * (2.0 * PI * 50.0 * t).sin() + 0.04 * (2.0 * PI * 100.0 * t).sin())
+                    as f32;
                 *slot = (white * 0.08 + hum).clamp(-1.0, 1.0);
                 sample_idx += 1;
             }

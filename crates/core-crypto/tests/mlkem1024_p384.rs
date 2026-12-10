@@ -4,8 +4,9 @@ use core_crypto::mlkem1024_p384::{
     mlkem1024_p384_decaps, mlkem1024_p384_derive_key_pair, mlkem1024_p384_encaps,
     mlkem1024_p384_encaps_derand, mlkem1024_p384_keygen,
 };
-use core_crypto::pq_mlkem1024::{shake256_fill, 
+use core_crypto::pq_mlkem1024::{
     CT_BYTES as MLKEM_CT_BYTES, EK_BYTES as MLKEM_EK_BYTES, EntropySource, OsEntropy, PqError,
+    shake256_fill,
 };
 use libcrux_ml_kem::mlkem768 as lc768;
 use ml_kem::{Decapsulate, KeyExport, ml_kem_1024 as rc};
@@ -677,17 +678,35 @@ fn official_draft_appendix_b3_mlkem1024_p384_vectors_match_every_byte() {
         let rand: [u8; ENCAPS_RANDOMNESS_BYTES] = field(&block, "randomness").try_into().unwrap();
         let mut expanded = [0u8; 112];
         shake256_fill(&[&seed], &mut expanded);
-        assert_eq!(&expanded[..64], field(&block, "decapsulation_key_pq").as_slice());
-        assert_eq!(&expanded[64..], field(&block, "decapsulation_key_t").as_slice());
+        assert_eq!(
+            &expanded[..64],
+            field(&block, "decapsulation_key_pq").as_slice()
+        );
+        assert_eq!(
+            &expanded[64..],
+            field(&block, "decapsulation_key_t").as_slice()
+        );
         let (ek, dk) = mlkem1024_p384_derive_key_pair(&seed).unwrap();
-        assert_eq!(dk.as_seed().as_slice(), field(&block, "decapsulation_key").as_slice());
-        assert_eq!(ek.as_bytes().as_slice(), field(&block, "encapsulation_key").as_slice());
+        assert_eq!(
+            dk.as_seed().as_slice(),
+            field(&block, "decapsulation_key").as_slice()
+        );
+        assert_eq!(
+            ek.as_bytes().as_slice(),
+            field(&block, "encapsulation_key").as_slice()
+        );
         let (ct, ss) = mlkem1024_p384_encaps_derand(&ek, &rand).unwrap();
-        assert_eq!(ct.as_bytes().as_slice(), field(&block, "ciphertext").as_slice());
+        assert_eq!(
+            ct.as_bytes().as_slice(),
+            field(&block, "ciphertext").as_slice()
+        );
         let expected_ss = field(&block, "shared_secret");
         assert_eq!(ss.as_bytes().as_slice(), expected_ss.as_slice());
         assert_eq!(
-            mlkem1024_p384_decaps(&dk, &ct).unwrap().as_bytes().as_slice(),
+            mlkem1024_p384_decaps(&dk, &ct)
+                .unwrap()
+                .as_bytes()
+                .as_slice(),
             expected_ss.as_slice()
         );
     }

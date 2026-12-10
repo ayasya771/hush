@@ -1,7 +1,6 @@
 use core_crypto::pq_mlkem1024::{
-    mlkem1024_decaps, mlkem1024_encaps, mlkem1024_encaps_internal, mlkem1024_keygen,
-    mlkem1024_keygen_internal, MlKem1024Ciphertext, MlKem1024DecapsKey, MlKem1024EncapsKey,
-    OsEntropy,
+    MlKem1024Ciphertext, MlKem1024DecapsKey, MlKem1024EncapsKey, OsEntropy, mlkem1024_decaps,
+    mlkem1024_encaps, mlkem1024_encaps_internal, mlkem1024_keygen, mlkem1024_keygen_internal,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -195,7 +194,7 @@ fn decode_hex(s: &str) -> Vec<u8> {
     let bytes = s.trim().as_bytes();
     assert_eq!(bytes.len() % 2, 0, "odd hex length");
     let mut out = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.chunks_exact(2) {
+    for pair in bytes.as_chunks::<2>().0 {
         let hi = (pair[0] as char).to_digit(16).expect("hex") as u8;
         let lo = (pair[1] as char).to_digit(16).expect("hex") as u8;
         out.push((hi << 4) | lo);
@@ -233,8 +232,16 @@ fn nist_acvp_fips203_mlkem1024_keygen() {
             let expected_dk = decode_hex(tc.get("dk").unwrap().as_str().unwrap());
 
             let (ek, dk) = mlkem1024_keygen_internal(&d, &z);
-            assert_eq!(ek.as_bytes().as_slice(), expected_ek.as_slice(), "ek mismatch");
-            assert_eq!(dk.as_bytes().as_slice(), expected_dk.as_slice(), "dk mismatch");
+            assert_eq!(
+                ek.as_bytes().as_slice(),
+                expected_ek.as_slice(),
+                "ek mismatch"
+            );
+            assert_eq!(
+                dk.as_bytes().as_slice(),
+                expected_dk.as_slice(),
+                "dk mismatch"
+            );
             passed += 1;
         }
     }
@@ -272,19 +279,28 @@ fn nist_acvp_fips203_mlkem1024_encap_decap_and_key_checks() {
 
                     let ek = MlKem1024EncapsKey::from_bytes(&ek_bytes).expect("valid ACVP ek");
                     let (ct, ss) = mlkem1024_encaps_internal(&ek, &m);
-                    assert_eq!(ct.as_bytes().as_slice(), expected_c.as_slice(), "ct mismatch");
-                    assert_eq!(ss.as_bytes().as_slice(), expected_k.as_slice(), "k mismatch");
+                    assert_eq!(
+                        ct.as_bytes().as_slice(),
+                        expected_c.as_slice(),
+                        "ct mismatch"
+                    );
+                    assert_eq!(
+                        ss.as_bytes().as_slice(),
+                        expected_k.as_slice(),
+                        "k mismatch"
+                    );
                     encaps_count += 1;
                 }
                 "decapsulation" => {
-                    let dk = if let Some(dk_hex) = tc.get("dk").and_then(|v| v.as_str()).or(group_dk) {
-                        let dk_bytes = decode_hex(dk_hex);
-                        MlKem1024DecapsKey::from_bytes(&dk_bytes).expect("valid ACVP dk")
-                    } else {
-                        let d = decode_hex_32(tc.get("d").unwrap().as_str().unwrap());
-                        let z = decode_hex_32(tc.get("z").unwrap().as_str().unwrap());
-                        mlkem1024_keygen_internal(&d, &z).1
-                    };
+                    let dk =
+                        if let Some(dk_hex) = tc.get("dk").and_then(|v| v.as_str()).or(group_dk) {
+                            let dk_bytes = decode_hex(dk_hex);
+                            MlKem1024DecapsKey::from_bytes(&dk_bytes).expect("valid ACVP dk")
+                        } else {
+                            let d = decode_hex_32(tc.get("d").unwrap().as_str().unwrap());
+                            let z = decode_hex_32(tc.get("z").unwrap().as_str().unwrap());
+                            mlkem1024_keygen_internal(&d, &z).1
+                        };
                     let c_bytes = decode_hex(tc.get("c").unwrap().as_str().unwrap());
                     let expected_k = decode_hex(tc.get("k").unwrap().as_str().unwrap());
 
@@ -301,14 +317,20 @@ fn nist_acvp_fips203_mlkem1024_encap_decap_and_key_checks() {
                     let ek_bytes = decode_hex(tc.get("ek").unwrap().as_str().unwrap());
                     let expected_ok = tc.get("testPassed").unwrap().as_bool().unwrap();
                     let actual_ok = MlKem1024EncapsKey::from_bytes(&ek_bytes).is_ok();
-                    assert_eq!(actual_ok, expected_ok, "encapsulationKeyCheck verdict mismatch");
+                    assert_eq!(
+                        actual_ok, expected_ok,
+                        "encapsulationKeyCheck verdict mismatch"
+                    );
                     ek_check_count += 1;
                 }
                 "decapsulationKeyCheck" => {
                     let dk_bytes = decode_hex(tc.get("dk").unwrap().as_str().unwrap());
                     let expected_ok = tc.get("testPassed").unwrap().as_bool().unwrap();
                     let actual_ok = MlKem1024DecapsKey::from_bytes(&dk_bytes).is_ok();
-                    assert_eq!(actual_ok, expected_ok, "decapsulationKeyCheck verdict mismatch");
+                    assert_eq!(
+                        actual_ok, expected_ok,
+                        "decapsulationKeyCheck verdict mismatch"
+                    );
                     dk_check_count += 1;
                 }
                 _ => {}
@@ -356,8 +378,17 @@ fn phase1_latency_benchmark_gate() {
     );
 
     if !cfg!(debug_assertions) {
-        assert!(keygen_us < 1000.0, "KeyGen exceeded 1ms gate: {keygen_us:.1} us");
-        assert!(encaps_us < 1000.0, "Encaps exceeded 1ms gate: {encaps_us:.1} us");
-        assert!(decaps_us < 1000.0, "Decaps exceeded 1ms gate: {decaps_us:.1} us");
+        assert!(
+            keygen_us < 1000.0,
+            "KeyGen exceeded 1ms gate: {keygen_us:.1} us"
+        );
+        assert!(
+            encaps_us < 1000.0,
+            "Encaps exceeded 1ms gate: {encaps_us:.1} us"
+        );
+        assert!(
+            decaps_us < 1000.0,
+            "Decaps exceeded 1ms gate: {decaps_us:.1} us"
+        );
     }
 }

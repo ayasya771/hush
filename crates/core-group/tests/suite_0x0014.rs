@@ -1,4 +1,7 @@
-use core_crypto::mlkem1024_p384::{CT_BYTES, EK_BYTES, ENCAPS_RANDOMNESS_BYTES, MlKem1024P384EncapsKey, SEED_BYTES, mlkem1024_p384_encaps_derand};
+use core_crypto::mlkem1024_p384::{
+    CT_BYTES, EK_BYTES, ENCAPS_RANDOMNESS_BYTES, MlKem1024P384EncapsKey, SEED_BYTES,
+    mlkem1024_p384_encaps_derand,
+};
 use core_group::{
     GroupCryptoError, HybridCrypto, HybridKem, HybridSuite, KEM_ID, SUITE, derive_key_pair_seed,
 };
@@ -270,9 +273,18 @@ fn hex_vals(s: &str, key: &str) -> Vec<Vec<u8>> {
     s.split(&format!("\"{key}\""))
         .skip(1)
         .filter_map(|t| {
-            let h = t.trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+            let h = t
+                .trim_start()
+                .strip_prefix(':')?
+                .trim_start()
+                .strip_prefix('"')?;
             let h = &h[..h.find('"')?];
-            Some((0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap()).collect())
+            Some(
+                (0..h.len())
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap())
+                    .collect(),
+            )
         })
         .collect()
 }
@@ -293,9 +305,16 @@ fn official_hpke_pq_kem_0x0051_vector_matches_go_testdata() {
         })
         .expect("KEM 0x0051 vector");
 
-    let [info, ikm_e, ikm_r, sk_rm, pk_rm, enc, ss_exp] =
-        ["info", "ikmE", "ikmR", "skRm", "pkRm", "enc", "shared_secret"]
-            .map(|k| hex_vals(block, k).remove(0));
+    let [info, ikm_e, ikm_r, sk_rm, pk_rm, enc, ss_exp] = [
+        "info",
+        "ikmE",
+        "ikmR",
+        "skRm",
+        "pkRm",
+        "enc",
+        "shared_secret",
+    ]
+    .map(|k| hex_vals(block, k).remove(0));
 
     let s = suite();
     let (sk, pk) = s.kem_derive(&ikm_r).unwrap();
@@ -309,11 +328,18 @@ fn official_hpke_pq_kem_0x0051_vector_matches_go_testdata() {
     assert_eq!(ss.as_bytes().as_slice(), ss_exp.as_slice());
     assert_eq!(HybridKem.decap(&enc, &sk, &pk).unwrap(), ss_exp);
 
-    let (aads, cts, pts) = (hex_vals(block, "aad"), hex_vals(block, "ct"), hex_vals(block, "pt"));
+    let (aads, cts, pts) = (
+        hex_vals(block, "aad"),
+        hex_vals(block, "ct"),
+        hex_vals(block, "pt"),
+    );
     assert_eq!(aads.len(), 10);
     assert_eq!(
         s.hpke_open(
-            &HpkeCiphertext { kem_output: enc.clone(), ciphertext: cts[0].clone() },
+            &HpkeCiphertext {
+                kem_output: enc.clone(),
+                ciphertext: cts[0].clone()
+            },
             &sk,
             &pk,
             &info,
@@ -328,7 +354,10 @@ fn official_hpke_pq_kem_0x0051_vector_matches_go_testdata() {
         assert_eq!(ctx.open(Some(aad), ct).unwrap().as_slice(), pt.as_slice());
     }
 
-    let (ectx, evals) = (hex_vals(block, "exporter_context"), hex_vals(block, "exported_value"));
+    let (ectx, evals) = (
+        hex_vals(block, "exporter_context"),
+        hex_vals(block, "exported_value"),
+    );
     assert_eq!(ectx.len(), 5);
     for (c, exp) in ectx.iter().zip(&evals) {
         assert_eq!(ctx.export(c, exp.len()).unwrap().as_slice(), exp.as_slice());
@@ -343,12 +372,20 @@ fn meeting_group_pake_join_v3_media_and_sas_lifecycle() {
     let pake = SessionKey::from_bytes([0x42; 32]);
     let slot = [0x11; 8];
 
-    let mut alice = MeetingPeer::new(b"alice").unwrap().create_meeting().unwrap();
+    let mut alice = MeetingPeer::new(b"alice")
+        .unwrap()
+        .create_meeting()
+        .unwrap();
     let bob_peer = MeetingPeer::new(b"bob").unwrap();
-    let sealed_kp = seal_pake_payload(&pake, &slot, 2, 1, &bob_peer.key_package_bytes().unwrap()).unwrap();
-    let (_, w_bob) = alice.add_member(&open_pake_payload(&pake, &slot, 2, 1, &sealed_kp).unwrap()).unwrap();
+    let sealed_kp =
+        seal_pake_payload(&pake, &slot, 2, 1, &bob_peer.key_package_bytes().unwrap()).unwrap();
+    let (_, w_bob) = alice
+        .add_member(&open_pake_payload(&pake, &slot, 2, 1, &sealed_kp).unwrap())
+        .unwrap();
     let sealed_w = seal_pake_payload(&pake, &slot, 2, 2, &w_bob).unwrap();
-    let mut bob = bob_peer.join_meeting(&open_pake_payload(&pake, &slot, 2, 2, &sealed_w).unwrap()).unwrap();
+    let mut bob = bob_peer
+        .join_meeting(&open_pake_payload(&pake, &slot, 2, 2, &sealed_w).unwrap())
+        .unwrap();
 
     assert_eq!(alice.security_code().unwrap(), bob.security_code().unwrap());
     let sas_e1 = alice.security_code().unwrap();
@@ -356,11 +393,16 @@ fn meeting_group_pake_join_v3_media_and_sas_lifecycle() {
     assert_eq!(bob.open_media(&e1_pkt).unwrap().1, b"voice-e1");
 
     let carol_peer = MeetingPeer::new(b"carol").unwrap();
-    let (c_carol, w_carol) = alice.add_member(&carol_peer.key_package_bytes().unwrap()).unwrap();
+    let (c_carol, w_carol) = alice
+        .add_member(&carol_peer.key_package_bytes().unwrap())
+        .unwrap();
     assert!(bob.process_commit(&c_carol).unwrap());
     let carol = carol_peer.join_meeting(&w_carol).unwrap();
 
-    assert_eq!(alice.security_code().unwrap(), carol.security_code().unwrap());
+    assert_eq!(
+        alice.security_code().unwrap(),
+        carol.security_code().unwrap()
+    );
     assert_ne!(alice.security_code().unwrap(), sas_e1);
     assert_eq!(bob.open_media(&e1_pkt).unwrap().1, b"voice-e1");
     assert!(carol.open_media(&e1_pkt).is_err());

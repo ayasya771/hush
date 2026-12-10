@@ -3,7 +3,7 @@
 use crate::chunk::{COOKIE_LEN, Chunk};
 use crate::{CONTROL_MAGIC, NetError};
 use core_crypto::CryptoError;
-use hkdf::Hkdf;
+use hkdf::HkdfExtract;
 use sha2::Sha384;
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
@@ -134,13 +134,13 @@ impl CookieJar {
             IpAddr::V4(v4) => v4.to_ipv6_mapped().octets(),
             IpAddr::V6(v6) => v6.octets(),
         };
-        let mut input = Vec::with_capacity(COOKIE_LABEL.len() + 34);
-        input.extend_from_slice(COOKIE_LABEL);
-        input.extend_from_slice(&window.to_be_bytes());
-        input.extend_from_slice(&address);
-        input.extend_from_slice(&source.port().to_be_bytes());
-        input.extend_from_slice(slot_id);
-        let (tag, _) = Hkdf::<Sha384>::extract(Some(&self.secret), &input);
+        let mut input = HkdfExtract::<Sha384>::new(Some(&self.secret));
+        input.input_ikm(COOKIE_LABEL);
+        input.input_ikm(&window.to_be_bytes());
+        input.input_ikm(&address);
+        input.input_ikm(&source.port().to_be_bytes());
+        input.input_ikm(slot_id);
+        let (tag, _) = input.finalize();
         let mut cookie = [0u8; COOKIE_LEN];
         cookie.copy_from_slice(&tag[..COOKIE_LEN]);
         cookie

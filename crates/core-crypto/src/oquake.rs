@@ -40,7 +40,8 @@ pub const DST_CPACEOQUAKE_P384_1024: [u8; 32] = [
 
 const Q: u64 = 3329;
 const INV_3329: u128 = 5_541_226_816_974_933;
-const _: () = assert!(3329u128 * INV_3329 > (1u128 << 64) && 3329u128 * (INV_3329 - 1) < (1u128 << 64));
+const _: () =
+    assert!(3329u128 * INV_3329 > (1u128 << 64) && 3329u128 * (INV_3329 - 1) < (1u128 << 64));
 pub const KEMELEON_Q: [u64; 3] = compute_kemeleon_q();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,7 +201,12 @@ fn decode_poly(encoded: &[u8; MLBUA_POLY_BYTES]) -> [u8; 384] {
     }
 
     let mut out = [0u8; 384];
-    for (dst, &[c0, c1]) in out.as_chunks_mut::<3>().0.iter_mut().zip(coeffs.as_chunks::<2>().0) {
+    for (dst, &[c0, c1]) in out
+        .as_chunks_mut::<3>()
+        .0
+        .iter_mut()
+        .zip(coeffs.as_chunks::<2>().0)
+    {
         dst[0] = c0 as u8;
         dst[1] = ((c0 >> 8) as u8) | ((c1 as u8) << 4);
         dst[2] = (c1 >> 4) as u8;
@@ -298,12 +304,21 @@ fn hkdf_extract(salt: &[u8], parts: &[&[u8]]) -> Hkdf<Sha256> {
     ext.finalize().1
 }
 
-fn hkdf_expand(hk: &Hkdf<Sha256>, dst: &[u8; 32], label: &[u8], out: &mut [u8]) -> Result<(), OquakeError> {
+fn hkdf_expand(
+    hk: &Hkdf<Sha256>,
+    dst: &[u8; 32],
+    label: &[u8],
+    out: &mut [u8],
+) -> Result<(), OquakeError> {
     hk.expand_multi_info(&[dst.as_slice(), label], out)
         .map_err(|_| OquakeError::KdfFailure)
 }
 
-pub fn transcript_hash(dst: &[u8; 32], label: &[u8], fields: &[&[u8]]) -> Result<[u8; OQUAKE_TH_LEN], OquakeError> {
+pub fn transcript_hash(
+    dst: &[u8; 32],
+    label: &[u8],
+    fields: &[&[u8]],
+) -> Result<[u8; OQUAKE_TH_LEN], OquakeError> {
     let mut salt = Vec::with_capacity(32 + 3 + label.len());
     salt.extend_from_slice(dst);
     salt.extend_from_slice(b"TH-");
@@ -331,7 +346,14 @@ fn derive_effective_prs(
         .to_be_bytes();
     let hk = hkdf_extract(
         prs,
-        &[dst, b"OQUAKE-context", &pub_len, public_context, &sec_len, secret_context],
+        &[
+            dst,
+            b"OQUAKE-context",
+            &pub_len,
+            public_context,
+            &sec_len,
+            secret_context,
+        ],
     );
     let mut eff = Zeroizing::new([0u8; OQUAKE_KEY_LEN]);
     hkdf_expand(&hk, dst, b"effective_PRS", &mut eff[..])?;
@@ -442,7 +464,10 @@ pub fn oquake_respond_derand(
     pk[MLBUA_NT..].copy_from_slice(rho);
 
     let (k, ct) = ml_bua_skem_encaps_derand(&pk, encaps_m);
-    let hk_sk = hkdf_extract(&eff[..], &[dst, b"OQUAKE", s, t, rho, &pk[..], &ct, k.as_bytes()]);
+    let hk_sk = hkdf_extract(
+        &eff[..],
+        &[dst, b"OQUAKE", s, t, rho, &pk[..], &ct, k.as_bytes()],
+    );
     let mut h = [0u8; OQUAKE_NKC];
     let mut key = Zeroizing::new([0u8; OQUAKE_KEY_LEN]);
     hkdf_expand(&hk_sk, dst, b"confirm", &mut h)?;
@@ -489,7 +514,16 @@ pub fn oquake_finish<R: EntropySource>(
     let k = ml_bua_skem_decaps(ct, &state.sk);
     let hk_sk = hkdf_extract(
         &state.effective_prs,
-        &[&state.dst, b"OQUAKE", &state.s, &state.t, &state.rho, &state.pk, ct, k.as_bytes()],
+        &[
+            &state.dst,
+            b"OQUAKE",
+            &state.s,
+            &state.t,
+            &state.rho,
+            &state.pk,
+            ct,
+            k.as_bytes(),
+        ],
     );
     let mut h_expected = Zeroizing::new([0u8; OQUAKE_NKC]);
     let mut candidate = Zeroizing::new([0u8; OQUAKE_KEY_LEN]);

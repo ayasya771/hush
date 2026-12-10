@@ -219,39 +219,25 @@ impl<const RATE: usize, const DOMAIN: u8> KeccakSponge<RATE, DOMAIN> {
             self.pos = 0;
         }
 
+        let lanes_per_rate = RATE / 8; // 136 / 8 = 17
+
         while input.len() >= RATE {
-            for lane in 0..Self::LANES {
-                let off = lane * 8;
-                let word = u64::from_le_bytes([
-                    input[off],
-                    input[off + 1],
-                    input[off + 2],
-                    input[off + 3],
-                    input[off + 4],
-                    input[off + 5],
-                    input[off + 6],
-                    input[off + 7],
-                ]);
-                self.state[lane] ^= word;
+            for (lane, &bytes) in self.state[..lanes_per_rate]
+                .iter_mut()
+                .zip(input[..RATE].as_chunks::<8>().0)
+            {
+                *lane ^= u64::from_le_bytes(bytes);
             }
             keccak_f1600(&mut self.state);
             input = &input[RATE..];
         }
 
         let full_lanes = input.len() / 8;
-        for lane in 0..full_lanes {
-            let off = lane * 8;
-            let word = u64::from_le_bytes([
-                input[off],
-                input[off + 1],
-                input[off + 2],
-                input[off + 3],
-                input[off + 4],
-                input[off + 5],
-                input[off + 6],
-                input[off + 7],
-            ]);
-            self.state[lane] ^= word;
+        for (lane, &bytes) in self.state[..full_lanes]
+            .iter_mut()
+            .zip(input.as_chunks::<8>().0)
+        {
+            *lane ^= u64::from_le_bytes(bytes);
         }
         self.pos = full_lanes * 8;
         for &b in &input[self.pos..] {
@@ -823,9 +809,9 @@ fn kpke_keygen(d: &[u8; 32]) -> ([u8; EK_BYTES], [u8; DK_PKE_BYTES]) {
 
     for i in 0..K {
         let mut acc = [0i16; N];
-        for j in 0..K {
+        for (j, s) in s_hat.iter().enumerate() {
             let a_ij = sample_ntt(&rho, j as u8, i as u8);
-            poly_basemul_acc_mont(&mut acc, &a_ij, &s_hat[j]);
+            poly_basemul_acc_mont(&mut acc, &a_ij, s);
         }
         poly_tomont(&mut acc);
         poly_add_assign(&mut acc, &e_hat[i]);
@@ -839,7 +825,11 @@ fn kpke_keygen(d: &[u8; 32]) -> ([u8; EK_BYTES], [u8; DK_PKE_BYTES]) {
     (ek_pke, dk_pke)
 }
 
-fn kpke_encrypt_validated(ek: &[u8; EK_BYTES], msg: &[u8; 32], rand_coins: &[u8; 32]) -> [u8; CT_BYTES] {
+fn kpke_encrypt_validated(
+    ek: &[u8; EK_BYTES],
+    msg: &[u8; 32],
+    rand_coins: &[u8; 32],
+) -> [u8; CT_BYTES] {
     let mut t_hat = [[0i16; N]; K];
     for i in 0..K {
         t_hat[i] = byte_decode_12_mod_q(&ek[i * 384..(i + 1) * 384]);
@@ -870,9 +860,9 @@ fn kpke_encrypt_validated(ek: &[u8; EK_BYTES], msg: &[u8; 32], rand_coins: &[u8;
     let mut ct = [0u8; CT_BYTES];
     for i in 0..K {
         let mut acc = [0i16; N];
-        for j in 0..K {
+        for (j, y) in y_hat.iter().enumerate() {
             let a_t_ij = sample_ntt(&rho, i as u8, j as u8);
-            poly_basemul_acc_mont(&mut acc, &a_t_ij, &y_hat[j]);
+            poly_basemul_acc_mont(&mut acc, &a_t_ij, y);
         }
         poly_inv_ntt_scaled(&mut acc, INV128_MONT2);
         poly_add_assign(&mut acc, &e1[i]);
@@ -1204,8 +1194,8 @@ pub fn combine_hybrid_mlkem1024_p384(
     okm.zeroize();
 
     let mut groups = Vec::with_capacity(8);
-    for chunk in fp_bytes.chunks_exact(4) {
-        let num = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) % 100_000;
+    for chunk in fp_bytes.as_chunks::<4>().0 {
+        let num = u32::from_be_bytes(*chunk) % 100_000;
         groups.push(format!("{num:05}"));
     }
     let security_code = (groups[0..4].join("  "), groups[4..8].join("  "));
@@ -1406,7 +1396,10 @@ mod tests {
             assert!(!ss_sender.constant_time_eq(&ss_bad));
 
             let mut expected_reject = [0u8; 32];
-            shake256_fill(&[&dk.as_bytes()[3136..3168], &tampered], &mut expected_reject);
+            shake256_fill(
+                &[&dk.as_bytes()[3136..3168], &tampered],
+                &mut expected_reject,
+            );
             assert_eq!(ss_bad.as_bytes(), &expected_reject);
 
             let mut bad_dk = *dk.as_bytes();

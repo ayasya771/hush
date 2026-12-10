@@ -1,11 +1,11 @@
-use core_dsp::{AudioCodecProfile,
-    LocalCameraEnhancer, ThermalTier, VoiceEnhancer, YuvI420Frame, FRAME_20MS_SAMPLES,
-    SAMPLE_RATE_HZ,
+use core_dsp::{
+    AudioCodecProfile, FRAME_20MS_SAMPLES, LocalCameraEnhancer, SAMPLE_RATE_HZ, ThermalTier,
+    VoiceEnhancer, YuvI420Frame,
 };
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream, StreamConfig};
-use ringbuf::traits::{Consumer, Observer, Producer, Split};
 use ringbuf::HeapRb;
+use ringbuf::traits::{Consumer, Observer, Producer, Split};
 use rusty_h264::{Decoder as H264Decoder, Encoder as H264Encoder, EncoderConfig, Preset, YuvFrame};
 use rusty_opus::{Application, OpusDecoder, OpusEncoder, SignalType};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -640,10 +640,7 @@ impl VoicePacketUnpacker {
         max_wait_frames: u32,
     ) -> Vec<([f32; VOICE_FRAME_SAMPLES], bool)> {
         let mut out = Vec::new();
-        loop {
-            let Some(next) = self.next_play_idx else {
-                break;
-            };
+        while let Some(next) = self.next_play_idx {
             if let Some((bytes, via_red)) = self.pending.remove(&next) {
                 if let Ok(pcm) = dec.decode_20ms(&bytes) {
                     if via_red {
@@ -858,10 +855,8 @@ impl LockFreeAudioEngine {
                                 return;
                             }
                             for frame in data.chunks(channels) {
-                                let sum: f32 = frame
-                                    .iter()
-                                    .map(|&s| (s as f32 - 32768.0) / 32768.0)
-                                    .sum();
+                                let sum: f32 =
+                                    frame.iter().map(|&s| (s as f32 - 32768.0) / 32768.0).sum();
                                 resampler.push_sample(sum / channels as f32, &mut mic_tx);
                             }
                         },
@@ -881,7 +876,8 @@ impl LockFreeAudioEngine {
             let out_rate = cfg.sample_rate().0;
             let channels = cfg.channels().max(1) as usize;
             let stream_cfg: StreamConfig = cfg.clone().into();
-            let mut resampler = OutputResampler::new(SAMPLE_RATE_HZ, out_rate, Arc::clone(&prime_frames));
+            let mut resampler =
+                OutputResampler::new(SAMPLE_RATE_HZ, out_rate, Arc::clone(&prime_frames));
             match cfg.sample_format() {
                 SampleFormat::F32 => dev
                     .build_output_stream(
@@ -920,7 +916,8 @@ impl LockFreeAudioEngine {
                         move |data: &mut [i32], _| {
                             for frame in data.chunks_mut(channels) {
                                 let sample = (resampler.next_sample(&mut spk_rx).clamp(-1.0, 1.0)
-                                    * 2_147_483_647.0) as i32;
+                                    * 2_147_483_647.0)
+                                    as i32;
                                 for ch in frame {
                                     *ch = sample;
                                 }
@@ -1064,10 +1061,8 @@ impl SystemAudioCapture {
                         &stream_cfg,
                         move |data: &[u16], _| {
                             for frame in data.chunks(channels) {
-                                let sum: f32 = frame
-                                    .iter()
-                                    .map(|&s| (s as f32 - 32768.0) / 32768.0)
-                                    .sum();
+                                let sum: f32 =
+                                    frame.iter().map(|&s| (s as f32 - 32768.0) / 32768.0).sum();
                                 resampler.push_sample((sum / channels as f32) * 0.85, &mut tx);
                             }
                         },
@@ -1337,8 +1332,7 @@ impl ScreenCapture {
 
             while !stop_bg.load(Ordering::Relaxed) {
                 let tick_start = Instant::now();
-                let (dst_w, dst_h, fps) =
-                    target_bg.lock().map(|g| *g).unwrap_or((1280, 720, 12));
+                let (dst_w, dst_h, fps) = target_bg.lock().map(|g| *g).unwrap_or((1280, 720, 12));
                 let frame_interval = Duration::from_millis(1000 / fps.max(1) as u64);
 
                 let captured = match &mut source {
@@ -1375,13 +1369,11 @@ impl ScreenCapture {
                     let src_h = img.height() as usize;
                     let raw = img.into_raw();
                     if src_w >= 2 && src_h >= 2 && raw.len() >= src_w * src_h * 4 {
-                        let hash = fast_sample_hash(&raw)
-                            ^ ((src_w as u64) << 32)
-                            ^ (src_h as u64);
+                        let hash = fast_sample_hash(&raw) ^ ((src_w as u64) << 32) ^ (src_h as u64);
                         let forced = force_bg.swap(false, Ordering::AcqRel);
                         let changed = last_hash != Some(hash);
-                        let periodic = tick_start.duration_since(last_pushed)
-                            >= Duration::from_millis(1_100);
+                        let periodic =
+                            tick_start.duration_since(last_pushed) >= Duration::from_millis(1_100);
 
                         if forced || changed || periodic {
                             let yuv = rgba8_fit_bilinear_to_yuv_i420_scratch(
@@ -1422,11 +1414,11 @@ impl ScreenCapture {
     }
 
     pub fn set_target(&self, width: usize, height: usize, fps: u8) {
-        if let Ok(mut g) = self.target_cfg.lock() {
-            if *g != (width, height, fps.max(1)) {
-                *g = (width, height, fps.max(1));
-                self.force_next.store(true, Ordering::Release);
-            }
+        if let Ok(mut g) = self.target_cfg.lock()
+            && *g != (width, height, fps.max(1))
+        {
+            *g = (width, height, fps.max(1));
+            self.force_next.store(true, Ordering::Release);
         }
     }
 
@@ -1546,8 +1538,8 @@ fn rgb_crop_direct_to_yuv_i420(
             let p01 = (row1_px + col0) * 3;
             let p11 = p01 + 3;
 
-            let r = (rgb[p00] as i32 + rgb[p10] as i32 + rgb[p01] as i32 + rgb[p11] as i32 + 2)
-                >> 2;
+            let r =
+                (rgb[p00] as i32 + rgb[p10] as i32 + rgb[p01] as i32 + rgb[p11] as i32 + 2) >> 2;
             let g = (rgb[p00 + 1] as i32
                 + rgb[p10 + 1] as i32
                 + rgb[p01 + 1] as i32
@@ -1594,10 +1586,14 @@ fn rgb8_crop_bilinear_to_yuv_i420_scratch(
     let dst_ratio = dst_w as f32 / dst_h as f32;
 
     let (crop_x, crop_y, crop_w, crop_h) = if src_ratio > dst_ratio {
-        let cw = ((src_h as f32) * dst_ratio).round().clamp(2.0, src_w as f32) as usize;
+        let cw = ((src_h as f32) * dst_ratio)
+            .round()
+            .clamp(2.0, src_w as f32) as usize;
         ((src_w - cw) / 2, 0usize, cw, src_h)
     } else {
-        let ch = ((src_w as f32) / dst_ratio).round().clamp(2.0, src_h as f32) as usize;
+        let ch = ((src_w as f32) / dst_ratio)
+            .round()
+            .clamp(2.0, src_h as f32) as usize;
         (0usize, (src_h - ch) / 2, src_w, ch)
     };
 
@@ -1685,7 +1681,7 @@ fn rgba8_fit_bilinear_to_yuv_i420_scratch(
     let off_y = (dst_h - fit_h) / 2;
 
     scaled_rgb.resize(dst_w * dst_h * 3, 14);
-    for px in scaled_rgb.chunks_exact_mut(3) {
+    for px in scaled_rgb.as_chunks_mut::<3>().0 {
         px[0] = 14;
         px[1] = 15;
         px[2] = 17;
@@ -1811,7 +1807,11 @@ fn build_h264_encoder(profile: VideoProfile) -> Result<H264Encoder, MediaError> 
     } else {
         Preset::Balanced
     };
-    cfg.gop_size = if profile.tier >= 4 { (profile.fps as u32 * 3).max(24) } else { (profile.fps as u32 * 2).max(16) };
+    cfg.gop_size = if profile.tier >= 4 {
+        (profile.fps as u32 * 3).max(24)
+    } else {
+        (profile.fps as u32 * 2).max(16)
+    };
     cfg.bitrate = profile.bitrate_bps as _;
     cfg.framerate = profile.fps as f32;
     H264Encoder::new(cfg).map_err(|_| MediaError::H264Failure)
@@ -1882,6 +1882,8 @@ pub fn yuv_i420_to_rgba(frame: &YuvI420Frame) -> Vec<u8> {
     yuv_i420_to_rgba_into(frame, &mut rgba);
     rgba
 }
+
+type DecodedFramesMap = HashMap<u16, (u32, bool, DecodedRgbaFrame)>;
 
 struct EncodeJob {
     frame: YuvI420Frame,
@@ -1981,7 +1983,9 @@ impl VideoEncodeWorker {
                 }
 
                 if job.should_encode && gen_bg.load(Ordering::Acquire) == job.gen_id {
-                    let encode_interval = Duration::from_millis((1000 / job.profile.fps.max(1) as u64).saturating_sub(6));
+                    let encode_interval = Duration::from_millis(
+                        (1000 / job.profile.fps.max(1) as u64).saturating_sub(6),
+                    );
                     let need_kf = kf_bg.load(Ordering::Acquire);
                     if !need_kf && started.duration_since(last_encoded) < encode_interval {
                         continue;
@@ -2007,7 +2011,7 @@ impl VideoEncodeWorker {
                         if !chunks.is_empty()
                             && let Ok(mut q) = out_bg.lock()
                         {
-                            while q.len() >= 1 {
+                            while !q.is_empty() {
                                 q.pop_front();
                             }
                             q.push_back((
@@ -2086,11 +2090,7 @@ impl VideoEncodeWorker {
         let cur_gen = self.generation.load(Ordering::Acquire);
         self.local_preview.lock().ok().and_then(|mut g| {
             let (gen_id, frame) = g.take()?;
-            if gen_id == cur_gen {
-                Some(frame)
-            } else {
-                None
-            }
+            if gen_id == cur_gen { Some(frame) } else { None }
         })
     }
 
@@ -2154,7 +2154,7 @@ struct DecodeQueue {
 
 pub struct VideoDecodeWorker {
     queue: Arc<(Mutex<DecodeQueue>, Condvar)>,
-    decoded_out: Arc<Mutex<HashMap<u16, (u32, bool, DecodedRgbaFrame)>>>,
+    decoded_out: Arc<Mutex<DecodedFramesMap>>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -2187,10 +2187,7 @@ impl VideoDecodeWorker {
                 let (item, to_remove) = {
                     let (lock, cvar) = &*q_bg;
                     let Ok(mut guard) = lock.lock() else { break };
-                    while !guard.stop
-                        && guard.pending.is_empty()
-                        && guard.remove_peers.is_empty()
-                    {
+                    while !guard.stop && guard.pending.is_empty() && guard.remove_peers.is_empty() {
                         match cvar.wait(guard) {
                             Ok(g) => guard = g,
                             Err(_) => return,
@@ -2228,9 +2225,7 @@ impl VideoDecodeWorker {
                             .lock()
                             .map(|g| *g.peer_gens.get(&peer_id).unwrap_or(&0) == item_gen)
                             .unwrap_or(false);
-                        if still_valid
-                            && let Ok(mut out) = out_bg.lock()
-                        {
+                        if still_valid && let Ok(mut out) = out_bg.lock() {
                             out.insert(
                                 peer_id,
                                 (
@@ -2290,7 +2285,12 @@ impl VideoDecodeWorker {
     pub fn remove_peer(&self, peer_id: u16) {
         let (lock, cvar) = &*self.queue;
         if let Ok(mut guard) = lock.lock() {
-            let next = guard.peer_gens.get(&peer_id).copied().unwrap_or(0).wrapping_add(1);
+            let next = guard
+                .peer_gens
+                .get(&peer_id)
+                .copied()
+                .unwrap_or(0)
+                .wrapping_add(1);
             guard.peer_gens.insert(peer_id, next);
             guard.pending.retain(|(id, _, _, _)| *id != peer_id);
             guard.remove_peers.push(peer_id);
@@ -2405,12 +2405,15 @@ impl FrameReassembler {
                 && now.duration_since(entry.updated_at) < Duration::from_millis(350)
         });
 
-        let entry = self.pending.entry(frame_id).or_insert_with(|| PartialFrame {
-            total_chunks,
-            received: 0,
-            chunks: vec![None; total_chunks],
-            updated_at: now,
-        });
+        let entry = self
+            .pending
+            .entry(frame_id)
+            .or_insert_with(|| PartialFrame {
+                total_chunks,
+                received: 0,
+                chunks: vec![None; total_chunks],
+                updated_at: now,
+            });
 
         if entry.chunks[chunk_idx].is_none() {
             entry.chunks[chunk_idx] = Some(pkt[VIDEO_CHUNK_HEADER_LEN..].to_vec());
@@ -2470,13 +2473,22 @@ mod tests {
             }
         }
         let t_enc = Instant::now();
-        let au2 = venc.encode_frame(rgb8_crop_bilinear_to_yuv_i420(&rgb, 640, 480, cam_prof.width, cam_prof.height));
+        let au2 = venc.encode_frame(rgb8_crop_bilinear_to_yuv_i420(
+            &rgb,
+            640,
+            480,
+            cam_prof.width,
+            cam_prof.height,
+        ));
         let enc_ms = t_enc.elapsed().as_secs_f32() * 1000.0;
         let t_dec = Instant::now();
         let decoded_frame = vdec.decode_au(&reassembled.unwrap()).unwrap();
         let _ = vdec.decode_au(&au2);
         let dec_ms = t_dec.elapsed().as_secs_f32() * 1000.0;
-        println!("[LATENCY] 640x360 camera H.264 Fast: encode={enc_ms:.2}ms | decode={dec_ms:.2}ms | keyframe_bytes={}", au.len());
+        println!(
+            "[LATENCY] 640x360 camera H.264 Fast: encode={enc_ms:.2}ms | decode={dec_ms:.2}ms | keyframe_bytes={}",
+            au.len()
+        );
         assert_eq!(decoded_frame.width, cam_prof.width);
         assert_eq!(decoded_frame.height, cam_prof.height);
 
