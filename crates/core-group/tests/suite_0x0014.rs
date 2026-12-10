@@ -357,7 +357,7 @@ fn meeting_group_pake_join_v3_media_and_sas_lifecycle() {
 
     let carol_peer = MeetingPeer::new(b"carol").unwrap();
     let (c_carol, w_carol) = alice.add_member(&carol_peer.key_package_bytes().unwrap()).unwrap();
-    bob.process_commit(&c_carol).unwrap();
+    assert!(bob.process_commit(&c_carol).unwrap());
     let carol = carol_peer.join_meeting(&w_carol).unwrap();
 
     assert_eq!(alice.security_code().unwrap(), carol.security_code().unwrap());
@@ -368,11 +368,12 @@ fn meeting_group_pake_join_v3_media_and_sas_lifecycle() {
     let e2_bob = bob.seal_media(7, 2, 0, 2, b"voice-e2").unwrap();
     assert_eq!(carol.open_media(&e2_bob).unwrap().1, b"voice-e2");
     let mut forged = e2_bob.clone();
-    forged[8..10].copy_from_slice(&alice.leaf_index().to_be_bytes());
+    forged[4..6].copy_from_slice(&alice.leaf_index().to_be_bytes());
     assert!(carol.open_media(&forged).is_err());
 
     let c_rm = alice.remove_member(bob.leaf_index()).unwrap();
-    let _ = bob.process_commit(&c_rm);
+    assert!(alice.open_media(&e2_bob).is_err());
+    assert!(!bob.process_commit(&c_rm).unwrap());
     let e3_pkt = alice.seal_media(7, 2, 0, 3, b"after-bob").unwrap();
     assert!(bob.open_media(&e3_pkt).is_err());
 }

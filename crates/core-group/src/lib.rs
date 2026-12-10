@@ -20,6 +20,7 @@ use mls_rs::client_builder::{BaseConfig, WithCryptoProvider, WithIdentityProvide
 use mls_rs::error::MlsError;
 use mls_rs::identity::SigningIdentity;
 use mls_rs::identity::basic::{BasicCredential, BasicIdentityProvider};
+use mls_rs::group::{CommitEffect, ReceivedMessage};
 use mls_rs::{Client, Group, MlsMessage};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -478,10 +479,22 @@ impl MeetingGroup {
         Ok(commit.commit_message.to_bytes()?)
     }
 
-    pub fn process_commit(&mut self, commit_bytes: &[u8]) -> Result<(), GroupCryptoError> {
+    pub fn process_commit(&mut self, commit_bytes: &[u8]) -> Result<bool, GroupCryptoError> {
         let msg = MlsMessage::from_bytes(commit_bytes)?;
-        self.group.process_incoming_message(msg)?;
-        self.rotate_media()
+        match self.group.process_incoming_message(msg)? {
+            ReceivedMessage::Commit(desc) => match desc.effect {
+                CommitEffect::Removed { .. } => {
+                    self.media.clear();
+                    Ok(false)
+                }
+                CommitEffect::NewEpoch(_) => {
+                    self.rotate_media()?;
+                    Ok(true)
+                }
+                _ => Ok(true),
+            },
+            _ => Ok(true),
+        }
     }
 
     pub fn seal_media(

@@ -236,11 +236,11 @@ impl MediaV3Header {
     pub fn to_bytes(self) -> [u8; MEDIA_V3_HEADER_LEN] {
         let mut out = [0u8; MEDIA_V3_HEADER_LEN];
         out[0..4].copy_from_slice(&self.room_id.to_be_bytes());
-        out[4..8].copy_from_slice(&self.epoch.to_be_bytes());
-        out[8..10].copy_from_slice(&self.sender_id.to_be_bytes());
-        out[10] = self.stream_tier;
-        out[11] = self.media_kind;
-        out[12..16].copy_from_slice(&self.seq_num.to_be_bytes());
+        out[4..6].copy_from_slice(&self.sender_id.to_be_bytes());
+        out[6] = self.stream_tier;
+        out[7] = self.media_kind;
+        out[8..12].copy_from_slice(&self.seq_num.to_be_bytes());
+        out[12..16].copy_from_slice(&self.epoch.to_be_bytes());
         out
     }
 
@@ -250,11 +250,11 @@ impl MediaV3Header {
         }
         Ok(Self {
             room_id: u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]),
-            epoch: u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]),
-            sender_id: u16::from_be_bytes([buf[8], buf[9]]),
-            stream_tier: buf[10],
-            media_kind: buf[11],
-            seq_num: u32::from_be_bytes([buf[12], buf[13], buf[14], buf[15]]),
+            sender_id: u16::from_be_bytes([buf[4], buf[5]]),
+            stream_tier: buf[6],
+            media_kind: buf[7],
+            seq_num: u32::from_be_bytes([buf[8], buf[9], buf[10], buf[11]]),
+            epoch: u32::from_be_bytes([buf[12], buf[13], buf[14], buf[15]]),
         })
     }
 
@@ -290,7 +290,14 @@ impl EpochMediaCipher {
     pub fn advance_epoch(&mut self, epoch: u64, keys: impl IntoIterator<Item = (u16, SessionKey)>) {
         self.prev_epoch = Some(self.current_epoch);
         self.prev = core::mem::replace(&mut self.current, keys.into_iter().collect());
+        self.prev.retain(|leaf, _| self.current.contains_key(leaf));
         self.current_epoch = epoch as u32;
+    }
+
+    pub fn clear(&mut self) {
+        self.current.clear();
+        self.prev.clear();
+        self.prev_epoch = None;
     }
 
     pub fn seal(
