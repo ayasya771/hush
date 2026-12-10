@@ -1,4 +1,4 @@
-use core_crypto::mlkem1024_p384::{CT_BYTES, EK_BYTES, SEED_BYTES};
+use core_crypto::mlkem1024_p384::{CT_BYTES, EK_BYTES, ENCAPS_RANDOMNESS_BYTES, MlKem1024P384EncapsKey, SEED_BYTES, mlkem1024_p384_encaps_derand};
 use core_group::{
     GroupCryptoError, HybridCrypto, HybridKem, HybridSuite, KEM_ID, SUITE, derive_key_pair_seed,
 };
@@ -7,7 +7,7 @@ use mls_rs::group::ReceivedMessage;
 use mls_rs::identity::SigningIdentity;
 use mls_rs::identity::basic::{BasicCredential, BasicIdentityProvider};
 use mls_rs::{CipherSuite, CipherSuiteProvider, Client, CryptoProvider, Group, MlsMessage};
-use mls_rs_core::crypto::HpkePublicKey;
+use mls_rs_core::crypto::{HpkeCiphertext, HpkeContextR, HpkePublicKey};
 use mls_rs_crypto_traits::KemType;
 use sha3::Shake256;
 use sha3::digest::{ExtendableOutput, Update, XofReader};
@@ -264,4 +264,192 @@ fn a_meeting_group_agrees_on_a_different_media_key_for_each_member() {
         .encrypt_application_message(b"after bob left", Default::default())
         .expect("encrypt");
     assert!(bob_group.process_incoming_message(later).is_err());
+}
+
+
+fn decode_hex(s: &str) -> Vec<u8> {
+    assert_eq!(s.len() % 2, 0);
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex"))
+        .collect()
+}
+
+fn json_objects(src: &str) -> Vec<&str> {
+    let bytes = src.as_bytes();
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut escape = false;
+    let mut start = None;
+    for (i, &b) in bytes.iter().enumerate() {
+        if in_str {
+            if escape {
+                escape = false;
+            } else if b == b'\\' {
+                escape = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'{' => {
+                if depth == 0 {
+                    start = Some(i);
+                }
+                depth += 1;
+            }
+            b'}' => {
+                depth -= 1;
+                if depth == 0
+                    && let Some(s) = start.take()
+                {
+                    out.push(&src[s..=i]);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn json_field_after<'a>(obj: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!("\"{key}\"");
+    let mut rest = obj;
+    while let Some(pos) = rest.find(&needle) {
+        let after = rest[pos + needle.len()..].trim_start();
+        if let Some(val) = after.strip_prefix(':') {
+            return Some(val.trim_start());
+        }
+        rest = &rest[pos + needle.len()..];
+    }
+    None
+}
+
+fn json_str(obj: &str, key: &str) -> String {
+    let after = json_field_after(obj, key).expect("missing str key");
+    let body = after.strip_prefix('"').expect("expected quote");
+    let end = body.find('"').expect("unterminated string");
+    body[..end].to_string()
+}
+
+fn json_u64(obj: &str, key: &str) -> Option<u64> {
+    let after = json_field_after(obj, key)?;
+    let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        None
+    } else {
+        digits.parse().ok()
+    }
+}
+
+fn json_array<'a>(obj: &'a str, key: &str) -> &'a str {
+    let after = json_field_after(obj, key).expect("missing array key");
+    let bytes = after.as_bytes();
+    assert_eq!(bytes[0], b'[');
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut escape = false;
+    for (i, &b) in bytes.iter().enumerate() {
+        if in_str {
+            if escape {
+                escape = false;
+            } else if b == b'\\' {
+                escape = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'[' => depth += 1,
+            b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &after[..=i];
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("unterminated array");
+}
+
+#[test]
+fn official_hpke_pq_kem_0x0051_vector_matches_go_testdata() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../core-crypto/tests/vectors/hpke-pq.json");
+    let raw = std::fs::read_to_string(&path).expect("hpke-pq.json");
+    let vec_obj = json_objects(&raw)
+        .into_iter()
+        .find(|obj| {
+            json_u64(obj, "kem_id") == Some(0x0051)
+                && json_u64(obj, "kdf_id") == Some(2)
+                && json_u64(obj, "aead_id") == Some(2)
+                && json_u64(obj, "mode") == Some(0)
+        })
+        .expect("KEM 0x0051 vector");
+
+    let info = decode_hex(&json_str(vec_obj, "info"));
+    let ikm_e = decode_hex(&json_str(vec_obj, "ikmE"));
+    let ikm_r = decode_hex(&json_str(vec_obj, "ikmR"));
+    let sk_rm = decode_hex(&json_str(vec_obj, "skRm"));
+    let pk_rm = decode_hex(&json_str(vec_obj, "pkRm"));
+    let enc = decode_hex(&json_str(vec_obj, "enc"));
+    let shared_secret = decode_hex(&json_str(vec_obj, "shared_secret"));
+
+    let s = suite();
+    let (sk, pk) = s.kem_derive(&ikm_r).expect("kem_derive");
+    assert_eq!(sk.as_ref(), sk_rm.as_slice());
+    assert_eq!(pk.as_ref(), pk_rm.as_slice());
+
+    let ek = MlKem1024P384EncapsKey::from_bytes(&pk_rm).expect("ek");
+    let rand_arr: [u8; ENCAPS_RANDOMNESS_BYTES] = ikm_e.try_into().expect("ikmE len");
+    let (ct, ss) = mlkem1024_p384_encaps_derand(&ek, &rand_arr).expect("encaps");
+    assert_eq!(ct.as_bytes().as_slice(), enc.as_slice());
+    assert_eq!(ss.as_bytes().as_slice(), shared_secret.as_slice());
+
+    let decapped = HybridKem.decap(&enc, &sk, &pk).expect("decap");
+    assert_eq!(decapped, shared_secret);
+
+    let encryptions = json_objects(json_array(vec_obj, "encryptions"));
+    assert_eq!(encryptions.len(), 10);
+    let first_aad = decode_hex(&json_str(encryptions[0], "aad"));
+    let first_ct = decode_hex(&json_str(encryptions[0], "ct"));
+    let first_pt = decode_hex(&json_str(encryptions[0], "pt"));
+    let one_shot = s
+        .hpke_open(
+            &HpkeCiphertext {
+                kem_output: enc.clone(),
+                ciphertext: first_ct,
+            },
+            &sk,
+            &pk,
+            &info,
+            Some(&first_aad),
+        )
+        .expect("hpke_open");
+    assert_eq!(one_shot.as_slice(), first_pt.as_slice());
+
+    let mut ctx = s.hpke_setup_r(&enc, &sk, &pk, &info).expect("hpke_setup_r");
+    for (seq, item) in encryptions.iter().enumerate() {
+        let aad = decode_hex(&json_str(item, "aad"));
+        let ct_bytes = decode_hex(&json_str(item, "ct"));
+        let pt_bytes = decode_hex(&json_str(item, "pt"));
+        let opened = ctx.open(Some(&aad), &ct_bytes).expect("ctx.open");
+        assert_eq!(opened.as_slice(), pt_bytes.as_slice(), "encryption {seq}");
+    }
+
+    let exports = json_objects(json_array(vec_obj, "exports"));
+    assert_eq!(exports.len(), 5);
+    for (idx, item) in exports.iter().enumerate() {
+        let ctx_bytes = decode_hex(&json_str(item, "exporter_context"));
+        let len = json_u64(item, "L").expect("L") as usize;
+        let expected = decode_hex(&json_str(item, "exported_value"));
+        let exported = ctx.export(&ctx_bytes, len).expect("ctx.export");
+        assert_eq!(exported.as_slice(), expected.as_slice(), "export {idx}");
+    }
 }

@@ -54,7 +54,7 @@ struct LocalProfile {
 
 fn generate_device_key() -> [u8; 32] {
     let mut key = [0u8; 32];
-    let _ = getrandom::fill(&mut key);
+    getrandom::fill(&mut key).expect("os csprng failure");
     key
 }
 
@@ -314,13 +314,13 @@ impl Drop for ActiveRuntime {
 
 fn random_u32() -> u32 {
     let mut b = [0u8; 4];
-    let _ = getrandom::fill(&mut b);
+    getrandom::fill(&mut b).expect("os csprng failure");
     u32::from_be_bytes(b)
 }
 
 fn random_u16() -> u16 {
     let mut b = [0u8; 2];
-    let _ = getrandom::fill(&mut b);
+    getrandom::fill(&mut b).expect("os csprng failure");
     u16::from_be_bytes(b).max(1)
 }
 
@@ -3127,8 +3127,11 @@ fn handle_incoming_control(
                 return Some("Meeting ended".to_string());
             }
         }
-        ControlSignal::PunchProbe { sender_id, .. } => {
-            if sender_id == rt.session.local_sender_id {
+        ControlSignal::PunchProbe { room_id, sender_id } => {
+            if sender_id == rt.session.local_sender_id
+                || room_id != rt.session.room_id
+                || rt.session.session_key().is_none()
+            {
                 return None;
             }
             insert_remote_peer_sorted(rt, sender_id);
@@ -3159,8 +3162,11 @@ fn handle_incoming_control(
             };
             send_control(&rt.socket, &rt.relay_link, &ack, src);
         }
-        ControlSignal::PunchAck { sender_id, .. } => {
-            if sender_id == rt.session.local_sender_id {
+        ControlSignal::PunchAck { room_id, sender_id } => {
+            if sender_id == rt.session.local_sender_id
+                || room_id != rt.session.room_id
+                || rt.session.session_key().is_none()
+            {
                 return None;
             }
             insert_remote_peer_sorted(rt, sender_id);

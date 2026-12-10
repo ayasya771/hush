@@ -463,14 +463,11 @@ fn handle_control(
         }
         ControlSignal::PunchProbe { room_id, sender_id }
         | ControlSignal::PunchAck { room_id, sender_id } => {
-            if let Some(room) = rooms.get_mut(&room_id) {
-                room.members.insert(
-                    sender_id,
-                    MemberEntry {
-                        addr: src,
-                        last_seen: now,
-                    },
-                );
+            if let Some(room) = rooms.get_mut(&room_id)
+                && let Some(sender) = room.members.get_mut(&sender_id)
+                && sender.addr == src
+            {
+                sender.last_seen = now;
                 room.last_active = now;
                 for (&member_id, member) in &room.members {
                     if member_id != sender_id

@@ -4,7 +4,7 @@ use core_crypto::mlkem1024_p384::{
     mlkem1024_p384_decaps, mlkem1024_p384_derive_key_pair, mlkem1024_p384_encaps,
     mlkem1024_p384_encaps_derand, mlkem1024_p384_keygen,
 };
-use core_crypto::pq_mlkem1024::{
+use core_crypto::pq_mlkem1024::{shake256_fill, 
     CT_BYTES as MLKEM_CT_BYTES, EK_BYTES as MLKEM_EK_BYTES, EntropySource, OsEntropy, PqError,
 };
 use libcrux_ml_kem::mlkem768 as lc768;
@@ -639,5 +639,101 @@ fn ephemeral_scalar_rejection_sampling_boundaries() {
         } else {
             assert_eq!(result.err(), Some(HybridKemError::ScalarRejected), "{name}");
         }
+    }
+}
+
+
+#[test]
+fn official_draft_appendix_b3_mlkem1024_p384_vectors_match_every_byte() {
+    const EXPECTED_SHARED_SECRETS: [&str; 10] = [
+        "8c028c6ea72a1c59408e2b15dd8fed8008517e861cd2329b159bda1919ea656c",
+        "b258b8edf4851b7c1a86cc820743811c52d4bff678e8b94cf6bb5f3714b7dbd6",
+        "64a60015ced50f3972d4bb5cfb566f2a800056693945b309abd0ddeee3c1062a",
+        "fc5e3871973b49b494090579634603099faf8f0bb022c4daba472cb771f1bac7",
+        "c3f7adc77f966a24f642197c478583b6eb8c2fe3fab1980925b628b9ed5ffeef",
+        "a75ad7dfa8fdd4756fe5c0bdcf287e258562c5b3b394bfd949231966dcac02df",
+        "8f81b7d72b0c023dbe66df377cfaed177c7516a06650aafec6046410dd0da9b0",
+        "0e5a2eb3ae0f3af82978e6a71b5e2a0830850af49d877a0deec5144061ce44f0",
+        "3fa279b00ab2798d2d70a2578ea2c76539cbea4bd86d1aa09e92bf0cc40e6626",
+        "3722070676e89cc0c97613a0207dbd89222219920caf5e9a8c6aa9d1e1a42bd5",
+    ];
+
+    let draft_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/ietf-drafts/draft-irtf-cfrg-concrete-hybrid-kems-04.txt");
+    let raw = std::fs::read_to_string(&draft_path).expect("draft B.3 file");
+
+    let mut in_b3 = false;
+    let mut records: Vec<std::collections::BTreeMap<String, String>> = Vec::new();
+    let mut current: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    let mut active_key: Option<String> = None;
+
+    for line in raw.lines() {
+        let t = line.trim();
+        if !in_b3 {
+            if t == "B.3.  MLKEM1024-P384" {
+                in_b3 = true;
+            }
+            continue;
+        }
+        if t == "Acknowledgments" || t.starts_with("B.4.") {
+            break;
+        }
+        if t.is_empty()
+            || t.starts_with('\x0c')
+            || t.starts_with("Connolly")
+            || t.starts_with("Internet-Draft")
+            || t.contains("[Page ")
+        {
+            continue;
+        }
+        if let Some((k, v)) = t.split_once(" = ") {
+            let key = k.trim().to_string();
+            if key == "seed" && current.contains_key("seed") {
+                records.push(std::mem::take(&mut current));
+            }
+            current.insert(key.clone(), v.trim().to_string());
+            active_key = Some(key);
+        } else if t.bytes().all(|b| b.is_ascii_hexdigit())
+            && let Some(ref key) = active_key
+            && let Some(entry) = current.get_mut(key)
+        {
+            entry.push_str(t);
+        }
+    }
+    if current.contains_key("seed") {
+        records.push(current);
+    }
+
+    assert_eq!(records.len(), EXPECTED_SHARED_SECRETS.len());
+
+    for (idx, rec) in records.iter().enumerate() {
+        let seed_vec = unhex(&rec["seed"]);
+        let rand_vec = unhex(&rec["randomness"]);
+        let dk_vec = unhex(&rec["decapsulation_key"]);
+        let dk_pq_vec = unhex(&rec["decapsulation_key_pq"]);
+        let dk_t_vec = unhex(&rec["decapsulation_key_t"]);
+        let ek_vec = unhex(&rec["encapsulation_key"]);
+        let ct_vec = unhex(&rec["ciphertext"]);
+        let ss_vec = unhex(&rec["shared_secret"]);
+
+        assert_eq!(rec["shared_secret"], EXPECTED_SHARED_SECRETS[idx], "vector {idx}");
+        let seed: [u8; SEED_BYTES] = seed_vec.try_into().expect("seed len");
+        let randomness: [u8; ENCAPS_RANDOMNESS_BYTES] = rand_vec.try_into().expect("rand len");
+
+        let mut expanded = [0u8; 64 + 48];
+        shake256_fill(&[&seed], &mut expanded);
+        assert_eq!(&expanded[..64], dk_pq_vec.as_slice(), "vector {idx} dk_pq");
+        assert_eq!(&expanded[64..], dk_t_vec.as_slice(), "vector {idx} dk_t");
+
+        let (ek, dk) = mlkem1024_p384_derive_key_pair(&seed).expect("derive");
+        assert_eq!(dk.as_seed().as_slice(), dk_vec.as_slice(), "vector {idx} dk");
+        assert_eq!(ek.as_bytes().as_slice(), ek_vec.as_slice(), "vector {idx} ek");
+
+        let (ct, ss) = mlkem1024_p384_encaps_derand(&ek, &randomness).expect("encaps");
+        assert_eq!(ct.as_bytes().as_slice(), ct_vec.as_slice(), "vector {idx} ct");
+        assert_eq!(ss.as_bytes().as_slice(), ss_vec.as_slice(), "vector {idx} ss");
+
+        let decapped = mlkem1024_p384_decaps(&dk, &ct).expect("decaps");
+        assert_eq!(decapped.as_bytes().as_slice(), ss_vec.as_slice(), "vector {idx} decaps");
     }
 }
