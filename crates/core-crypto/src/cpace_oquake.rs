@@ -72,10 +72,31 @@ pub struct CpaceOquakeOffer {
     cpace: CpaceP384Exchange,
 }
 
+impl CpaceOquakeOffer {
+    pub fn scalar_bytes(&self) -> [u8; 48] {
+        self.cpace.scalar_bytes()
+    }
+
+    pub fn public_share(&self) -> &[u8; 97] {
+        self.cpace.public_share()
+    }
+}
+
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct CpaceOquakeAnswer {
     oquake: OquakeState,
     cpace_key: [u8; 48],
+    cpace: CpaceP384Exchange,
+}
+
+impl CpaceOquakeAnswer {
+    pub fn scalar_bytes(&self) -> [u8; 48] {
+        self.cpace.scalar_bytes()
+    }
+
+    pub fn public_share(&self) -> &[u8; 97] {
+        self.cpace.public_share()
+    }
 }
 
 pub fn cpace_oquake_offer<R: EntropySource>(
@@ -102,7 +123,7 @@ pub fn cpace_oquake_answer<R: EntropySource>(
         return Err(CpaceOquakeError::MalformedMessage);
     }
 
-    let (_, yb, cpace_isk) =
+    let (cpace, yb, cpace_isk) =
         cpace_p384_answer(prs, secret_context, public_context, &[], ya, &[], rng)?;
     let cpace_key = *cpace_isk.as_bytes();
 
@@ -113,7 +134,11 @@ pub fn cpace_oquake_answer<R: EntropySource>(
     let mut msg2 = framed(&yb);
     msg2.extend_from_slice(&oquake_init_msg);
 
-    Ok((CpaceOquakeAnswer { oquake, cpace_key }, msg2))
+    Ok((CpaceOquakeAnswer {
+        oquake,
+        cpace_key,
+        cpace,
+    }, msg2))
 }
 
 pub fn cpace_oquake_seal<R: EntropySource>(

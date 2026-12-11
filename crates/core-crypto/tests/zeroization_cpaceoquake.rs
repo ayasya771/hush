@@ -294,11 +294,18 @@ fn the_cpace_p384_offer_and_answer_leave_no_secret_on_the_stack() {
     let (offer_state, offer_msg) =
         cpace_oquake_offer(prs, public_context, secret_context, &mut rng).expect("offer");
     let (answer_state, answer_msg) =
-        cpace_oquake_answer(prs, public_context, secret_context, &offer_msg, &mut rng)
-            .expect("answer");
+        cpace_oquake_answer(
+            &DST_CPACEOQUAKE_P384_1024,
+            prs,
+            public_context,
+            secret_context,
+            &offer_msg,
+            &mut rng,
+        )
+        .expect("answer");
 
     let mut secrets = Secrets::default();
-    add_p384_shared_point(&mut secrets, &offer_msg, &offer_state.scalar_for_test());
+    add_p384_shared_point(&mut secrets, offer_state.public_share(), &offer_state.scalar_bytes());
 
     let residue = stack_residue(secrets, move || {
         black_box(&offer_state);
@@ -319,17 +326,32 @@ fn the_cpace_p384_seal_leaves_no_secret_on_the_stack() {
     let (offer_state, offer_msg) =
         cpace_oquake_offer(prs, public_context, secret_context, &mut rng).expect("offer");
     let (answer_state, answer_msg) =
-        cpace_oquake_answer(prs, public_context, secret_context, &offer_msg, &mut rng)
-            .expect("answer");
-    let (offer_key, seal_msg, _) =
-        cpace_oquake_seal(prs, public_context, &offer_state, &answer_msg, &mut rng).expect("seal");
+        cpace_oquake_answer(
+            &DST_CPACEOQUAKE_P384_1024,
+            prs,
+            public_context,
+            secret_context,
+            &offer_msg,
+            &mut rng,
+        )
+        .expect("answer");
+    let (offer_key, seal_msg, _) = cpace_oquake_seal(
+        &DST_CPACEOQUAKE_P384_1024,
+        prs,
+        public_context,
+        &offer_state,
+        &answer_msg,
+        &mut rng,
+    )
+    .expect("seal");
     let (answer_key, _) =
-        cpace_oquake_confirm(&answer_state, &seal_msg, &mut rng).expect("confirm");
+        cpace_oquake_confirm(&DST_CPACEOQUAKE_P384_1024, &answer_state, &seal_msg, &mut rng)
+            .expect("confirm");
     assert!(offer_key.constant_time_eq(&answer_key));
 
     let mut secrets = Secrets::default();
-    add_p384_shared_point(&mut secrets, &answer_msg, &answer_state.scalar_for_test());
-    add_p384_shared_point(&mut secrets, &offer_msg, &offer_state.scalar_for_test());
+    add_p384_shared_point(&mut secrets, answer_state.public_share(), &answer_state.scalar_bytes());
+    add_p384_shared_point(&mut secrets, offer_state.public_share(), &offer_state.scalar_bytes());
 
     let residue = stack_residue(secrets, move || {
         black_box(&offer_state);
