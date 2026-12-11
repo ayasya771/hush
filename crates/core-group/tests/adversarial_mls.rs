@@ -1,6 +1,10 @@
 use core_crypto::{SessionKey, open_pake_payload, seal_pake_payload};
 use core_group::MeetingPeer;
 
+const ALICE_ID: u16 = 11;
+const BOB_ID: u16 = 22;
+const CAROL_ID: u16 = 33;
+
 fn next_u64(state: &mut u64) -> u64 {
     *state ^= *state << 13;
     *state ^= *state >> 7;
@@ -17,11 +21,11 @@ fn fill_prng(state: &mut u64, buf: &mut [u8]) {
 #[test]
 fn hostile_and_mutated_mls_and_v3_frames_never_panic_or_corrupt_state() {
     let mut rng = 0x5e70_cafe_1024_0014u64;
-    let mut alice = MeetingPeer::new(b"alice")
+    let mut alice = MeetingPeer::new(ALICE_ID)
         .unwrap()
         .create_meeting()
         .unwrap();
-    let bob_peer = MeetingPeer::new(b"bob").unwrap();
+    let bob_peer = MeetingPeer::new(BOB_ID).unwrap();
     let bob_kp = bob_peer.key_package_bytes().unwrap();
 
     for len in [0usize, 1, 2, 12, 15, 16, 17, 32, 64, 512, 1665] {
@@ -60,7 +64,7 @@ fn hostile_and_mutated_mls_and_v3_frames_never_panic_or_corrupt_state() {
     }
     assert_eq!(bob.open_media(&pkt).unwrap().1, b"frame");
 
-    let carol_peer = MeetingPeer::new(b"carol").unwrap();
+    let carol_peer = MeetingPeer::new(CAROL_ID).unwrap();
     let (c_carol, w_carol) = alice
         .add_member(&carol_peer.key_package_bytes().unwrap())
         .unwrap();

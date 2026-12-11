@@ -1,6 +1,7 @@
 use core_net::chunk::{
-    CHUNK_FRAME_TYPE, CHUNK_HEADER_BYTES, COOKIE_LEN, Chunk, MAX_CHUNK_PAYLOAD, MAX_DATAGRAM_BYTES,
-    MAX_MESSAGE_BYTES, PacedQueue, RELAY_SLOW_HOPS, Reassembler, Route, SLOWEST_LINK_BPS,
+    CHUNK_FRAME_TYPE, CHUNK_HEADER_BYTES, COOKIE_LEN, Chunk, MAX_CHUNK_PAYLOAD, MAX_CHUNKS,
+    MAX_DATAGRAM_BYTES, MAX_MESSAGE_BYTES, PacedQueue, RELAY_SLOW_HOPS, Reassembler, Route,
+    SLOWEST_LINK_BPS,
     message_wire_time, retry_after, split_message, wire_time,
 };
 use core_net::cookie::{
@@ -53,7 +54,7 @@ fn chunks_of(message: &[u8], cookie: Option<[u8; COOKIE_LEN]>) -> Vec<Chunk> {
 }
 
 #[test]
-fn messages_split_into_at_most_two_datagrams_that_fit_the_mtu() {
+fn messages_split_into_datagrams_that_fit_the_mtu() {
     let mut prng = Prng(1);
     for len in [
         1,
@@ -64,14 +65,17 @@ fn messages_split_into_at_most_two_datagrams_that_fit_the_mtu() {
         MAX_CHUNK_PAYLOAD + 1,
         1617,
         1665,
+        4096,
+        8192,
         MAX_MESSAGE_BYTES - 1,
         MAX_MESSAGE_BYTES,
     ] {
         for cookie in [None, Some([0xc5; COOKIE_LEN])] {
             let message = prng.bytes(len);
             let datagrams = split_message(route(9), 77, cookie, &message).expect("fits");
-            let expected_count = if len <= MAX_CHUNK_PAYLOAD { 1 } else { 2 };
+            let expected_count = len.div_ceil(MAX_CHUNK_PAYLOAD).max(1);
             assert_eq!(datagrams.len(), expected_count, "length {len}");
+            assert!(expected_count <= MAX_CHUNKS, "length {len}");
             let mut rebuilt = Vec::new();
             for (index, datagram) in datagrams.iter().enumerate() {
                 assert!(
@@ -90,9 +94,11 @@ fn messages_split_into_at_most_two_datagrams_that_fit_the_mtu() {
                 rebuilt.extend_from_slice(&chunk.payload);
             }
             assert_eq!(rebuilt, message);
-            if expected_count == 2 {
+            if expected_count > 1 {
                 let sizes: Vec<usize> = datagrams.iter().map(Vec::len).collect();
-                assert!(sizes[0] - sizes[1] <= 1, "halves are balanced: {sizes:?}");
+                let smallest = sizes.iter().min().copied().unwrap_or(0);
+                let largest = sizes.iter().max().copied().unwrap_or(0);
+                assert!(largest - smallest <= 1, "parts are balanced: {sizes:?}");
             }
         }
     }
@@ -139,7 +145,7 @@ fn malformed_chunks_are_rejected() {
     cases.push(("count too small for the length", bad));
     let mut bad = first.clone();
     bad[21] = 3;
-    cases.push(("three chunks", bad));
+    cases.push(("count larger than needed", bad));
     let mut bad = first.clone();
     bad[22..24].copy_from_slice(&0u16.to_be_bytes());
     cases.push(("empty message", bad));

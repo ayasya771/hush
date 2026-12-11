@@ -219,7 +219,7 @@ impl<const RATE: usize, const DOMAIN: u8> KeccakSponge<RATE, DOMAIN> {
             self.pos = 0;
         }
 
-        let lanes_per_rate = RATE / 8; // 136 / 8 = 17
+        let lanes_per_rate = RATE / 8;
 
         while input.len() >= RATE {
             for (lane, &bytes) in self.state[..lanes_per_rate]

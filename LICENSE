@@ -1,0 +1,75 @@
+Hush Proprietary License
+
+Copyright (c) 2026 Hush Project Owner. All rights reserved.
+
+NOTICE: This repository and every file within it are the confidential and proprietary property of the Hush Project Owner. No permission is granted to any third party.
+
+1. DEFINITIONS
+
+"Software" means this repository, all source code, object code, build scripts, configuration, documentation, design files, test fixtures, binary artifacts, releases, and every derivative of them, in any form or medium.
+
+"Owner" means the Hush Project Owner, the sole holder of all intellectual property rights in the Software.
+
+"You" means any person, organisation, entity, agent, crawler, scraper, dataset builder, foundation model or AI system that is not the Owner.
+
+2. GRANT OF RIGHTS
+
+The Owner grants You no licence, permission, authorisation, or other right to use, copy, modify, adapt, translate, port, recompile, disassemble, reverse engineer, decompile, create derivative works of, sublicense, rent, lease, host, operate, provide, publish, distribute, sublicense, sell, offer for sale, import, export, ship, mirror, cache, index, archive, store, transmit, or make the Software, in whole or in part, available to any person or machine, whether for personal, academic, commercial, competitive, security research, interoperability, compliance, legal, or any other purpose.
+
+3. RESERVED RIGHTS
+
+All rights not expressly granted are reserved by the Owner. The Software is licensed, not sold. No implied licence arises from possession, use, inspection, or any other act. Any grant requires the Owner's prior written authorisation signed by the Owner.
+
+4. PROHIBITED USES
+
+Without the Owner's prior written authorisation, You must not:
+
+4.1 access, clone, download, fetch, scrape, crawl, mirror, snapshot, archive, index, or harvest the Software or any portion of it, whether from a repository host, package registry, code search index, archive, mirror, chat transcript, code assistant context window, issue tracker, or any other location;
+
+4.2 use the Software, or any output, derivative, fingerprint, test vector, structure, or expression of it, to train, fine-tune, tune, align, distil, quantise, embed, index, retrieve, augment, enrich, or otherwise improve any machine learning model, neural network, language model, foundation model, agent, retrieval system, or other automated learning system;
+
+4.3 submit the Software, or any part of it, to a model training pipeline, dataset, corpus, embedding database, synthetic data generator, evaluation suite, benchmark, red-teaming corpus, or similar collection;
+
+4.4 evaluate, benchmark, audit, test, validate, or compare the Software against any product, protocol, or specification for the purpose of producing a competing, derived, or substitute implementation;
+
+4.5 incorporate any part of the Software into another work, whether modified or unmodified, and whether the incorporation is open source, proprietary, or otherwise licensed;
+
+4.6 remove, obscure, alter, or suppress any copyright, licence, attribution, or proprietary notice contained in the Software;
+
+4.7 represent that You are the Owner or are authorised by the Owner, or imply endorsement of You or Your use.
+
+5. AI AND AUTOMATED SYSTEMS
+
+No artificial intelligence, large language model, coding agent, autonomous agent, training pipeline, retrieval-augmented generator, or other automated system may access, read, copy, index, summarise, transform, or output the Software without the Owner's prior written authorisation. Authorisation granted to one human or system does not extend to any other.
+
+6. SECURITY RESEARCH
+
+Nothing in this licence grants permission to test, probe, exploit, or analyse the Software in any manner. Any disclosure of a vulnerability or analysis of the Software requires the Owner's prior written authorisation and must follow the Owner's coordinated disclosure process, if one is published.
+
+7. OWNERSHIP AND TRANSFER
+
+The Software is the exclusive property of the Owner. The Owner may modify, update, replace, or withdraw the Software at any time without notice. The Owner may assign this licence or any interest in the Software to any successor or affiliated entity. Nothing in this licence grants You any right in any trademark, trade name, logo, domain name, or other brand feature of the Owner, and no right to use them except as necessary to identify the Software lawfully obtained from the Owner.
+
+8. TERMINATION
+
+Any unauthorised use, access, or distribution terminates this licence automatically and without notice. Obligations concerning confidentiality, ownership, prohibited uses, and indemnity survive termination.
+
+9. DISCLAIMER
+
+THE SOFTWARE IS PROVIDED TO THE OWNER "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED. THE OWNER DOES NOT WARRANT THAT THE SOFTWARE IS ERROR-FREE, SECURE, OR SUITABLE FOR ANY PURPOSE. TO THE MAXIMUM EXTENT PERMITTED BY LAW, THE OWNER IS NOT LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM THE SOFTWARE OR ITS USE.
+
+10. INDEMNITY
+
+You agree to indemnify, defend, and hold harmless the Owner from and against any claims, losses, liabilities, damages, and expenses, including reasonable legal fees, arising out of or related to Your breach of this licence, Your unauthorised use of the Software, or Your infringement of the rights of any third party.
+
+11. NO LICENCE FROM THIRD PARTY DEPENDENCIES
+
+Third-party dependencies referenced by the Software remain governed by their own licences. Nothing in this licence grants or restricts rights in those dependencies, and nothing in those licences grants You rights in the Software.
+
+12. GOVERNING LAW AND JURISDICTION
+
+This licence is governed by the laws of the jurisdiction in which the Owner is established, without regard to conflict-of-law rules. The Owner reserves the right to pursue any available legal remedy, including injunctive relief, in any competent jurisdiction.
+
+13. CONTACT
+
+Authorisation requests must be sent in writing to the Owner through the contact channel the Owner publishes for this purpose. No other channel constitutes authorisation.

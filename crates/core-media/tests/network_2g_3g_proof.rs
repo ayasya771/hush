@@ -205,7 +205,7 @@ fn run_voice_sim(
     let mut net = NetworkImpairment::new(profile, 0x1337_9999);
     let dst: SocketAddr = "10.0.0.9:3478".parse().unwrap();
 
-    let total_frames = 500usize; // 10.0 seconds at 20 ms/frame
+    let total_frames = 500usize;
     let t0 = Instant::now();
     let mut seq = 0u32;
     let mut speech_frames_sent = 0u64;
@@ -214,7 +214,7 @@ fn run_voice_sim(
 
     for f in 0..total_frames {
         let now = t0 + Duration::from_millis((f as u64) * 20);
-        // Realistic 50% conversational pattern: 2.5s talk, 2.5s pause, 2.5s talk, 2.5s pause
+
         let talking = (f % 250) < 125;
         let pcm = if talking {
             synth_speech_20ms(f)
@@ -370,7 +370,7 @@ fn proof_gcc_adapts_down_to_2g_audio_only_and_recovers_to_3g_hd() {
 
     for step in 0..160 {
         let now = t0 + Duration::from_millis(step * 25);
-        // Simulate video sender blasting 600 kbps into a 48 kbps EDGE link
+
         for _ in 0..2 {
             seq += 1;
             let pkt = vec![0xAAu8; 950];
@@ -394,7 +394,7 @@ fn proof_gcc_adapts_down_to_2g_audio_only_and_recovers_to_3g_hd() {
     assert!(hit_audio_only, "GCC must engage Tier0AudioOnly on 2G EDGE");
     let edge_target = gcc.target_video_kbps();
 
-    // Now link upgrades to Strong 3G (clean telemetry) -> GCC recovers back above Tier2Medium
+
     let mut now = t0 + Duration::from_secs(5);
     for _ in 0..14 {
         now += Duration::from_secs(2);

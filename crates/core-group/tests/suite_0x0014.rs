@@ -15,6 +15,10 @@ use mls_rs_crypto_traits::KemType;
 use sha3::Shake256;
 use sha3::digest::{ExtendableOutput, Update, XofReader};
 
+const ALICE_ID: u16 = 11;
+const BOB_ID: u16 = 22;
+const CAROL_ID: u16 = 33;
+
 fn suite() -> HybridSuite {
     HybridCrypto
         .cipher_suite_provider(SUITE)
@@ -372,11 +376,11 @@ fn meeting_group_pake_join_v3_media_and_sas_lifecycle() {
     let pake = SessionKey::from_bytes([0x42; 32]);
     let slot = [0x11; 8];
 
-    let mut alice = MeetingPeer::new(b"alice")
+    let mut alice = MeetingPeer::new(ALICE_ID)
         .unwrap()
         .create_meeting()
         .unwrap();
-    let bob_peer = MeetingPeer::new(b"bob").unwrap();
+    let bob_peer = MeetingPeer::new(BOB_ID).unwrap();
     let sealed_kp =
         seal_pake_payload(&pake, &slot, 2, 1, &bob_peer.key_package_bytes().unwrap()).unwrap();
     let (_, w_bob) = alice
@@ -392,7 +396,7 @@ fn meeting_group_pake_join_v3_media_and_sas_lifecycle() {
     let e1_pkt = alice.seal_media(7, 2, 0, 1, b"voice-e1").unwrap();
     assert_eq!(bob.open_media(&e1_pkt).unwrap().1, b"voice-e1");
 
-    let carol_peer = MeetingPeer::new(b"carol").unwrap();
+    let carol_peer = MeetingPeer::new(CAROL_ID).unwrap();
     let (c_carol, w_carol) = alice
         .add_member(&carol_peer.key_package_bytes().unwrap())
         .unwrap();
@@ -409,8 +413,11 @@ fn meeting_group_pake_join_v3_media_and_sas_lifecycle() {
 
     let e2_bob = bob.seal_media(7, 2, 0, 2, b"voice-e2").unwrap();
     assert_eq!(carol.open_media(&e2_bob).unwrap().1, b"voice-e2");
+    assert_eq!(bob.open_media(&e2_bob).unwrap().0.sender_id, BOB_ID);
+    assert_eq!(alice.sender_id(), ALICE_ID);
+    assert_eq!(bob.sender_id(), BOB_ID);
     let mut forged = e2_bob.clone();
-    forged[4..6].copy_from_slice(&alice.leaf_index().to_be_bytes());
+    forged[4..6].copy_from_slice(&ALICE_ID.to_be_bytes());
     assert!(carol.open_media(&forged).is_err());
 
     let c_rm = alice.remove_member(bob.leaf_index()).unwrap();

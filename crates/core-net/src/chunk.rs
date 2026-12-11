@@ -10,7 +10,7 @@ pub const MAX_DATAGRAM_BYTES: usize = 1200;
 pub const COOKIE_LEN: usize = 16;
 pub const CHUNK_HEADER_BYTES: usize = 25;
 pub const MAX_CHUNK_PAYLOAD: usize = MAX_DATAGRAM_BYTES - CHUNK_HEADER_BYTES - COOKIE_LEN;
-pub const MAX_CHUNKS: usize = 2;
+pub const MAX_CHUNKS: usize = 16;
 pub const MAX_MESSAGE_BYTES: usize = MAX_CHUNKS * MAX_CHUNK_PAYLOAD;
 pub const UDP_IP_OVERHEAD_BYTES: usize = 28;
 pub const SLOWEST_LINK_BPS: u32 = 24_000;
@@ -40,18 +40,18 @@ pub struct Chunk {
 }
 
 fn chunk_count(total_len: usize) -> usize {
-    if total_len <= MAX_CHUNK_PAYLOAD {
-        1
-    } else {
-        MAX_CHUNKS
-    }
+    total_len.div_ceil(MAX_CHUNK_PAYLOAD).max(1)
 }
 
 fn part_len(total_len: usize, count: usize, index: usize) -> usize {
-    match (count, index) {
-        (1, _) => total_len,
-        (_, 0) => total_len.div_ceil(2),
-        _ => total_len / 2,
+    if count <= 1 {
+        return total_len;
+    }
+    let base = total_len.div_ceil(count);
+    if index + 1 < count {
+        base
+    } else {
+        total_len - base * (count - 1)
     }
 }
 
@@ -65,6 +65,9 @@ pub fn split_message(
         return Err(NetError::InvalidControlFrame);
     }
     let count = chunk_count(message.len());
+    if count > MAX_CHUNKS {
+        return Err(NetError::InvalidControlFrame);
+    }
     let mut datagrams = Vec::with_capacity(count);
     let mut offset = 0;
     for index in 0..count {
@@ -91,6 +94,8 @@ impl Chunk {
         let index = usize::from(self.index);
         total > 0
             && total <= MAX_MESSAGE_BYTES
+            && count >= 1
+            && count <= MAX_CHUNKS
             && count == chunk_count(total)
             && index < count
             && self.payload.len() == part_len(total, count, index)
@@ -169,7 +174,7 @@ struct PendingKey {
 struct Pending {
     started: Instant,
     total_len: u16,
-    parts: [Option<Vec<u8>>; MAX_CHUNKS],
+    parts: Vec<Option<Vec<u8>>>,
 }
 
 pub struct Reassembler {
@@ -237,7 +242,7 @@ impl Reassembler {
                 Pending {
                     started: now,
                     total_len: chunk.total_len,
-                    parts: [None, None],
+                    parts: vec![None; usize::from(chunk.count)],
                 },
             );
         }

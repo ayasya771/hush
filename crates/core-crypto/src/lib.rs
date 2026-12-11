@@ -305,6 +305,10 @@ impl EpochMediaCipher {
         }
     }
 
+    pub fn local_sender_id(&self) -> u16 {
+        self.local_leaf
+    }
+
     pub fn advance_epoch(&mut self, epoch: u64, keys: impl IntoIterator<Item = (u16, SessionKey)>) {
         self.prev_epoch = Some(self.current_epoch);
         self.prev = core::mem::replace(&mut self.current, keys.into_iter().collect());

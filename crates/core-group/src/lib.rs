@@ -30,6 +30,7 @@ pub const SUITE_ID: u16 = 0x0014;
 pub const KEM_ID: u16 = 0x0051;
 pub const SUITE: CipherSuite = CipherSuite::new(SUITE_ID);
 pub const PRIMITIVES: CipherSuite = CipherSuite::P384_AES256;
+pub const SENDER_ID_CREDENTIAL_LEN: usize = 2;
 
 const HPKE_VERSION: &[u8] = b"HPKE-v1";
 const DERIVE_LABEL: &[u8] = b"DeriveKeyPair";
@@ -42,6 +43,8 @@ pub enum GroupCryptoError {
     KeyLength,
     #[error("the secret key does not belong to the public key")]
     KeyMismatch,
+    #[error("the member identity does not carry a valid sender id")]
+    Identity,
     #[error(transparent)]
     Backend(#[from] RustCryptoError),
     #[error(transparent)]
@@ -371,19 +374,27 @@ pub type HushMlsConfig =
 
 pub struct MeetingPeer {
     client: Client<HushMlsConfig>,
+    sender_id: u16,
 }
 
 impl MeetingPeer {
-    pub fn new(identity: &[u8]) -> Result<Self, GroupCryptoError> {
+    pub fn new(sender_id: u16) -> Result<Self, GroupCryptoError> {
         let suite = HybridSuite::new().ok_or(GroupCryptoError::Kem)?;
         let (secret, public) = suite.signature_key_generate()?;
-        let cred = BasicCredential::new(identity.to_vec()).into_credential();
+        let cred = BasicCredential::new(sender_id.to_be_bytes().to_vec()).into_credential();
         let client = Client::builder()
             .identity_provider(BasicIdentityProvider)
             .crypto_provider(HybridCrypto)
             .signing_identity(SigningIdentity::new(cred, public), secret, SUITE)
             .build();
-        Ok(Self { client })
+        Ok(Self {
+            client,
+            sender_id,
+        })
+    }
+
+    pub fn sender_id(&self) -> u16 {
+        self.sender_id
     }
 
     pub fn key_package_bytes(&self) -> Result<Vec<u8>, GroupCryptoError> {
@@ -410,6 +421,18 @@ pub struct MeetingGroup {
     media: EpochMediaCipher,
 }
 
+fn sender_id_of(member: &mls_rs_core::group::Member) -> Result<u16, GroupCryptoError> {
+    let cred = member
+        .signing_identity
+        .credential
+        .as_basic()
+        .ok_or(GroupCryptoError::Identity)?;
+    if cred.identifier.len() != SENDER_ID_CREDENTIAL_LEN {
+        return Err(GroupCryptoError::Identity);
+    }
+    Ok(u16::from_be_bytes([cred.identifier[0], cred.identifier[1]]))
+}
+
 impl MeetingGroup {
     fn export_epoch_keys(
         group: &mut Group<HushMlsConfig>,
@@ -418,13 +441,13 @@ impl MeetingGroup {
         ctx[..8].copy_from_slice(&group.current_epoch().to_be_bytes());
         let mut keys = Vec::new();
         for member in group.roster().members() {
-            let leaf = u16::try_from(member.index).map_err(|_| GroupCryptoError::KeyLength)?;
+            let sender_id = sender_id_of(&member)?;
             ctx[8..12].copy_from_slice(&member.index.to_be_bytes());
             let raw = group.export_secret(b"hush-media-v3", &ctx, 32)?;
             let mut arr: [u8; 32] = (&raw[..])
                 .try_into()
                 .map_err(|_| GroupCryptoError::KeyLength)?;
-            keys.push((leaf, SessionKey::from_bytes(arr)));
+            keys.push((sender_id, SessionKey::from_bytes(arr)));
             arr.zeroize();
         }
         group.delete_exporter();
@@ -432,10 +455,14 @@ impl MeetingGroup {
     }
 
     fn from_group(mut group: Group<HushMlsConfig>) -> Result<Self, GroupCryptoError> {
-        let local_leaf =
-            u16::try_from(group.current_member_index()).map_err(|_| GroupCryptoError::KeyLength)?;
+        let local_index = group.current_member_index();
+        let local_member = group
+            .roster()
+            .member_with_index(local_index)
+            .map_err(|_| GroupCryptoError::Identity)?;
+        let local_sender_id = sender_id_of(&local_member)?;
         let keys = Self::export_epoch_keys(&mut group)?;
-        let media = EpochMediaCipher::new(local_leaf, group.current_epoch(), keys);
+        let media = EpochMediaCipher::new(local_sender_id, group.current_epoch(), keys);
         Ok(Self { group, media })
     }
 
@@ -451,6 +478,10 @@ impl MeetingGroup {
 
     pub fn leaf_index(&self) -> u16 {
         self.group.current_member_index() as u16
+    }
+
+    pub fn sender_id(&self) -> u16 {
+        self.media.local_sender_id()
     }
 
     pub fn member_count(&self) -> usize {
