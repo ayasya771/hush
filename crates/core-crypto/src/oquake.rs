@@ -287,7 +287,7 @@ pub fn ml_bua_skem_decaps(ct: &[u8; MLBUA_CT_LEN], dk: &MlKem1024DecapsKey) -> O
     OquakeKey(*mlkem1024_decaps(dk, &ct).as_bytes())
 }
 
-pub fn encode_public_context(sid: &[u8], client_id: &[u8], server_id: &[u8]) -> Vec<u8> {
+pub fn bind_public_context(sid: &[u8], client_id: &[u8], server_id: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(12 + sid.len() + client_id.len() + server_id.len());
     for field in [sid, client_id, server_id] {
         out.extend_from_slice(&(field.len() as u32).to_be_bytes());

@@ -394,7 +394,6 @@ fn proof_gcc_adapts_down_to_2g_audio_only_and_recovers_to_3g_hd() {
     assert!(hit_audio_only, "GCC must engage Tier0AudioOnly on 2G EDGE");
     let edge_target = gcc.target_video_kbps();
 
-
     let mut now = t0 + Duration::from_secs(5);
     for _ in 0..14 {
         now += Duration::from_secs(2);

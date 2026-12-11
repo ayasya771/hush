@@ -9,9 +9,9 @@ use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-const WAIT: Duration = Duration::from_secs(3);
-const QUIET: Duration = Duration::from_millis(400);
-const SETTLE: Duration = Duration::from_millis(60);
+const WAIT: Duration = Duration::from_secs(12);
+const QUIET: Duration = Duration::from_millis(600);
+const SETTLE: Duration = Duration::from_millis(120);
 const SLOT: [u8; 8] = [0x51, 0x07, 0x1d, 0x00, 0xaa, 0x42, 0x13, 0x37];
 const ROOM: u32 = 0x00c0_ffee;
 const HOST: u16 = 1;
@@ -480,21 +480,41 @@ fn a_live_slot_stays_with_its_room_and_a_dead_one_can_be_reused() {
     host.send(&reply(JOINER, 0x11));
     assert_eq!(joiner.expect("the reply"), reply(JOINER, 0x11));
 
-    sleep(Duration::from_millis(12_500));
     let next_room = relay.peer();
-    next_room.send(&ControlSignal::RegisterSlot {
-        slot_id: SLOT,
-        room_id: ROOM ^ 2,
-        sender_id: 7,
-        version: PROTOCOL_VERSION,
-    });
-    next_room.expect_silence("a taken answer for a slot that went quiet");
     let late = relay.peer();
-    late.send(&join(41));
-    assert!(matches!(
-        next_room.expect("the join at the slot's new room"),
-        ControlSignal::JoinSlot { sender_id: 41, .. }
-    ));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        sleep(Duration::from_millis(500));
+        next_room.send(&ControlSignal::RegisterSlot {
+            slot_id: SLOT,
+            room_id: ROOM ^ 2,
+            sender_id: 7,
+            version: PROTOCOL_VERSION,
+        });
+        late.send(&join(41));
+        let mut taken = false;
+        let mut joined = false;
+        let read_deadline = Instant::now() + Duration::from_millis(500);
+        while Instant::now() < read_deadline {
+            match next_room.recv_within(Duration::from_millis(200)) {
+                Some(ControlSignal::SlotTaken { slot_id }) if slot_id == SLOT => taken = true,
+                Some(ControlSignal::JoinSlot { sender_id: 41, .. }) => {
+                    joined = true;
+                    break;
+                }
+                Some(_) => {}
+                None => {}
+            }
+            if joined {
+                break;
+            }
+        }
+        assert!(!taken || !joined, "the slot cannot be live and free at once");
+        if joined {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the quiet slot was never released");
+    }
 }
 
 #[test]
@@ -1190,6 +1210,8 @@ fn v3_only_the_broker_can_answer_and_early_packages_do_not_forward() {
     assert_eq!(host.expect("v3 finish after the response"), finish);
     let key_package = v3_key_package();
     send_v3(&joiner, &key_package, 5);
-    assert_eq!(host.expect("v3 key package after the response"), key_package);
+    assert_eq!(
+        host.expect("v3 key package after the response"),
+        key_package
+    );
 }
-

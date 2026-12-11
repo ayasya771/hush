@@ -15,7 +15,7 @@ pub const MAX_MESSAGE_BYTES: usize = MAX_CHUNKS * MAX_CHUNK_PAYLOAD;
 pub const UDP_IP_OVERHEAD_BYTES: usize = 28;
 pub const SLOWEST_LINK_BPS: u32 = 24_000;
 pub const RELAY_SLOW_HOPS: u32 = 2;
-pub const REASSEMBLY_MAX_AGE: Duration = Duration::from_secs(10);
+pub const REASSEMBLY_MAX_AGE: Duration = Duration::from_secs(30);
 pub const REASSEMBLY_MAX_PENDING: usize = 64;
 pub const REASSEMBLY_MAX_PER_SOURCE: usize = 4;
 
@@ -94,7 +94,7 @@ impl Chunk {
         let index = usize::from(self.index);
         total > 0
             && total <= MAX_MESSAGE_BYTES
-            && count >= 1
+            && (1..=MAX_CHUNKS).contains(&count)
             && count <= MAX_CHUNKS
             && count == chunk_count(total)
             && index < count
@@ -173,6 +173,7 @@ struct PendingKey {
 
 struct Pending {
     started: Instant,
+    last_progress: Instant,
     total_len: u16,
     parts: Vec<Option<Vec<u8>>>,
 }
@@ -219,7 +220,7 @@ impl Reassembler {
     pub fn expire(&mut self, now: Instant) {
         let max_age = self.max_age;
         self.pending
-            .retain(|_, pending| now.saturating_duration_since(pending.started) < max_age);
+            .retain(|_, pending| now.saturating_duration_since(pending.last_progress) < max_age);
     }
 
     pub fn accept(&mut self, source: SocketAddr, chunk: Chunk, now: Instant) -> Option<Vec<u8>> {
@@ -241,6 +242,7 @@ impl Reassembler {
                 key,
                 Pending {
                     started: now,
+                    last_progress: now,
                     total_len: chunk.total_len,
                     parts: vec![None; usize::from(chunk.count)],
                 },
@@ -253,6 +255,7 @@ impl Reassembler {
         let part = &mut entry.parts[usize::from(chunk.index)];
         if part.is_none() {
             *part = Some(chunk.payload);
+            entry.last_progress = now;
         }
         if entry.parts.iter().any(Option::is_none) {
             return None;

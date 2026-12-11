@@ -1,8 +1,7 @@
 use core_net::chunk::{
     CHUNK_FRAME_TYPE, CHUNK_HEADER_BYTES, COOKIE_LEN, Chunk, MAX_CHUNK_PAYLOAD, MAX_CHUNKS,
     MAX_DATAGRAM_BYTES, MAX_MESSAGE_BYTES, PacedQueue, RELAY_SLOW_HOPS, Reassembler, Route,
-    SLOWEST_LINK_BPS,
-    message_wire_time, retry_after, split_message, wire_time,
+    SLOWEST_LINK_BPS, message_wire_time, retry_after, split_message, wire_time,
 };
 use core_net::cookie::{
     AddressGate, COOKIE_FRAME_LEN, COOKIE_WINDOW, CookieFrame, CookieJar, GateDecision,

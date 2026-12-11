@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
 use core_crypto::cpace_oquake::{
-    CpaceOquakeError, CpaceOquakeInitiator, CpaceOquakeResponder, cpace_oquake_finish,
-    cpace_oquake_init, cpace_oquake_respond, cpace_oquake_responder_finish,
+    CpaceOquakeError, CpaceOquakeOffer, CpaceOquakeAnswer, cpace_oquake_seal,
+    cpace_oquake_offer, cpace_oquake_answer, cpace_oquake_confirm,
 };
 use core_crypto::oquake::{DST_CPACEOQUAKE_P384_1024, OquakeKey};
 use core_crypto::pq_mlkem1024::EntropySource;
@@ -12,11 +12,11 @@ use zeroize::Zeroize;
 
 use crate::{GroupCryptoError, MeetingGroup, MeetingPeer};
 
-pub const V3_DIR_JOINER_TO_HOST: u8 = 1;
-pub const V3_DIR_HOST_TO_JOINER: u8 = 2;
+pub const HUSH_DIR_GUEST_TO_HOST: u8 = 1;
+pub const HUSH_DIR_HOST_TO_GUEST: u8 = 2;
 
 #[derive(Debug, Error)]
-pub enum V3SessionError {
+pub enum HushMeetingError {
     #[error("the CPaceOQUAKE stage failed")]
     Pake(#[from] CpaceOquakeError),
     #[error("the group crypto operation failed")]
@@ -29,13 +29,13 @@ pub enum V3SessionError {
     IdentityMismatch,
 }
 
-pub struct V3Session {
+pub struct HushMeeting {
     peer: MeetingPeer,
     group: Option<MeetingGroup>,
     pake_key: Option<SessionKey>,
 }
 
-impl Drop for V3Session {
+impl Drop for HushMeeting {
     fn drop(&mut self) {
         if let Some(ref mut key) = self.pake_key {
             key.zeroize();
@@ -43,8 +43,8 @@ impl Drop for V3Session {
     }
 }
 
-impl V3Session {
-    pub fn new(sender_id: u16) -> Result<Self, V3SessionError> {
+impl HushMeeting {
+    pub fn new(sender_id: u16) -> Result<Self, HushMeetingError> {
         Ok(Self {
             peer: MeetingPeer::new(sender_id)?,
             group: None,
@@ -52,17 +52,17 @@ impl V3Session {
         })
     }
 
-    pub fn create_group(&mut self) -> Result<(), V3SessionError> {
+    pub fn create_group(&mut self) -> Result<(), HushMeetingError> {
         self.group = Some(self.peer.create_meeting()?);
         Ok(())
     }
 
-    pub fn join_group(&mut self, welcome: &[u8]) -> Result<(), V3SessionError> {
+    pub fn join_group(&mut self, welcome: &[u8]) -> Result<(), HushMeetingError> {
         self.group = Some(self.peer.join_meeting(welcome)?);
         Ok(())
     }
 
-    pub fn key_package(&self) -> Result<Vec<u8>, V3SessionError> {
+    pub fn key_package(&self) -> Result<Vec<u8>, HushMeetingError> {
         Ok(self.peer.key_package_bytes()?)
     }
 
@@ -97,28 +97,28 @@ impl V3Session {
         media_kind: u8,
         seq_num: u32,
         plaintext: &[u8],
-    ) -> Result<Vec<u8>, V3SessionError> {
-        let group = self.group.as_ref().ok_or(V3SessionError::FrameLength)?;
+    ) -> Result<Vec<u8>, HushMeetingError> {
+        let group = self.group.as_ref().ok_or(HushMeetingError::FrameLength)?;
         Ok(group.seal_media(room_id, stream_tier, media_kind, seq_num, plaintext)?)
     }
 
-    pub fn open_media(&self, packet: &[u8]) -> Result<(MediaV3Header, Vec<u8>), V3SessionError> {
-        let group = self.group.as_ref().ok_or(V3SessionError::FrameLength)?;
+    pub fn open_media(&self, packet: &[u8]) -> Result<(MediaV3Header, Vec<u8>), HushMeetingError> {
+        let group = self.group.as_ref().ok_or(HushMeetingError::FrameLength)?;
         Ok(group.open_media(packet)?)
     }
 
-    pub fn security_code(&self) -> Result<(String, String), V3SessionError> {
-        let group = self.group.as_ref().ok_or(V3SessionError::FrameLength)?;
+    pub fn security_code(&self) -> Result<(String, String), HushMeetingError> {
+        let group = self.group.as_ref().ok_or(HushMeetingError::FrameLength)?;
         Ok(group.security_code()?)
     }
 
-    pub fn add_member(&mut self, key_package: &[u8]) -> Result<(Vec<u8>, Vec<u8>), V3SessionError> {
-        let group = self.group.as_mut().ok_or(V3SessionError::FrameLength)?;
+    pub fn add_member(&mut self, key_package: &[u8]) -> Result<(Vec<u8>, Vec<u8>), HushMeetingError> {
+        let group = self.group.as_mut().ok_or(HushMeetingError::FrameLength)?;
         Ok(group.add_member(key_package)?)
     }
 
-    pub fn process_commit(&mut self, commit: &[u8]) -> Result<bool, V3SessionError> {
-        let group = self.group.as_mut().ok_or(V3SessionError::FrameLength)?;
+    pub fn process_commit(&mut self, commit: &[u8]) -> Result<bool, HushMeetingError> {
+        let group = self.group.as_mut().ok_or(HushMeetingError::FrameLength)?;
         Ok(group.process_commit(commit)?)
     }
 
@@ -126,13 +126,13 @@ impl V3Session {
         self.group.as_ref().map_or(0, |g| g.member_count())
     }
 
-    pub fn member_sender_ids(&self) -> Result<Vec<u16>, V3SessionError> {
-        let group = self.group.as_ref().ok_or(V3SessionError::FrameLength)?;
+    pub fn member_sender_ids(&self) -> Result<Vec<u16>, HushMeetingError> {
+        let group = self.group.as_ref().ok_or(HushMeetingError::FrameLength)?;
         Ok(group.member_sender_ids()?)
     }
 
-    pub fn meeting_code_key(&self) -> Result<SessionKey, V3SessionError> {
-        let group = self.group.as_ref().ok_or(V3SessionError::FrameLength)?;
+    pub fn meeting_code_key(&self) -> Result<SessionKey, HushMeetingError> {
+        let group = self.group.as_ref().ok_or(HushMeetingError::FrameLength)?;
         Ok(group.meeting_code_key())
     }
 
@@ -140,13 +140,13 @@ impl V3Session {
         self.group.as_ref().map(|g| g.epoch())
     }
 
-    pub fn remove_sender(&mut self, sender_id: u16) -> Result<Vec<u8>, V3SessionError> {
-        let group = self.group.as_mut().ok_or(V3SessionError::FrameLength)?;
+    pub fn remove_sender(&mut self, sender_id: u16) -> Result<Vec<u8>, HushMeetingError> {
+        let group = self.group.as_mut().ok_or(HushMeetingError::FrameLength)?;
         Ok(group.remove_sender(sender_id)?)
     }
 }
 
-pub fn encode_public_context(
+pub fn bind_public_context(
     version: u8,
     slot_id: &[u8; 8],
     joiner_sender_id: u16,
@@ -168,12 +168,12 @@ pub fn seal_key_package(
     slot_id: &[u8; 8],
     sender_id: u16,
     key_package: &[u8],
-) -> Result<Vec<u8>, V3SessionError> {
+) -> Result<Vec<u8>, HushMeetingError> {
     Ok(seal_pake_payload(
         pake_key,
         slot_id,
         sender_id,
-        V3_DIR_JOINER_TO_HOST,
+        HUSH_DIR_GUEST_TO_HOST,
         key_package,
     )?)
 }
@@ -183,12 +183,12 @@ pub fn open_key_package(
     slot_id: &[u8; 8],
     sender_id: u16,
     sealed: &[u8],
-) -> Result<Vec<u8>, V3SessionError> {
+) -> Result<Vec<u8>, HushMeetingError> {
     Ok(open_pake_payload(
         pake_key,
         slot_id,
         sender_id,
-        V3_DIR_JOINER_TO_HOST,
+        HUSH_DIR_GUEST_TO_HOST,
         sealed,
     )?)
 }
@@ -198,12 +198,12 @@ pub fn seal_welcome(
     slot_id: &[u8; 8],
     sender_id: u16,
     welcome: &[u8],
-) -> Result<Vec<u8>, V3SessionError> {
+) -> Result<Vec<u8>, HushMeetingError> {
     Ok(seal_pake_payload(
         pake_key,
         slot_id,
         sender_id,
-        V3_DIR_HOST_TO_JOINER,
+        HUSH_DIR_HOST_TO_GUEST,
         welcome,
     )?)
 }
@@ -213,24 +213,24 @@ pub fn open_welcome(
     slot_id: &[u8; 8],
     sender_id: u16,
     sealed: &[u8],
-) -> Result<Vec<u8>, V3SessionError> {
+) -> Result<Vec<u8>, HushMeetingError> {
     Ok(open_pake_payload(
         pake_key,
         slot_id,
         sender_id,
-        V3_DIR_HOST_TO_JOINER,
+        HUSH_DIR_HOST_TO_GUEST,
         sealed,
     )?)
 }
 
-pub struct V3Host {
-    session: V3Session,
-    responder: Option<CpaceOquakeResponder>,
+pub struct HushHost {
+    session: HushMeeting,
+    responder: Option<CpaceOquakeAnswer>,
 }
 
-impl V3Host {
-    pub fn new(sender_id: u16) -> Result<Self, V3SessionError> {
-        let mut session = V3Session::new(sender_id)?;
+impl HushHost {
+    pub fn new(sender_id: u16) -> Result<Self, HushMeetingError> {
+        let mut session = HushMeeting::new(sender_id)?;
         session.create_group()?;
         Ok(Self {
             session,
@@ -238,11 +238,11 @@ impl V3Host {
         })
     }
 
-    pub fn session(&self) -> &V3Session {
+    pub fn session(&self) -> &HushMeeting {
         &self.session
     }
 
-    pub fn session_mut(&mut self) -> &mut V3Session {
+    pub fn session_mut(&mut self) -> &mut HushMeeting {
         &mut self.session
     }
 
@@ -253,8 +253,8 @@ impl V3Host {
         secret_context: &[u8],
         msg1: &[u8],
         rng: &mut impl EntropySource,
-    ) -> Result<Vec<u8>, V3SessionError> {
-        let (responder, msg2) = cpace_oquake_respond(
+    ) -> Result<Vec<u8>, HushMeetingError> {
+        let (responder, msg2) = cpace_oquake_answer(
             &DST_CPACEOQUAKE_P384_1024,
             prs,
             public_context,
@@ -270,14 +270,10 @@ impl V3Host {
         &mut self,
         msg3: &[u8],
         rng: &mut impl EntropySource,
-    ) -> Result<SessionKey, V3SessionError> {
-        let responder = self.responder.take().ok_or(V3SessionError::FrameLength)?;
-        let (key, _) = cpace_oquake_responder_finish(
-            &DST_CPACEOQUAKE_P384_1024,
-            &responder,
-            msg3,
-            rng,
-        )?;
+    ) -> Result<SessionKey, HushMeetingError> {
+        let responder = self.responder.take().ok_or(HushMeetingError::FrameLength)?;
+        let (key, _) =
+            cpace_oquake_confirm(&DST_CPACEOQUAKE_P384_1024, &responder, msg3, rng)?;
         let mut raw = [0u8; 32];
         raw.copy_from_slice(key.as_bytes());
         let session_key = SessionKey::from_bytes(raw);
@@ -287,24 +283,24 @@ impl V3Host {
     }
 }
 
-pub struct V3Joiner {
-    session: V3Session,
-    initiator: Option<CpaceOquakeInitiator>,
+pub struct HushGuest {
+    session: HushMeeting,
+    initiator: Option<CpaceOquakeOffer>,
 }
 
-impl V3Joiner {
-    pub fn new(sender_id: u16) -> Result<Self, V3SessionError> {
+impl HushGuest {
+    pub fn new(sender_id: u16) -> Result<Self, HushMeetingError> {
         Ok(Self {
-            session: V3Session::new(sender_id)?,
+            session: HushMeeting::new(sender_id)?,
             initiator: None,
         })
     }
 
-    pub fn session(&self) -> &V3Session {
+    pub fn session(&self) -> &HushMeeting {
         &self.session
     }
 
-    pub fn session_mut(&mut self) -> &mut V3Session {
+    pub fn session_mut(&mut self) -> &mut HushMeeting {
         &mut self.session
     }
 
@@ -314,8 +310,8 @@ impl V3Joiner {
         public_context: &[u8],
         secret_context: &[u8],
         rng: &mut impl EntropySource,
-    ) -> Result<Vec<u8>, V3SessionError> {
-        let (initiator, msg1) = cpace_oquake_init(prs, public_context, secret_context, rng)?;
+    ) -> Result<Vec<u8>, HushMeetingError> {
+        let (initiator, msg1) = cpace_oquake_offer(prs, public_context, secret_context, rng)?;
         self.initiator = Some(initiator);
         Ok(msg1)
     }
@@ -326,9 +322,9 @@ impl V3Joiner {
         public_context: &[u8],
         msg2: &[u8],
         rng: &mut impl EntropySource,
-    ) -> Result<(SessionKey, Vec<u8>), V3SessionError> {
-        let initiator = self.initiator.take().ok_or(V3SessionError::FrameLength)?;
-        let (key, msg3, _) = cpace_oquake_finish(
+    ) -> Result<(SessionKey, Vec<u8>), HushMeetingError> {
+        let initiator = self.initiator.take().ok_or(HushMeetingError::FrameLength)?;
+        let (key, msg3, _) = cpace_oquake_seal(
             &DST_CPACEOQUAKE_P384_1024,
             prs,
             public_context,

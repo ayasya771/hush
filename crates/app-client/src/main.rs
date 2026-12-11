@@ -1,8 +1,8 @@
 slint::include_modules!();
 
 use core_crypto::cpace_oquake::{
-    CpaceOquakeInitiator, CpaceOquakeResponder, cpace_oquake_finish, cpace_oquake_init,
-    cpace_oquake_respond, cpace_oquake_responder_finish,
+    CpaceOquakeOffer, CpaceOquakeAnswer, cpace_oquake_seal, cpace_oquake_offer,
+    cpace_oquake_answer, cpace_oquake_confirm,
 };
 use core_crypto::oquake::DST_CPACEOQUAKE_P384_1024;
 use core_crypto::pq_mlkem1024::OsEntropy;
@@ -10,11 +10,11 @@ use core_crypto::{
     ORG_REJOIN_SECRET_LEN, PIN_ALPHABET, PIN_LEN, PinCode, SessionKey, compute_slot_id,
     derive_organizer_rejoin, derive_room_peer_tag,
 };
+use core_dsp::{AudioCodecProfile, ThermalTier};
 use core_group::v3::{
-    V3Session, encode_public_context, open_key_package, open_welcome, seal_key_package,
+    HushMeeting, bind_public_context, open_key_package, open_welcome, seal_key_package,
     seal_welcome,
 };
-use core_dsp::{AudioCodecProfile, ThermalTier};
 use core_media::{
     CameraCapture, CaptureTarget, DecodedRgbaFrame, FrameReassembler, LockFreeAudioEngine,
     OpusMediaEncoder, OpusVoiceDecoder, OpusVoiceEncoder, ScreenCapture, ScreenSourceKind,
@@ -24,7 +24,7 @@ use core_media::{
 };
 use core_net::chunk::{CHUNK_FRAME_TYPE, Chunk, Reassembler, Route, split_message};
 use core_net::cookie::COOKIE_CHALLENGE_TYPE;
-use core_net::hushv3::V3_BROADCAST;
+use core_net::hushv3::HUSH_BROADCAST;
 use core_net::relay_link::{RelayLink, route_slot};
 use core_net::{
     CONTROL_MAGIC, ControlSignal, LAN_DISCOVERY_PORT, LAN_MULTICAST_ADDR, MeetingSession,
@@ -223,7 +223,7 @@ fn populate_share_sources(ui: &AppWindow) {
 }
 
 struct PendingHostHandshake {
-    responder: Option<CpaceOquakeResponder>,
+    responder: Option<CpaceOquakeAnswer>,
     pake_key: Option<SessionKey>,
     slot_id: [u8; 8],
     msg1: Vec<u8>,
@@ -232,7 +232,7 @@ struct PendingHostHandshake {
 }
 
 struct PendingJoinerHandshake {
-    initiator: Option<CpaceOquakeInitiator>,
+    initiator: Option<CpaceOquakeOffer>,
     pake_key: Option<SessionKey>,
     prs: Zeroizing<Vec<u8>>,
     slot_id: [u8; 8],
@@ -255,7 +255,7 @@ struct ActiveRuntime {
     has_relay_peers: bool,
     direct_peers: HashMap<u16, SocketAddr>,
     session: MeetingSession,
-    v3: V3Session,
+    v3: HushMeeting,
     v3_host: bool,
     v3_security_dirty: bool,
     control_reassembler: Reassembler,
@@ -343,20 +343,14 @@ struct ActiveRuntime {
 }
 
 fn enqueue_v3_media(
-    v3: &V3Session,
+    v3: &HushMeeting,
     session: &mut MeetingSession,
     media_kind: u8,
     stream_tier: u8,
     seq_num: u32,
     plaintext: &[u8],
-) -> Result<(), core_group::v3::V3SessionError> {
-    let sealed = v3.seal_media(
-        session.room_id,
-        stream_tier,
-        media_kind,
-        seq_num,
-        plaintext,
-    )?;
+) -> Result<(), core_group::v3::HushMeetingError> {
+    let sealed = v3.seal_media(session.room_id, stream_tier, media_kind, seq_num, plaintext)?;
     if media_kind != 1 && media_kind != 7 {
         session.tx_queue.push_audio(sealed);
     } else {
@@ -372,7 +366,7 @@ impl ActiveRuntime {
         stream_tier: u8,
         seq_num: u32,
         plaintext: &[u8],
-    ) -> Result<(), core_group::v3::V3SessionError> {
+    ) -> Result<(), core_group::v3::HushMeetingError> {
         enqueue_v3_media(
             &self.v3,
             &mut self.session,
@@ -773,7 +767,7 @@ fn broadcast_v3_commit(
         slot_id,
         room_id: rt.session.room_id,
         sender_id: rt.session.local_sender_id,
-        target_sender_id: V3_BROADCAST,
+        target_sender_id: HUSH_BROADCAST,
         payload,
     };
     send_through_relay(&rt.socket, &rt.relay_link, &signal);
@@ -1460,7 +1454,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let mut session =
                 MeetingSession::new_waiting_with_pin(room_id, sender_id, fresh_pin, now);
             session.set_organizer_rejoin(org_slot, org_secret);
-            let Ok(mut v3) = V3Session::new(sender_id) else {
+            let Ok(mut v3) = HushMeeting::new(sender_id) else {
                 return;
             };
             if v3.create_group().is_err() {
@@ -1676,14 +1670,14 @@ fn main() -> Result<(), slint::PlatformError> {
             let Ok(session) = MeetingSession::new_waiting(0, sender_id, now) else {
                 return;
             };
-            let Ok(v3) = V3Session::new(sender_id) else {
+            let Ok(v3) = HushMeeting::new(sender_id) else {
                 return;
             };
             let public_context =
-                encode_public_context(PROTOCOL_VERSION, &slot_id, sender_id, V3_BROADCAST);
+                bind_public_context(PROTOCOL_VERSION, &slot_id, sender_id, HUSH_BROADCAST);
             let mut rng = OsEntropy;
             let Ok((initiator, msg1)) =
-                cpace_oquake_init(pin.as_str().as_bytes(), &public_context, &[], &mut rng)
+                cpace_oquake_offer(pin.as_str().as_bytes(), &public_context, &[], &mut rng)
             else {
                 return;
             };
@@ -1693,14 +1687,14 @@ fn main() -> Result<(), slint::PlatformError> {
                 prs: Zeroizing::new(pin.as_str().as_bytes().to_vec()),
                 slot_id,
                 room_id: 0,
-                host_sender_id: V3_BROADCAST,
+                host_sender_id: HUSH_BROADCAST,
             };
 
             let join_msg = ControlSignal::PakeInit {
                 slot_id,
                 room_id: 0,
                 sender_id,
-                target_sender_id: V3_BROADCAST,
+                target_sender_id: HUSH_BROADCAST,
                 payload: msg1,
             }
             .encode();
@@ -2277,32 +2271,32 @@ fn main() -> Result<(), slint::PlatformError> {
                         if let Some(frame) = assembled
                             && let Ok(sig) = ControlSignal::decode(&frame)
                         {
-                        let (local_name, dev_key) = {
-                            let p = profile_ref.borrow();
-                            (p.name.clone(), p.device_key)
-                        };
-                        let (cam_live, scr_live) = local_media_flags(
-                            rt,
-                            cam_flag.load(Ordering::Relaxed),
-                            scr_flag.load(Ordering::Relaxed),
-                        );
-                        if let Some(err_msg) = handle_incoming_control(
-                            rt,
-                            sig,
-                            src,
-                            now,
-                            &ui,
-                            &mic_flag,
-                            &cam_flag,
-                            cam_live,
-                            scr_live,
-                            &dev_key,
-                            &local_name,
-                        ) {
-                            abort_message = Some(err_msg);
-                            break;
+                            let (local_name, dev_key) = {
+                                let p = profile_ref.borrow();
+                                (p.name.clone(), p.device_key)
+                            };
+                            let (cam_live, scr_live) = local_media_flags(
+                                rt,
+                                cam_flag.load(Ordering::Relaxed),
+                                scr_flag.load(Ordering::Relaxed),
+                            );
+                            if let Some(err_msg) = handle_incoming_control(
+                                rt,
+                                sig,
+                                src,
+                                now,
+                                &ui,
+                                &mic_flag,
+                                &cam_flag,
+                                cam_live,
+                                scr_live,
+                                &dev_key,
+                                &local_name,
+                            ) {
+                                abort_message = Some(err_msg);
+                                break;
+                            }
                         }
-                    }
                     }
                 } else if let Ok((hdr, plain)) = rt.v3.open_media(&pkt) {
                     if hdr.sender_id == rt.session.local_sender_id {
@@ -2938,8 +2932,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     if cam_on && !audio_only && rt.session.mutual_pin().is_some() {
                         for chunk in encoded.chunks {
                             rt.cam_pkt_seq = rt.cam_pkt_seq.wrapping_add(1);
-                            let _ =
-                                rt.enqueue_v3(1, encoded.tier, rt.cam_pkt_seq, &chunk);
+                            let _ = rt.enqueue_v3(1, encoded.tier, rt.cam_pkt_seq, &chunk);
                         }
                     }
                 }
@@ -2949,12 +2942,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         if sharing && !audio_only && rt.session.mutual_pin().is_some() {
                             for chunk in encoded.chunks {
                                 rt.screen_pkt_seq = rt.screen_pkt_seq.wrapping_add(1);
-                                let _ = rt.enqueue_v3(
-                                    7,
-                                    encoded.tier,
-                                    rt.screen_pkt_seq,
-                                    &chunk,
-                                );
+                                let _ = rt.enqueue_v3(7, encoded.tier, rt.screen_pkt_seq, &chunk);
                             }
                         }
                     }
@@ -3019,15 +3007,14 @@ fn try_organizer_rejoin_fallback(rt: &mut ActiveRuntime, now: Instant) -> bool {
     let Some((org_slot, org_secret)) = rt.pending_org_fallback.take() else {
         return false;
     };
-    let public_context = encode_public_context(
+    let public_context = bind_public_context(
         PROTOCOL_VERSION,
         &org_slot,
         rt.session.local_sender_id,
-        V3_BROADCAST,
+        HUSH_BROADCAST,
     );
     let mut rng = OsEntropy;
-    let Ok((initiator, msg1)) =
-        cpace_oquake_init(&org_secret, &public_context, &[], &mut rng)
+    let Ok((initiator, msg1)) = cpace_oquake_offer(&org_secret, &public_context, &[], &mut rng)
     else {
         return false;
     };
@@ -3035,7 +3022,7 @@ fn try_organizer_rejoin_fallback(rt: &mut ActiveRuntime, now: Instant) -> bool {
         slot_id: org_slot,
         room_id: 0,
         sender_id: rt.session.local_sender_id,
-        target_sender_id: V3_BROADCAST,
+        target_sender_id: HUSH_BROADCAST,
         payload: msg1,
     }
     .encode();
@@ -3046,7 +3033,7 @@ fn try_organizer_rejoin_fallback(rt: &mut ActiveRuntime, now: Instant) -> bool {
         prs: Zeroizing::new(org_secret.to_vec()),
         slot_id: org_slot,
         room_id: 0,
-        host_sender_id: V3_BROADCAST,
+        host_sender_id: HUSH_BROADCAST,
     });
     rt.joiner_awaiting_host_confirm = false;
     rt.pending_join_raw = Some(join_msg);
@@ -3194,13 +3181,11 @@ fn handle_incoming_control(
             } else {
                 None
             };
-            let Some(prs) = prs else {
-                return None;
-            };
+            let prs = prs?;
             let public_context =
-                encode_public_context(PROTOCOL_VERSION, &slot_id, sender_id, V3_BROADCAST);
+                bind_public_context(PROTOCOL_VERSION, &slot_id, sender_id, HUSH_BROADCAST);
             let mut rng = OsEntropy;
-            let Ok((responder, msg2)) = cpace_oquake_respond(
+            let Ok((responder, msg2)) = cpace_oquake_answer(
                 &DST_CPACEOQUAKE_P384_1024,
                 prs.as_slice(),
                 &public_context,
@@ -3237,14 +3222,10 @@ fn handle_incoming_control(
             target_sender_id,
             payload,
         } => {
-            if target_sender_id != rt.session.local_sender_id
-                || rt.joiner_awaiting_host_confirm
-            {
+            if target_sender_id != rt.session.local_sender_id || rt.joiner_awaiting_host_confirm {
                 return None;
             }
-            let Some(mut pending) = rt.pending_joiner_handshake.take() else {
-                return None;
-            };
+            let mut pending = rt.pending_joiner_handshake.take()?;
             if pending.slot_id != slot_id {
                 rt.pending_joiner_handshake = Some(pending);
                 return None;
@@ -3252,14 +3233,14 @@ fn handle_incoming_control(
             let Some(initiator) = pending.initiator.take() else {
                 return Some("Meeting ended".to_string());
             };
-            let public_context = encode_public_context(
+            let public_context = bind_public_context(
                 PROTOCOL_VERSION,
                 &slot_id,
                 rt.session.local_sender_id,
-                V3_BROADCAST,
+                HUSH_BROADCAST,
             );
             let mut rng = OsEntropy;
-            let Ok((raw_pake_key, msg3, _)) = cpace_oquake_finish(
+            let Ok((raw_pake_key, msg3, _)) = cpace_oquake_seal(
                 &DST_CPACEOQUAKE_P384_1024,
                 pending.prs.as_slice(),
                 &public_context,
@@ -3322,17 +3303,13 @@ fn handle_incoming_control(
             if target_sender_id != rt.session.local_sender_id {
                 return None;
             }
-            let Some(pending) = rt.pending_host_handshakes.get_mut(&sender_id) else {
-                return None;
-            };
+            let pending = rt.pending_host_handshakes.get_mut(&sender_id)?;
             if pending.slot_id != slot_id {
                 return None;
             }
-            let Some(responder) = pending.responder.take() else {
-                return None;
-            };
+            let responder = pending.responder.take()?;
             let mut rng = OsEntropy;
-            match cpace_oquake_responder_finish(
+            match cpace_oquake_confirm(
                 &DST_CPACEOQUAKE_P384_1024,
                 &responder,
                 &payload,
@@ -3356,30 +3333,21 @@ fn handle_incoming_control(
             if target_sender_id != rt.session.local_sender_id {
                 return None;
             }
-            let Some(pending) = rt.pending_host_handshakes.remove(&sender_id) else {
-                return None;
-            };
+            let pending = rt.pending_host_handshakes.remove(&sender_id)?;
             if pending.slot_id != slot_id {
                 return None;
             }
-            let Some(pake_key) = pending.pake_key else {
-                return None;
-            };
-            let Ok(key_package) =
-                open_key_package(&pake_key, &slot_id, sender_id, &payload)
-            else {
+            let pake_key = pending.pake_key?;
+            let Ok(key_package) = open_key_package(&pake_key, &slot_id, sender_id, &payload) else {
                 reject_v3_attempt(rt, ui, device_key, slot_id, sender_id, src);
                 return None;
             };
             let Ok((commit, welcome)) = rt.v3.add_member(&key_package) else {
                 return None;
             };
-            let Ok(sealed_welcome) = seal_welcome(
-                &pake_key,
-                &slot_id,
-                rt.session.local_sender_id,
-                &welcome,
-            ) else {
+            let Ok(sealed_welcome) =
+                seal_welcome(&pake_key, &slot_id, rt.session.local_sender_id, &welcome)
+            else {
                 return None;
             };
             broadcast_v3_commit(rt, slot_id, commit, Some(sender_id));
@@ -3431,9 +3399,7 @@ fn handle_incoming_control(
             if target_sender_id != rt.session.local_sender_id {
                 return None;
             }
-            let Some(pending) = rt.pending_joiner_handshake.take() else {
-                return None;
-            };
+            let pending = rt.pending_joiner_handshake.take()?;
             if pending.slot_id != slot_id
                 || pending.host_sender_id != sender_id
                 || pending.room_id != room_id

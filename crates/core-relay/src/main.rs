@@ -530,14 +530,10 @@ fn handle_control(
             }
         }
         ControlSignal::PakeFin {
-            slot_id,
-            sender_id,
-            ..
+            slot_id, sender_id, ..
         }
         | ControlSignal::KeyPackage {
-            slot_id,
-            sender_id,
-            ..
+            slot_id, sender_id, ..
         } => {
             if let Some(entry) = slots.get_mut(&slot_id)
                 && let Some(&(joiner_addr, broker_addr, true)) =
@@ -548,9 +544,7 @@ fn handle_control(
             }
         }
         ControlSignal::Commit {
-            room_id,
-            sender_id,
-            ..
+            room_id, sender_id, ..
         } => {
             if let Some(room) = rooms.get_mut(&room_id)
                 && let Some(sender) = room.members.get_mut(&sender_id)

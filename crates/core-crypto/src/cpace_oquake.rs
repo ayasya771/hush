@@ -5,13 +5,12 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::{
     cpace_p384::{
-        CPACE_P384_POINT_BYTES, CpaceP384Error, CpaceP384State, cpace_p384_finish,
-        cpace_p384_init, cpace_p384_respond,
+        CPACE_P384_POINT_BYTES, CpaceP384Error, CpaceP384Exchange, cpace_p384_seal, cpace_p384_offer,
+        cpace_p384_answer,
     },
     oquake::{
         OQUAKE_KEY_LEN, OQUAKE_TH_LEN, OquakeError, OquakeKey, OquakeState,
-        combine_cpace_oquake_key, oquake_finish, oquake_init, oquake_respond,
-        transcript_hash,
+        combine_cpace_oquake_key, oquake_finish, oquake_init, oquake_respond, transcript_hash,
     },
     pq_mlkem1024::EntropySource,
 };
@@ -69,83 +68,79 @@ fn unframe(data: &[u8]) -> Option<&[u8]> {
 }
 
 #[derive(Zeroize, ZeroizeOnDrop)]
-pub struct CpaceOquakeInitiator {
-    cpace: CpaceP384State,
+pub struct CpaceOquakeOffer {
+    cpace: CpaceP384Exchange,
 }
 
 #[derive(Zeroize, ZeroizeOnDrop)]
-pub struct CpaceOquakeResponder {
+pub struct CpaceOquakeAnswer {
     oquake: OquakeState,
     cpace_key: [u8; 48],
 }
 
-pub fn cpace_oquake_init<R: EntropySource>(
+pub fn cpace_oquake_offer<R: EntropySource>(
     prs: &[u8],
     public_context: &[u8],
     secret_context: &[u8],
     rng: &mut R,
-) -> Result<(CpaceOquakeInitiator, Vec<u8>), CpaceOquakeError> {
-    let (cpace, ya) = cpace_p384_init(prs, secret_context, public_context, &[], rng)?;
+) -> Result<(CpaceOquakeOffer, Vec<u8>), CpaceOquakeError> {
+    let (cpace, ya) = cpace_p384_offer(prs, secret_context, public_context, &[], rng)?;
     let msg1 = framed(&ya);
-    Ok((CpaceOquakeInitiator { cpace }, msg1))
+    Ok((CpaceOquakeOffer { cpace }, msg1))
 }
 
-pub fn cpace_oquake_respond<R: EntropySource>(
+pub fn cpace_oquake_answer<R: EntropySource>(
     dst: &[u8; 32],
     prs: &[u8],
     public_context: &[u8],
     secret_context: &[u8],
     msg1: &[u8],
     rng: &mut R,
-) -> Result<(CpaceOquakeResponder, Vec<u8>), CpaceOquakeError> {
+) -> Result<(CpaceOquakeAnswer, Vec<u8>), CpaceOquakeError> {
     let ya = unframe(msg1).ok_or(CpaceOquakeError::MalformedMessage)?;
     if ya.len() != CPACE_P384_POINT_BYTES {
         return Err(CpaceOquakeError::MalformedMessage);
     }
 
     let (_, yb, cpace_isk) =
-        cpace_p384_respond(prs, secret_context, public_context, &[], ya, &[], rng)?;
+        cpace_p384_answer(prs, secret_context, public_context, &[], ya, &[], rng)?;
     let cpace_key = *cpace_isk.as_bytes();
 
-    let cpace_th: [u8; OQUAKE_TH_LEN] =
-        transcript_hash(dst, b"CPace", &[public_context, ya, &yb])?;
+    let cpace_th: [u8; OQUAKE_TH_LEN] = transcript_hash(dst, b"CPace", &[public_context, ya, &yb])?;
 
     let (oquake, oquake_init_msg) = oquake_init(dst, prs, &cpace_th, &cpace_key, rng)?;
 
     let mut msg2 = framed(&yb);
     msg2.extend_from_slice(&oquake_init_msg);
 
-    Ok((
-        CpaceOquakeResponder {
-            oquake,
-            cpace_key,
-        },
-        msg2,
-    ))
+    Ok((CpaceOquakeAnswer { oquake, cpace_key }, msg2))
 }
 
-pub fn cpace_oquake_finish<R: EntropySource>(
+pub fn cpace_oquake_seal<R: EntropySource>(
     dst: &[u8; 32],
     prs: &[u8],
     public_context: &[u8],
-    state: &CpaceOquakeInitiator,
+    state: &CpaceOquakeOffer,
     msg2: &[u8],
     rng: &mut R,
 ) -> Result<(OquakeKey, Vec<u8>, [u8; OQUAKE_TH_LEN]), CpaceOquakeError> {
     if msg2.len() < CPACEOQUAKE_P384_MSG2_PREFIX {
         return Err(CpaceOquakeError::MalformedMessage);
     }
-    let yb = unframe(&msg2[..CPACEOQUAKE_P384_MSG2_PREFIX])
-        .ok_or(CpaceOquakeError::MalformedMessage)?;
+    let yb =
+        unframe(&msg2[..CPACEOQUAKE_P384_MSG2_PREFIX]).ok_or(CpaceOquakeError::MalformedMessage)?;
     if yb.len() != CPACE_P384_POINT_BYTES {
         return Err(CpaceOquakeError::MalformedMessage);
     }
     let oquake_init_msg = &msg2[CPACEOQUAKE_P384_MSG2_PREFIX..];
 
-    let cpace_isk = cpace_p384_finish(&state.cpace, yb, &[])?;
+    let cpace_isk = cpace_p384_seal(&state.cpace, yb, &[])?;
     let cpace_key = *cpace_isk.as_bytes();
-    let cpace_th: [u8; OQUAKE_TH_LEN] =
-        transcript_hash(dst, b"CPace", &[public_context, state.cpace.public_share(), yb])?;
+    let cpace_th: [u8; OQUAKE_TH_LEN] = transcript_hash(
+        dst,
+        b"CPace",
+        &[public_context, state.cpace.public_share(), yb],
+    )?;
 
     let (msg3, oquake_key, oquake_th) =
         oquake_respond(dst, prs, &cpace_th, &cpace_key, oquake_init_msg, rng)?;
@@ -155,9 +150,9 @@ pub fn cpace_oquake_finish<R: EntropySource>(
     Ok((session, msg3.to_vec(), oquake_th))
 }
 
-pub fn cpace_oquake_responder_finish<R: EntropySource>(
+pub fn cpace_oquake_confirm<R: EntropySource>(
     dst: &[u8; 32],
-    state: &CpaceOquakeResponder,
+    state: &CpaceOquakeAnswer,
     msg3: &[u8],
     rng: &mut R,
 ) -> Result<(OquakeKey, [u8; OQUAKE_TH_LEN]), CpaceOquakeError> {
@@ -192,10 +187,10 @@ mod tests {
         let prs = b"a low entropy password";
 
         let (initiator, msg1) =
-            cpace_oquake_init(prs, &public_context, &secret_context, &mut rng).unwrap();
+            cpace_oquake_offer(prs, &public_context, &secret_context, &mut rng).unwrap();
         assert_eq!(msg1.len(), CPACEOQUAKE_P384_MSG1_LEN);
 
-        let (responder, msg2) = cpace_oquake_respond(
+        let (responder, msg2) = cpace_oquake_answer(
             &DST_CPACEOQUAKE_P384_1024,
             prs,
             &public_context,
@@ -205,7 +200,7 @@ mod tests {
         )
         .unwrap();
 
-        let (client_key, msg3, client_th) = cpace_oquake_finish(
+        let (client_key, msg3, client_th) = cpace_oquake_seal(
             &DST_CPACEOQUAKE_P384_1024,
             prs,
             &public_context,
@@ -215,13 +210,9 @@ mod tests {
         )
         .unwrap();
 
-        let (server_key, server_th) = cpace_oquake_responder_finish(
-            &DST_CPACEOQUAKE_P384_1024,
-            &responder,
-            &msg3,
-            &mut rng,
-        )
-        .unwrap();
+        let (server_key, server_th) =
+            cpace_oquake_confirm(&DST_CPACEOQUAKE_P384_1024, &responder, &msg3, &mut rng)
+                .unwrap();
 
         assert!(client_key.constant_time_eq(&server_key));
         assert_eq!(client_th, server_th);
@@ -233,9 +224,14 @@ mod tests {
         let mut rng = OsEntropy;
         let (public_context, secret_context) = contexts();
 
-        let (initiator, msg1) =
-            cpace_oquake_init(b"right password", &public_context, &secret_context, &mut rng).unwrap();
-        let (responder, msg2) = cpace_oquake_respond(
+        let (initiator, msg1) = cpace_oquake_offer(
+            b"right password",
+            &public_context,
+            &secret_context,
+            &mut rng,
+        )
+        .unwrap();
+        let (responder, msg2) = cpace_oquake_answer(
             &DST_CPACEOQUAKE_P384_1024,
             b"wrong password",
             &public_context,
@@ -244,7 +240,7 @@ mod tests {
             &mut rng,
         )
         .unwrap();
-        let (client_key, msg3, _) = cpace_oquake_finish(
+        let (client_key, msg3, _) = cpace_oquake_seal(
             &DST_CPACEOQUAKE_P384_1024,
             b"right password",
             &public_context,
@@ -253,13 +249,9 @@ mod tests {
             &mut rng,
         )
         .unwrap();
-        let (server_key, _) = cpace_oquake_responder_finish(
-            &DST_CPACEOQUAKE_P384_1024,
-            &responder,
-            &msg3,
-            &mut rng,
-        )
-        .unwrap();
+        let (server_key, _) =
+            cpace_oquake_confirm(&DST_CPACEOQUAKE_P384_1024, &responder, &msg3, &mut rng)
+                .unwrap();
         assert!(!client_key.constant_time_eq(&server_key));
     }
 
@@ -271,8 +263,8 @@ mod tests {
         other_context[0] ^= 1;
 
         let (initiator, msg1) =
-            cpace_oquake_init(b"password", &public_context, &secret_context, &mut rng).unwrap();
-        let (responder, msg2) = cpace_oquake_respond(
+            cpace_oquake_offer(b"password", &public_context, &secret_context, &mut rng).unwrap();
+        let (responder, msg2) = cpace_oquake_answer(
             &DST_CPACEOQUAKE_P384_1024,
             b"password",
             &other_context,
@@ -281,7 +273,7 @@ mod tests {
             &mut rng,
         )
         .unwrap();
-        let (client_key, msg3, _) = cpace_oquake_finish(
+        let (client_key, msg3, _) = cpace_oquake_seal(
             &DST_CPACEOQUAKE_P384_1024,
             b"password",
             &public_context,
@@ -290,13 +282,9 @@ mod tests {
             &mut rng,
         )
         .unwrap();
-        let (server_key, _) = cpace_oquake_responder_finish(
-            &DST_CPACEOQUAKE_P384_1024,
-            &responder,
-            &msg3,
-            &mut rng,
-        )
-        .unwrap();
+        let (server_key, _) =
+            cpace_oquake_confirm(&DST_CPACEOQUAKE_P384_1024, &responder, &msg3, &mut rng)
+                .unwrap();
         assert!(!client_key.constant_time_eq(&server_key));
     }
 
@@ -305,7 +293,7 @@ mod tests {
         let mut rng = OsEntropy;
         let (public_context, secret_context) = contexts();
         assert!(
-            cpace_oquake_respond(
+            cpace_oquake_answer(
                 &DST_CPACEOQUAKE_P384_1024,
                 b"password",
                 &public_context,
@@ -322,9 +310,9 @@ mod tests {
         let mut rng = OsEntropy;
         let (public_context, secret_context) = contexts();
         let (initiator, _msg1) =
-            cpace_oquake_init(b"password", &public_context, &secret_context, &mut rng).unwrap();
+            cpace_oquake_offer(b"password", &public_context, &secret_context, &mut rng).unwrap();
         assert!(
-            cpace_oquake_finish(
+            cpace_oquake_seal(
                 &DST_CPACEOQUAKE_P384_1024,
                 b"password",
                 &public_context,

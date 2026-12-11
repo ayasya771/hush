@@ -389,10 +389,7 @@ impl MeetingPeer {
             .crypto_provider(HybridCrypto)
             .signing_identity(SigningIdentity::new(cred, public), secret, SUITE)
             .build();
-        Ok(Self {
-            client,
-            sender_id,
-        })
+        Ok(Self { client, sender_id })
     }
 
     pub fn sender_id(&self) -> u16 {
@@ -505,7 +502,12 @@ impl MeetingGroup {
     }
 
     pub fn member_sender_ids(&self) -> Result<Vec<u16>, GroupCryptoError> {
-        self.group.roster().members().iter().map(sender_id_of).collect()
+        self.group
+            .roster()
+            .members()
+            .iter()
+            .map(sender_id_of)
+            .collect()
     }
 
     pub fn meeting_code_key(&self) -> SessionKey {

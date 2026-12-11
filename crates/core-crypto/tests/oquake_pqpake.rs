@@ -1,6 +1,6 @@
 use core_crypto::oquake::{
     DST_CPACEOQUAKE_X25519_1024, DST_OQUAKE_1024, KEMELEON_Q, MLBUA_CT_LEN, MLBUA_PK_LEN,
-    OQUAKE_INIT_LEN, OQUAKE_NR, OQUAKE_RESP_LEN, combine_cpace_oquake_key, encode_public_context,
+    OQUAKE_INIT_LEN, OQUAKE_NR, OQUAKE_RESP_LEN, combine_cpace_oquake_key, bind_public_context,
     kemeleon_decode_ek, kemeleon_encode_ek_with_m, ml_bua_skem_decaps, ml_bua_skem_encaps_derand,
     ml_bua_skem_keygen, ml_bua_skem_keygen_derand, oquake_finish, oquake_init, oquake_init_derand,
     oquake_respond, oquake_respond_derand,
@@ -158,7 +158,7 @@ fn official_appendix_e2_oquake_1024_vector() {
     let sid = hex_field(sec, "sid");
     let u = hex_field(sec, "U");
     let s_id = hex_field(sec, "S");
-    let pub_ctx = encode_public_context(&sid, &u, &s_id);
+    let pub_ctx = bind_public_context(&sid, &u, &s_id);
     assert_eq!(pub_ctx, hex_field(sec, "public_context"));
     let sec_ctx = hex_field(sec, "secret_context");
 

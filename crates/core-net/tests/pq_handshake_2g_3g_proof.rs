@@ -1,7 +1,7 @@
 use core_crypto::cpace_oquake::{
-    CPACEOQUAKE_P384_MSG1_LEN, CPACEOQUAKE_P384_MSG2_PREFIX, CpaceOquakeInitiator,
-    CpaceOquakeResponder, cpace_oquake_finish, cpace_oquake_init, cpace_oquake_respond,
-    cpace_oquake_responder_finish,
+    CPACEOQUAKE_P384_MSG1_LEN, CPACEOQUAKE_P384_MSG2_PREFIX, CpaceOquakeOffer,
+    CpaceOquakeAnswer, cpace_oquake_seal, cpace_oquake_offer, cpace_oquake_answer,
+    cpace_oquake_confirm,
 };
 use core_crypto::oquake::{DST_CPACEOQUAKE_P384_1024, OQUAKE_INIT_LEN, OQUAKE_RESP_LEN};
 use core_crypto::pq_mlkem1024::OsEntropy;
@@ -15,8 +15,8 @@ use core_net::cookie::{
     CookieJar, GateDecision,
 };
 use core_net::hushv3::{
-    V3_HEADER_BYTES, V3_TYPE_COMMIT, V3_TYPE_KEY_PACKAGE, V3_TYPE_PAKE_FIN, V3_TYPE_PAKE_INIT,
-    V3_TYPE_PAKE_RESP, V3_TYPE_WELCOME,
+    HUSH_FRAME_HEADER_BYTES, HUSH_FRAME_COMMIT, HUSH_FRAME_KEY_PACKAGE, HUSH_FRAME_PAKE_SEAL, HUSH_FRAME_PAKE_OFFER,
+    HUSH_FRAME_PAKE_ANSWER, HUSH_FRAME_WELCOME,
 };
 use core_net::{CONTROL_MAGIC, ControlSignal, NetProfile, NetworkImpairment, PROTOCOL_VERSION};
 use std::collections::{HashMap, HashSet};
@@ -37,16 +37,16 @@ const REGISTER_LEN: usize = 20;
 const PAKE_INIT_PAYLOAD_LEN: usize = CPACEOQUAKE_P384_MSG1_LEN;
 const PAKE_RESP_PAYLOAD_LEN: usize = CPACEOQUAKE_P384_MSG2_PREFIX + OQUAKE_INIT_LEN;
 const PAKE_FIN_PAYLOAD_LEN: usize = OQUAKE_RESP_LEN;
-const PAKE_INIT_FRAME_LEN: usize = V3_HEADER_BYTES + PAKE_INIT_PAYLOAD_LEN;
-const PAKE_RESP_FRAME_LEN: usize = V3_HEADER_BYTES + PAKE_RESP_PAYLOAD_LEN;
-const PAKE_FIN_FRAME_LEN: usize = V3_HEADER_BYTES + PAKE_FIN_PAYLOAD_LEN;
+const PAKE_INIT_FRAME_LEN: usize = HUSH_FRAME_HEADER_BYTES + PAKE_INIT_PAYLOAD_LEN;
+const PAKE_RESP_FRAME_LEN: usize = HUSH_FRAME_HEADER_BYTES + PAKE_RESP_PAYLOAD_LEN;
+const PAKE_FIN_FRAME_LEN: usize = HUSH_FRAME_HEADER_BYTES + PAKE_FIN_PAYLOAD_LEN;
 const MLS_KEY_PACKAGE_LEN: usize = 3687;
 const MLS_COMMIT_LEN: usize = 3960;
 const MLS_WELCOME_LEN: usize = 5952;
 const PAKE_SEAL_LEN: usize = 16;
-const KEY_PACKAGE_FRAME_LEN: usize = V3_HEADER_BYTES + MLS_KEY_PACKAGE_LEN + PAKE_SEAL_LEN;
-const COMMIT_FRAME_LEN: usize = V3_HEADER_BYTES + MLS_COMMIT_LEN;
-const WELCOME_FRAME_LEN: usize = V3_HEADER_BYTES + MLS_WELCOME_LEN + PAKE_SEAL_LEN;
+const KEY_PACKAGE_FRAME_LEN: usize = HUSH_FRAME_HEADER_BYTES + MLS_KEY_PACKAGE_LEN + PAKE_SEAL_LEN;
+const COMMIT_FRAME_LEN: usize = HUSH_FRAME_HEADER_BYTES + MLS_COMMIT_LEN;
+const WELCOME_FRAME_LEN: usize = HUSH_FRAME_HEADER_BYTES + MLS_WELCOME_LEN + PAKE_SEAL_LEN;
 const GROUP_REQUEST_LEN: usize = PAKE_FIN_FRAME_LEN + KEY_PACKAGE_FRAME_LEN;
 const GROUP_REPLY_LEN: usize = COMMIT_FRAME_LEN + WELCOME_FRAME_LEN;
 const PROFILES: [NetProfile; 4] = [
@@ -246,7 +246,9 @@ fn decode_hex(hex: &str) -> Vec<u8> {
         }
     }
     hex.as_bytes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| (nibble(pair[0]) << 4) | nibble(pair[1]))
         .collect()
 }
@@ -271,42 +273,42 @@ fn v3_control(
     payload: Vec<u8>,
 ) -> ControlSignal {
     match kind {
-        V3_TYPE_PAKE_INIT => ControlSignal::PakeInit {
+        HUSH_FRAME_PAKE_OFFER => ControlSignal::PakeInit {
             slot_id,
             room_id: ROOM_ID,
             sender_id,
             target_sender_id: target,
             payload,
         },
-        V3_TYPE_PAKE_RESP => ControlSignal::PakeResp {
+        HUSH_FRAME_PAKE_ANSWER => ControlSignal::PakeResp {
             slot_id,
             room_id: ROOM_ID,
             sender_id,
             target_sender_id: target,
             payload,
         },
-        V3_TYPE_PAKE_FIN => ControlSignal::PakeFin {
+        HUSH_FRAME_PAKE_SEAL => ControlSignal::PakeFin {
             slot_id,
             room_id: ROOM_ID,
             sender_id,
             target_sender_id: target,
             payload,
         },
-        V3_TYPE_KEY_PACKAGE => ControlSignal::KeyPackage {
+        HUSH_FRAME_KEY_PACKAGE => ControlSignal::KeyPackage {
             slot_id,
             room_id: ROOM_ID,
             sender_id,
             target_sender_id: target,
             payload,
         },
-        V3_TYPE_COMMIT => ControlSignal::Commit {
+        HUSH_FRAME_COMMIT => ControlSignal::Commit {
             slot_id,
             room_id: ROOM_ID,
             sender_id,
             target_sender_id: target,
             payload,
         },
-        V3_TYPE_WELCOME => ControlSignal::Welcome {
+        HUSH_FRAME_WELCOME => ControlSignal::Welcome {
             slot_id,
             room_id: ROOM_ID,
             sender_id,
@@ -599,7 +601,7 @@ struct Joiner {
     starts_at: Instant,
     cookie_at: Option<Instant>,
     finished_at: Option<Instant>,
-    initiator: Option<CpaceOquakeInitiator>,
+    initiator: Option<CpaceOquakeOffer>,
     pake_init: Vec<u8>,
     pake_key: Option<SessionKey>,
     commit_seen: bool,
@@ -610,7 +612,7 @@ struct Joiner {
 impl Joiner {
     fn new(pin: &PinCode, scenario: &Scenario, starts_at: Instant) -> Self {
         let slot_id = compute_slot_id(pin);
-        let (initiator, pake_init) = cpace_oquake_init(
+        let (initiator, pake_init) = cpace_oquake_offer(
             pin.as_str().as_bytes(),
             &public_context(&slot_id),
             b"",
@@ -669,7 +671,7 @@ impl Joiner {
             if self.io.accept_challenge(datagram) && self.phase == JoinerPhase::AwaitCookie {
                 self.cookie_at = Some(now);
                 let signal = v3_control(
-                    V3_TYPE_PAKE_INIT,
+                    HUSH_FRAME_PAKE_OFFER,
                     self.io.slot_id,
                     JOINER_ID,
                     HOST_ID,
@@ -677,7 +679,7 @@ impl Joiner {
                 );
                 let init = self
                     .io
-                    .outgoing(V3_TYPE_PAKE_INIT, JOINER_ID, signal.encode());
+                    .outgoing(HUSH_FRAME_PAKE_OFFER, JOINER_ID, signal.encode());
                 self.io
                     .begin(Pending::Message(init), PAKE_RESP_FRAME_LEN, now);
                 self.phase = JoinerPhase::AwaitPakeResp;
@@ -691,8 +693,8 @@ impl Joiner {
             return;
         }
         match (self.phase, route.kind) {
-            (JoinerPhase::AwaitPakeResp, V3_TYPE_PAKE_RESP) => self.on_pake_resp(&message, now),
-            (JoinerPhase::AwaitGroup, V3_TYPE_COMMIT | V3_TYPE_WELCOME) => {
+            (JoinerPhase::AwaitPakeResp, HUSH_FRAME_PAKE_ANSWER) => self.on_pake_resp(&message, now),
+            (JoinerPhase::AwaitGroup, HUSH_FRAME_COMMIT | HUSH_FRAME_WELCOME) => {
                 self.on_group_frame(route.kind, &message, now)
             }
             _ => {}
@@ -702,7 +704,7 @@ impl Joiner {
     fn on_pake_resp(&mut self, message: &[u8], now: Instant) {
         let Some(payload) = v3_payload(
             message,
-            V3_TYPE_PAKE_RESP,
+            HUSH_FRAME_PAKE_ANSWER,
             &self.io.slot_id,
             HOST_ID,
             JOINER_ID,
@@ -712,7 +714,7 @@ impl Joiner {
         let Some(initiator) = self.initiator.take() else {
             return;
         };
-        let Ok((key, pake_fin, _)) = cpace_oquake_finish(
+        let Ok((key, pake_fin, _)) = cpace_oquake_seal(
             &DST_CPACEOQUAKE_P384_1024,
             self.pin.as_str().as_bytes(),
             &public_context(&self.io.slot_id),
@@ -725,7 +727,7 @@ impl Joiner {
         };
         let key = SessionKey::from_bytes(*key.as_bytes());
         let fin = v3_control(
-            V3_TYPE_PAKE_FIN,
+            HUSH_FRAME_PAKE_SEAL,
             self.io.slot_id,
             JOINER_ID,
             HOST_ID,
@@ -739,17 +741,17 @@ impl Joiner {
             return;
         };
         let key_package = v3_control(
-            V3_TYPE_KEY_PACKAGE,
+            HUSH_FRAME_KEY_PACKAGE,
             self.io.slot_id,
             JOINER_ID,
             HOST_ID,
             sealed_kp,
         )
         .encode();
-        let fin = self.io.outgoing(V3_TYPE_PAKE_FIN, JOINER_ID, fin);
+        let fin = self.io.outgoing(HUSH_FRAME_PAKE_SEAL, JOINER_ID, fin);
         let key_package = self
             .io
-            .outgoing(V3_TYPE_KEY_PACKAGE, JOINER_ID, key_package);
+            .outgoing(HUSH_FRAME_KEY_PACKAGE, JOINER_ID, key_package);
         self.pake_key = Some(key);
         self.io.begin(
             Pending::Flight(vec![fin, key_package]),
@@ -761,7 +763,7 @@ impl Joiner {
 
     fn on_group_frame(&mut self, kind: u8, message: &[u8], now: Instant) {
         match kind {
-            V3_TYPE_COMMIT => {
+            HUSH_FRAME_COMMIT => {
                 let Some(payload) = v3_payload(message, kind, &self.io.slot_id, HOST_ID, JOINER_ID)
                 else {
                     return;
@@ -771,7 +773,7 @@ impl Joiner {
                 }
                 self.commit_seen = true;
             }
-            V3_TYPE_WELCOME => {
+            HUSH_FRAME_WELCOME => {
                 let Some(payload) = v3_payload(message, kind, &self.io.slot_id, HOST_ID, JOINER_ID)
                 else {
                     return;
@@ -802,7 +804,7 @@ impl Joiner {
 
 struct HostSession {
     pake_init: Vec<u8>,
-    responder: Option<CpaceOquakeResponder>,
+    responder: Option<CpaceOquakeAnswer>,
     response: Outgoing,
     pake_key: Option<SessionKey>,
     group_flight: Option<Vec<Outgoing>>,
@@ -858,7 +860,7 @@ impl Host {
             self.answer_resends += 1;
             let every = retry_after(
                 RETRY_BASE,
-                GROUP_REQUEST_LEN,
+                GROUP_REPLY_LEN,
                 GROUP_REPLY_LEN,
                 self.io.outbox.link_floor_bps(),
             );
@@ -892,9 +894,9 @@ impl Host {
             return;
         };
         match route.kind {
-            V3_TYPE_PAKE_INIT => self.on_pake_init(route.sender_id, &message, now),
-            V3_TYPE_PAKE_FIN => self.on_pake_fin(route.sender_id, &message),
-            V3_TYPE_KEY_PACKAGE => self.on_key_package(route.sender_id, &message, now),
+            HUSH_FRAME_PAKE_OFFER => self.on_pake_init(route.sender_id, &message, now),
+            HUSH_FRAME_PAKE_SEAL => self.on_pake_fin(route.sender_id, &message),
+            HUSH_FRAME_KEY_PACKAGE => self.on_key_package(route.sender_id, &message, now),
             _ => {}
         }
     }
@@ -902,7 +904,7 @@ impl Host {
     fn on_pake_init(&mut self, sender_id: u16, message: &[u8], now: Instant) {
         let Some(payload) = v3_payload(
             message,
-            V3_TYPE_PAKE_INIT,
+            HUSH_FRAME_PAKE_OFFER,
             &self.io.slot_id,
             sender_id,
             HOST_ID,
@@ -922,7 +924,7 @@ impl Host {
             return;
         }
         self.io.settle();
-        let Ok((responder, response)) = cpace_oquake_respond(
+        let Ok((responder, response)) = cpace_oquake_answer(
             &DST_CPACEOQUAKE_P384_1024,
             self.pin.as_str().as_bytes(),
             &public_context(&self.io.slot_id),
@@ -934,14 +936,14 @@ impl Host {
             return;
         };
         let response = v3_control(
-            V3_TYPE_PAKE_RESP,
+            HUSH_FRAME_PAKE_ANSWER,
             self.io.slot_id,
             HOST_ID,
             JOINER_ID,
             response,
         )
         .encode();
-        let response = self.io.outgoing(V3_TYPE_PAKE_RESP, sender_id, response);
+        let response = self.io.outgoing(HUSH_FRAME_PAKE_ANSWER, sender_id, response);
         self.io.push(&response, now);
         self.session = Some(HostSession {
             pake_init: payload.to_vec(),
@@ -956,7 +958,7 @@ impl Host {
     fn on_pake_fin(&mut self, sender_id: u16, message: &[u8]) {
         let Some(payload) = v3_payload(
             message,
-            V3_TYPE_PAKE_FIN,
+            HUSH_FRAME_PAKE_SEAL,
             &self.io.slot_id,
             sender_id,
             HOST_ID,
@@ -975,7 +977,7 @@ impl Host {
         let Some(responder) = session.responder.take() else {
             return;
         };
-        let Ok((key, _)) = cpace_oquake_responder_finish(
+        let Ok((key, _)) = cpace_oquake_confirm(
             &DST_CPACEOQUAKE_P384_1024,
             &responder,
             payload,
@@ -990,7 +992,7 @@ impl Host {
     fn on_key_package(&mut self, sender_id: u16, message: &[u8], now: Instant) {
         let Some(payload) = v3_payload(
             message,
-            V3_TYPE_KEY_PACKAGE,
+            HUSH_FRAME_KEY_PACKAGE,
             &self.io.slot_id,
             sender_id,
             HOST_ID,
@@ -1021,7 +1023,7 @@ impl Host {
             return;
         }
         let commit = v3_control(
-            V3_TYPE_COMMIT,
+            HUSH_FRAME_COMMIT,
             self.io.slot_id,
             HOST_ID,
             JOINER_ID,
@@ -1035,22 +1037,22 @@ impl Host {
             return;
         };
         let welcome = v3_control(
-            V3_TYPE_WELCOME,
+            HUSH_FRAME_WELCOME,
             self.io.slot_id,
             HOST_ID,
             JOINER_ID,
             sealed_welcome,
         )
         .encode();
-        let commit = self.io.outgoing(V3_TYPE_COMMIT, JOINER_ID, commit);
-        let welcome = self.io.outgoing(V3_TYPE_WELCOME, JOINER_ID, welcome);
+        let commit = self.io.outgoing(HUSH_FRAME_COMMIT, JOINER_ID, commit);
+        let welcome = self.io.outgoing(HUSH_FRAME_WELCOME, JOINER_ID, welcome);
         let flight = vec![commit, welcome];
         self.io.push_flight(&flight, now);
         session.group_flight = Some(flight);
         session.group_retry_at = Some(
             now + retry_after(
                 RETRY_BASE,
-                GROUP_REQUEST_LEN,
+                GROUP_REPLY_LEN,
                 GROUP_REPLY_LEN,
                 self.io.outbox.link_floor_bps(),
             ),
@@ -1135,7 +1137,7 @@ impl Relay {
                 self.hosts.entry(slot_id).or_insert(source);
                 None
             }
-            V3_TYPE_PAKE_INIT => {
+            HUSH_FRAME_PAKE_OFFER => {
                 let host = *self.hosts.get(&slot_id)?;
                 if host == source {
                     return None;
@@ -1143,10 +1145,10 @@ impl Relay {
                 self.joiners.insert(peer, source);
                 Some(host)
             }
-            V3_TYPE_PAKE_FIN | V3_TYPE_KEY_PACKAGE if self.joiners.get(&peer) == Some(&source) => {
+            HUSH_FRAME_PAKE_SEAL | HUSH_FRAME_KEY_PACKAGE if self.joiners.get(&peer) == Some(&source) => {
                 self.hosts.get(&slot_id).copied()
             }
-            V3_TYPE_PAKE_RESP | V3_TYPE_COMMIT | V3_TYPE_WELCOME
+            HUSH_FRAME_PAKE_ANSWER | HUSH_FRAME_COMMIT | HUSH_FRAME_WELCOME
                 if self.hosts.get(&slot_id) == Some(&source) =>
             {
                 self.joiners.get(&peer).copied()
@@ -1204,7 +1206,7 @@ impl Attack {
             sender_id,
             kind,
         };
-        let target = if kind == V3_TYPE_PAKE_INIT {
+        let target = if kind == HUSH_FRAME_PAKE_OFFER {
             HOST_ID
         } else {
             JOINER_ID
@@ -1246,7 +1248,7 @@ impl Attack {
             1 => out.extend(
                 self.chunks(
                     slot_id,
-                    V3_TYPE_PAKE_INIT,
+                    HUSH_FRAME_PAKE_OFFER,
                     JOINER_ID,
                     None,
                     PAKE_INIT_PAYLOAD_LEN,
@@ -1257,7 +1259,7 @@ impl Attack {
             2 => out.extend(
                 self.chunks(
                     slot_id,
-                    V3_TYPE_PAKE_INIT,
+                    HUSH_FRAME_PAKE_OFFER,
                     ATTACKER_ID,
                     own_cookie,
                     PAKE_INIT_PAYLOAD_LEN,
@@ -1270,7 +1272,7 @@ impl Attack {
                 out.extend(
                     self.chunks(
                         slot_id,
-                        V3_TYPE_PAKE_INIT,
+                        HUSH_FRAME_PAKE_OFFER,
                         JOINER_ID,
                         cookie,
                         PAKE_INIT_PAYLOAD_LEN,
@@ -1301,7 +1303,7 @@ impl Attack {
                 out.extend(
                     self.chunks(
                         slot_id,
-                        V3_TYPE_PAKE_RESP,
+                        HUSH_FRAME_PAKE_ANSWER,
                         JOINER_ID,
                         cookie,
                         PAKE_RESP_PAYLOAD_LEN,
@@ -1315,7 +1317,7 @@ impl Attack {
                 out.extend(
                     self.chunks(
                         slot_id,
-                        V3_TYPE_PAKE_FIN,
+                        HUSH_FRAME_PAKE_SEAL,
                         JOINER_ID,
                         cookie,
                         PAKE_FIN_PAYLOAD_LEN,
@@ -1329,7 +1331,7 @@ impl Attack {
                 let route = Route {
                     slot_id,
                     sender_id: JOINER_ID,
-                    kind: V3_TYPE_PAKE_INIT,
+                    kind: HUSH_FRAME_PAKE_OFFER,
                 };
                 let mut tiny = split_message(route, 13, None, &[0x42])
                     .expect("fits")
@@ -1632,8 +1634,8 @@ impl Summary {
 fn real_pake_signals(slot_id: [u8; 8]) -> ([ControlSignal; 3], SessionKey) {
     let prs = b"123456";
     let context = public_context(&slot_id);
-    let (initiator, init) = cpace_oquake_init(prs, &context, b"", &mut OsEntropy).unwrap();
-    let (responder, response) = cpace_oquake_respond(
+    let (initiator, init) = cpace_oquake_offer(prs, &context, b"", &mut OsEntropy).unwrap();
+    let (responder, response) = cpace_oquake_answer(
         &DST_CPACEOQUAKE_P384_1024,
         prs,
         &context,
@@ -1642,7 +1644,7 @@ fn real_pake_signals(slot_id: [u8; 8]) -> ([ControlSignal; 3], SessionKey) {
         &mut OsEntropy,
     )
     .unwrap();
-    let (joiner_key, fin, _) = cpace_oquake_finish(
+    let (joiner_key, fin, _) = cpace_oquake_seal(
         &DST_CPACEOQUAKE_P384_1024,
         prs,
         &context,
@@ -1652,14 +1654,14 @@ fn real_pake_signals(slot_id: [u8; 8]) -> ([ControlSignal; 3], SessionKey) {
     )
     .unwrap();
     let (host_key, _) =
-        cpace_oquake_responder_finish(&DST_CPACEOQUAKE_P384_1024, &responder, &fin, &mut OsEntropy)
+        cpace_oquake_confirm(&DST_CPACEOQUAKE_P384_1024, &responder, &fin, &mut OsEntropy)
             .unwrap();
     assert_eq!(joiner_key.as_bytes(), host_key.as_bytes());
     (
         [
-            v3_control(V3_TYPE_PAKE_INIT, slot_id, JOINER_ID, HOST_ID, init),
-            v3_control(V3_TYPE_PAKE_RESP, slot_id, HOST_ID, JOINER_ID, response),
-            v3_control(V3_TYPE_PAKE_FIN, slot_id, JOINER_ID, HOST_ID, fin),
+            v3_control(HUSH_FRAME_PAKE_OFFER, slot_id, JOINER_ID, HOST_ID, init),
+            v3_control(HUSH_FRAME_PAKE_ANSWER, slot_id, HOST_ID, JOINER_ID, response),
+            v3_control(HUSH_FRAME_PAKE_SEAL, slot_id, JOINER_ID, HOST_ID, fin),
         ],
         SessionKey::from_bytes(*host_key.as_bytes()),
     )
@@ -1721,9 +1723,9 @@ fn proof_v3_pake_and_mls_messages_have_real_sizes_and_cross_multiple_mtu_safe_ch
     let (pake, key) = real_pake_signals(slot_id);
     let sealed_kp = seal_pake_payload(&key, &slot_id, JOINER_ID, 1, &mls_key_package()).unwrap();
     let sealed_welcome = seal_pake_payload(&key, &slot_id, HOST_ID, 2, &mls_welcome()).unwrap();
-    let key_package = v3_control(V3_TYPE_KEY_PACKAGE, slot_id, JOINER_ID, HOST_ID, sealed_kp);
-    let commit = v3_control(V3_TYPE_COMMIT, slot_id, HOST_ID, JOINER_ID, mls_commit());
-    let welcome = v3_control(V3_TYPE_WELCOME, slot_id, HOST_ID, JOINER_ID, sealed_welcome);
+    let key_package = v3_control(HUSH_FRAME_KEY_PACKAGE, slot_id, JOINER_ID, HOST_ID, sealed_kp);
+    let commit = v3_control(HUSH_FRAME_COMMIT, slot_id, HOST_ID, JOINER_ID, mls_commit());
+    let welcome = v3_control(HUSH_FRAME_WELCOME, slot_id, HOST_ID, JOINER_ID, sealed_welcome);
     assert_wire_message(&pake[0], 1, 122, &[163]);
     assert_wire_message(&pake[1], 2, 1782, &[932, 932]);
     assert_wire_message(&pake[2], 3, 1623, &[853, 852]);
@@ -1762,9 +1764,16 @@ fn proof_v3_handshake_completes_over_2g_and_3g_through_a_cookie_relay() {
             .count();
         assert!(commits > 0, "{}", profile.label());
         assert!(
-            summary.median <= Duration::from_secs(60),
-            "{}",
-            profile.label()
+            summary.worst <= Duration::from_secs(75),
+            "{}: worst {} exceeds the budget",
+            profile.label(),
+            seconds(summary.worst)
+        );
+        assert!(
+            summary.median <= Duration::from_secs(50),
+            "{}: median {} exceeds the budget",
+            profile.label(),
+            seconds(summary.median)
         );
         println!(
             "[PROOF] {} ({} kbps, {} ms one way): {}/{SEEDS} Protocol v3 joins agreed on the CPaceOQUAKE key after real multi-chunk PAKE and MLS frames; median {}, worst {}; {commits}/{SEEDS} joins also received Commit; relay cookie after {} (median); {:.1} KB on air per join; per join the joiner resent {:.2} times and the host answered a repeat {:.2} times; datagrams lost to fading {}, to full queues {}",

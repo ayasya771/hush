@@ -901,7 +901,7 @@ impl ControlSignal {
                 payload,
             } => {
                 return hushv3::encode(
-                    hushv3::V3_TYPE_PAKE_INIT,
+                    hushv3::HUSH_FRAME_PAKE_OFFER,
                     slot_id,
                     *room_id,
                     *sender_id,
@@ -917,7 +917,7 @@ impl ControlSignal {
                 payload,
             } => {
                 return hushv3::encode(
-                    hushv3::V3_TYPE_PAKE_RESP,
+                    hushv3::HUSH_FRAME_PAKE_ANSWER,
                     slot_id,
                     *room_id,
                     *sender_id,
@@ -933,7 +933,7 @@ impl ControlSignal {
                 payload,
             } => {
                 return hushv3::encode(
-                    hushv3::V3_TYPE_PAKE_FIN,
+                    hushv3::HUSH_FRAME_PAKE_SEAL,
                     slot_id,
                     *room_id,
                     *sender_id,
@@ -949,7 +949,7 @@ impl ControlSignal {
                 payload,
             } => {
                 return hushv3::encode(
-                    hushv3::V3_TYPE_KEY_PACKAGE,
+                    hushv3::HUSH_FRAME_KEY_PACKAGE,
                     slot_id,
                     *room_id,
                     *sender_id,
@@ -965,7 +965,7 @@ impl ControlSignal {
                 payload,
             } => {
                 return hushv3::encode(
-                    hushv3::V3_TYPE_WELCOME,
+                    hushv3::HUSH_FRAME_WELCOME,
                     slot_id,
                     *room_id,
                     *sender_id,
@@ -981,7 +981,7 @@ impl ControlSignal {
                 payload,
             } => {
                 return hushv3::encode(
-                    hushv3::V3_TYPE_COMMIT,
+                    hushv3::HUSH_FRAME_COMMIT,
                     slot_id,
                     *room_id,
                     *sender_id,
@@ -1124,7 +1124,7 @@ impl ControlSignal {
                     version: buf[15],
                 })
             }
-            17 | 18 | 19 | 20 | 21 | 22 => {
+            17..=22 => {
                 let frame = hushv3::decode(buf).ok_or(NetError::InvalidControlFrame)?;
                 let payload = frame.payload.to_vec();
                 let slot_id = frame.slot_id;
@@ -1132,42 +1132,42 @@ impl ControlSignal {
                 let sender_id = frame.sender_id;
                 let target_sender_id = frame.target_sender_id;
                 Ok(match frame.frame_type {
-                    hushv3::V3_TYPE_PAKE_INIT => Self::PakeInit {
+                    hushv3::HUSH_FRAME_PAKE_OFFER => Self::PakeInit {
                         slot_id,
                         room_id,
                         sender_id,
                         target_sender_id,
                         payload,
                     },
-                    hushv3::V3_TYPE_PAKE_RESP => Self::PakeResp {
+                    hushv3::HUSH_FRAME_PAKE_ANSWER => Self::PakeResp {
                         slot_id,
                         room_id,
                         sender_id,
                         target_sender_id,
                         payload,
                     },
-                    hushv3::V3_TYPE_PAKE_FIN => Self::PakeFin {
+                    hushv3::HUSH_FRAME_PAKE_SEAL => Self::PakeFin {
                         slot_id,
                         room_id,
                         sender_id,
                         target_sender_id,
                         payload,
                     },
-                    hushv3::V3_TYPE_KEY_PACKAGE => Self::KeyPackage {
+                    hushv3::HUSH_FRAME_KEY_PACKAGE => Self::KeyPackage {
                         slot_id,
                         room_id,
                         sender_id,
                         target_sender_id,
                         payload,
                     },
-                    hushv3::V3_TYPE_WELCOME => Self::Welcome {
+                    hushv3::HUSH_FRAME_WELCOME => Self::Welcome {
                         slot_id,
                         room_id,
                         sender_id,
                         target_sender_id,
                         payload,
                     },
-                    hushv3::V3_TYPE_COMMIT => Self::Commit {
+                    hushv3::HUSH_FRAME_COMMIT => Self::Commit {
                         slot_id,
                         room_id,
                         sender_id,
