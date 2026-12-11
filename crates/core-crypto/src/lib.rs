@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+pub mod cpace_p384;
 pub mod mlkem1024_p384;
 pub mod oquake;
 pub mod pq_mlkem1024;

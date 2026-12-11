@@ -23,7 +23,7 @@ cpal = "0.15"
 getrandom = "0.3"
 hkdf = "0.12"
 nnnoiseless = "0.5"
-p384 = { version = "0.14", default-features = false, features = ["arithmetic", "alloc"] }
+p384 = { version = "0.14", default-features = false, features = ["arithmetic", "alloc", "group-digest"] }
 ringbuf = "0.4"
 rusty-opus = "1.2"
 rusty_h264 = "0.17"
