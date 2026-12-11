@@ -1,5 +1,6 @@
 pub mod chunk;
 pub mod cookie;
+pub mod hushv3;
 pub mod relay_link;
 
 use core_crypto::{
@@ -19,7 +20,7 @@ pub const MUTUAL_PIN_ROTATION_INTERVAL: Duration = Duration::from_secs(600);
 pub const TELEMETRY_INTERVAL: Duration = Duration::from_millis(250);
 pub const TELEMETRY_PACKET_LEN: usize = 20;
 pub const CONTROL_MAGIC: [u8; 4] = *b"P2C3";
-pub const PROTOCOL_VERSION: u8 = 2;
+pub const PROTOCOL_VERSION: u8 = 3;
 pub const LEGACY_PROTOCOL_VERSION: u8 = 0;
 pub const LAN_DISCOVERY_PORT: u16 = 3479;
 pub const LAN_MULTICAST_ADDR: Ipv4Addr = Ipv4Addr::new(239, 255, 77, 88);
@@ -738,6 +739,48 @@ pub enum ControlSignal {
         sender_id: u16,
         version: u8,
     },
+    PakeInit {
+        slot_id: [u8; 8],
+        room_id: u32,
+        sender_id: u16,
+        target_sender_id: u16,
+        payload: Vec<u8>,
+    },
+    PakeResp {
+        slot_id: [u8; 8],
+        room_id: u32,
+        sender_id: u16,
+        target_sender_id: u16,
+        payload: Vec<u8>,
+    },
+    PakeFin {
+        slot_id: [u8; 8],
+        room_id: u32,
+        sender_id: u16,
+        target_sender_id: u16,
+        payload: Vec<u8>,
+    },
+    KeyPackage {
+        slot_id: [u8; 8],
+        room_id: u32,
+        sender_id: u16,
+        target_sender_id: u16,
+        payload: Vec<u8>,
+    },
+    Welcome {
+        slot_id: [u8; 8],
+        room_id: u32,
+        sender_id: u16,
+        target_sender_id: u16,
+        payload: Vec<u8>,
+    },
+    Commit {
+        slot_id: [u8; 8],
+        room_id: u32,
+        sender_id: u16,
+        target_sender_id: u16,
+        payload: Vec<u8>,
+    },
 }
 
 impl ControlSignal {
@@ -849,6 +892,102 @@ impl ControlSignal {
                 out.extend_from_slice(slot_id);
                 out.extend_from_slice(&sender_id.to_be_bytes());
                 out.push(*version);
+            }
+            Self::PakeInit {
+                slot_id,
+                room_id,
+                sender_id,
+                target_sender_id,
+                payload,
+            } => {
+                out.extend_from_slice(&hushv3::encode(
+                    hushv3::V3_TYPE_PAKE_INIT,
+                    slot_id,
+                    *room_id,
+                    *sender_id,
+                    *target_sender_id,
+                    payload,
+                ));
+            }
+            Self::PakeResp {
+                slot_id,
+                room_id,
+                sender_id,
+                target_sender_id,
+                payload,
+            } => {
+                out.extend_from_slice(&hushv3::encode(
+                    hushv3::V3_TYPE_PAKE_RESP,
+                    slot_id,
+                    *room_id,
+                    *sender_id,
+                    *target_sender_id,
+                    payload,
+                ));
+            }
+            Self::PakeFin {
+                slot_id,
+                room_id,
+                sender_id,
+                target_sender_id,
+                payload,
+            } => {
+                out.extend_from_slice(&hushv3::encode(
+                    hushv3::V3_TYPE_PAKE_FIN,
+                    slot_id,
+                    *room_id,
+                    *sender_id,
+                    *target_sender_id,
+                    payload,
+                ));
+            }
+            Self::KeyPackage {
+                slot_id,
+                room_id,
+                sender_id,
+                target_sender_id,
+                payload,
+            } => {
+                out.extend_from_slice(&hushv3::encode(
+                    hushv3::V3_TYPE_KEY_PACKAGE,
+                    slot_id,
+                    *room_id,
+                    *sender_id,
+                    *target_sender_id,
+                    payload,
+                ));
+            }
+            Self::Welcome {
+                slot_id,
+                room_id,
+                sender_id,
+                target_sender_id,
+                payload,
+            } => {
+                out.extend_from_slice(&hushv3::encode(
+                    hushv3::V3_TYPE_WELCOME,
+                    slot_id,
+                    *room_id,
+                    *sender_id,
+                    *target_sender_id,
+                    payload,
+                ));
+            }
+            Self::Commit {
+                slot_id,
+                room_id,
+                sender_id,
+                target_sender_id,
+                payload,
+            } => {
+                out.extend_from_slice(&hushv3::encode(
+                    hushv3::V3_TYPE_COMMIT,
+                    slot_id,
+                    *room_id,
+                    *sender_id,
+                    *target_sender_id,
+                    payload,
+                ));
             }
         }
         out
@@ -983,6 +1122,59 @@ impl ControlSignal {
                     slot_id,
                     sender_id,
                     version: buf[15],
+                })
+            }
+            17 | 18 | 19 | 20 | 21 | 22 => {
+                let frame = hushv3::decode(buf).ok_or(NetError::InvalidControlFrame)?;
+                let payload = frame.payload.to_vec();
+                let slot_id = frame.slot_id;
+                let room_id = frame.room_id;
+                let sender_id = frame.sender_id;
+                let target_sender_id = frame.target_sender_id;
+                Ok(match frame.frame_type {
+                    hushv3::V3_TYPE_PAKE_INIT => Self::PakeInit {
+                        slot_id,
+                        room_id,
+                        sender_id,
+                        target_sender_id,
+                        payload,
+                    },
+                    hushv3::V3_TYPE_PAKE_RESP => Self::PakeResp {
+                        slot_id,
+                        room_id,
+                        sender_id,
+                        target_sender_id,
+                        payload,
+                    },
+                    hushv3::V3_TYPE_PAKE_FIN => Self::PakeFin {
+                        slot_id,
+                        room_id,
+                        sender_id,
+                        target_sender_id,
+                        payload,
+                    },
+                    hushv3::V3_TYPE_KEY_PACKAGE => Self::KeyPackage {
+                        slot_id,
+                        room_id,
+                        sender_id,
+                        target_sender_id,
+                        payload,
+                    },
+                    hushv3::V3_TYPE_WELCOME => Self::Welcome {
+                        slot_id,
+                        room_id,
+                        sender_id,
+                        target_sender_id,
+                        payload,
+                    },
+                    hushv3::V3_TYPE_COMMIT => Self::Commit {
+                        slot_id,
+                        room_id,
+                        sender_id,
+                        target_sender_id,
+                        payload,
+                    },
+                    _ => return Err(NetError::InvalidControlFrame),
                 })
             }
             _ => Err(NetError::InvalidControlFrame),

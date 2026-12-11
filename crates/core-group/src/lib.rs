@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+pub mod v3;
+
 use core_crypto::mlkem1024_p384::{
     MlKem1024P384Ciphertext, MlKem1024P384EncapsKey, SEED_BYTES, mlkem1024_p384_decaps,
     mlkem1024_p384_derive_key_pair, mlkem1024_p384_encaps,

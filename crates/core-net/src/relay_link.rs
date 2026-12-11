@@ -53,7 +53,13 @@ pub fn route_slot(signal: &ControlSignal) -> [u8; 8] {
         | ControlSignal::SlotExpired { slot_id }
         | ControlSignal::AuthFailed { slot_id, .. }
         | ControlSignal::SlotTaken { slot_id }
-        | ControlSignal::UpdateNeeded { slot_id, .. } => *slot_id,
+        | ControlSignal::UpdateNeeded { slot_id, .. }
+        | ControlSignal::PakeInit { slot_id, .. }
+        | ControlSignal::PakeResp { slot_id, .. }
+        | ControlSignal::PakeFin { slot_id, .. }
+        | ControlSignal::KeyPackage { slot_id, .. }
+        | ControlSignal::Welcome { slot_id, .. }
+        | ControlSignal::Commit { slot_id, .. } => *slot_id,
         ControlSignal::PunchProbe { room_id, .. } | ControlSignal::PunchAck { room_id, .. } => {
             let mut slot_id = [0u8; 8];
             slot_id[..4].copy_from_slice(&room_id.to_be_bytes());
