@@ -8,9 +8,11 @@ rust-version.workspace = true
 arboard.workspace = true
 core-crypto = { path = "../core-crypto" }
 core-dsp = { path = "../core-dsp" }
+core-group = { path = "../core-group" }
 core-media = { path = "../core-media" }
 core-net = { path = "../core-net" }
 getrandom.workspace = true
+zeroize.workspace = true
 slint.workspace = true
 
 [build-dependencies]

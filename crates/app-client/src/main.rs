@@ -1,9 +1,18 @@
 slint::include_modules!();
 
+use core_crypto::cpace_oquake::{
+    CpaceOquakeInitiator, CpaceOquakeResponder, cpace_oquake_finish, cpace_oquake_init,
+    cpace_oquake_respond, cpace_oquake_responder_finish,
+};
+use core_crypto::oquake::DST_CPACEOQUAKE_P384_1024;
+use core_crypto::pq_mlkem1024::OsEntropy;
 use core_crypto::{
-    CONFIRM_MAC_LEN, ORG_REJOIN_SECRET_LEN, PIN_ALPHABET, PIN_LEN, PinCode, SPAKE2_SHARE_LEN,
-    Spake2Handshake, Spake2Role, compute_slot_id, derive_organizer_rejoin, derive_room_peer_tag,
-    derive_security_code, unwrap_room_key, wrap_room_key,
+    ORG_REJOIN_SECRET_LEN, PIN_ALPHABET, PIN_LEN, PinCode, SessionKey, compute_slot_id,
+    derive_organizer_rejoin, derive_room_peer_tag,
+};
+use core_group::v3::{
+    V3Session, encode_public_context, open_key_package, open_welcome, seal_key_package,
+    seal_welcome,
 };
 use core_dsp::{AudioCodecProfile, ThermalTier};
 use core_media::{
@@ -13,8 +22,10 @@ use core_media::{
     VideoEncodeWorker, VideoProfile, VoicePacketBundler, VoicePacketUnpacker, frame_rms_f32,
     list_screen_sources,
 };
+use core_net::chunk::{CHUNK_FRAME_TYPE, Chunk, Reassembler, Route, split_message};
 use core_net::cookie::COOKIE_CHALLENGE_TYPE;
-use core_net::relay_link::RelayLink;
+use core_net::hushv3::V3_BROADCAST;
+use core_net::relay_link::{RelayLink, route_slot};
 use core_net::{
     CONTROL_MAGIC, ControlSignal, LAN_DISCOVERY_PORT, LAN_MULTICAST_ADDR, MeetingSession,
     NetProfile, NetworkImpairment, PROTOCOL_VERSION, QualityTier, ReceiverTelemetry, RxLinkMonitor,
@@ -29,8 +40,9 @@ use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
+use zeroize::{Zeroize, Zeroizing};
 
 const LOCAL_SPEAK_HOLD: Duration = Duration::from_millis(260);
 const REMOTE_SPEAK_HOLD: Duration = Duration::from_millis(280);
@@ -40,6 +52,7 @@ const JOIN_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(8);
 const RELAY_EXPIRED_LAN_GRACE: Duration = Duration::from_millis(450);
 const SCREEN_TILE_PEER_ID: i32 = -1;
 const DEFAULT_RELAY_ADDR: &str = "127.0.0.1:3478";
+static DIRECT_CONTROL_MESSAGE_ID: AtomicU32 = AtomicU32::new(1);
 
 fn resolve_relay_addr() -> SocketAddr {
     std::env::var("P2P_RELAY")
@@ -210,12 +223,27 @@ fn populate_share_sources(ui: &AppWindow) {
 }
 
 struct PendingHostHandshake {
-    hs: Spake2Handshake,
+    responder: Option<CpaceOquakeResponder>,
+    pake_key: Option<SessionKey>,
     slot_id: [u8; 8],
-    peer_share: [u8; SPAKE2_SHARE_LEN],
-    reply_share: [u8; SPAKE2_SHARE_LEN],
-    host_mac: [u8; CONFIRM_MAC_LEN],
+    msg1: Vec<u8>,
+    reply: Vec<u8>,
     created_at: Instant,
+}
+
+struct PendingJoinerHandshake {
+    initiator: Option<CpaceOquakeInitiator>,
+    pake_key: Option<SessionKey>,
+    prs: Zeroizing<Vec<u8>>,
+    slot_id: [u8; 8],
+    room_id: u32,
+    host_sender_id: u16,
+}
+
+impl Drop for PendingJoinerHandshake {
+    fn drop(&mut self) {
+        self.prs.zeroize();
+    }
 }
 
 struct ActiveRuntime {
@@ -227,8 +255,12 @@ struct ActiveRuntime {
     has_relay_peers: bool,
     direct_peers: HashMap<u16, SocketAddr>,
     session: MeetingSession,
+    v3: V3Session,
+    v3_host: bool,
+    v3_security_dirty: bool,
+    control_reassembler: Reassembler,
     pending_host_handshakes: HashMap<u16, PendingHostHandshake>,
-    pending_joiner_handshake: Option<(Spake2Handshake, [u8; 8])>,
+    pending_joiner_handshake: Option<PendingJoinerHandshake>,
     joiner_awaiting_host_confirm: bool,
     pending_join_raw: Option<Vec<u8>>,
     pending_org_fallback: Option<([u8; 8], [u8; ORG_REJOIN_SECRET_LEN])>,
@@ -308,6 +340,48 @@ struct ActiveRuntime {
     last_ui_sync: Instant,
     ui_dirty: bool,
     copied_codes: Vec<String>,
+}
+
+fn enqueue_v3_media(
+    v3: &V3Session,
+    session: &mut MeetingSession,
+    media_kind: u8,
+    stream_tier: u8,
+    seq_num: u32,
+    plaintext: &[u8],
+) -> Result<(), core_group::v3::V3SessionError> {
+    let sealed = v3.seal_media(
+        session.room_id,
+        stream_tier,
+        media_kind,
+        seq_num,
+        plaintext,
+    )?;
+    if media_kind != 1 && media_kind != 7 {
+        session.tx_queue.push_audio(sealed);
+    } else {
+        session.tx_queue.push_video(sealed);
+    }
+    Ok(())
+}
+
+impl ActiveRuntime {
+    fn enqueue_v3(
+        &mut self,
+        media_kind: u8,
+        stream_tier: u8,
+        seq_num: u32,
+        plaintext: &[u8],
+    ) -> Result<(), core_group::v3::V3SessionError> {
+        enqueue_v3_media(
+            &self.v3,
+            &mut self.session,
+            media_kind,
+            stream_tier,
+            seq_num,
+            plaintext,
+        )
+    }
 }
 
 impl Drop for ActiveRuntime {
@@ -402,7 +476,22 @@ fn send_control(
     if dst == relay {
         send_through_relay(socket, relay_link, signal);
     } else {
-        let _ = socket.send_to(&signal.encode(), dst);
+        let message = signal.encode();
+        if message.len() <= core_net::chunk::MAX_DATAGRAM_BYTES {
+            let _ = socket.send_to(&message, dst);
+            return;
+        }
+        let route = Route {
+            slot_id: route_slot(signal),
+            sender_id: relay_link.borrow().sender_id(),
+            kind: message[4],
+        };
+        let message_id = DIRECT_CONTROL_MESSAGE_ID.fetch_add(1, Ordering::Relaxed);
+        if let Ok(datagrams) = split_message(route, message_id, None, &message) {
+            for datagram in datagrams {
+                let _ = socket.send_to(&datagram, dst);
+            }
+        }
     }
 }
 
@@ -417,7 +506,7 @@ fn send_join_everywhere(socket: &UdpSocket, relay_link: &RefCell<RelayLink>, raw
 }
 
 fn drain_udp_packets(socket: &UdpSocket, out: &mut Vec<(Vec<u8>, SocketAddr)>) {
-    let mut buf = [0u8; 2048];
+    let mut buf = [0u8; core_net::chunk::MAX_MESSAGE_BYTES];
     for _ in 0..160 {
         match socket.recv_from(&mut buf) {
             Ok((len, src)) => out.push((buf[..len].to_vec(), src)),
@@ -592,7 +681,7 @@ fn send_peer_meta_now(
         peer_tag,
         name,
     );
-    let _ = rt.session.enqueue_media(4, 0, rt.meta_seq, &payload);
+    let _ = rt.enqueue_v3(4, 0, rt.meta_seq, &payload);
 }
 
 fn send_org_rejoin_now(rt: &mut ActiveRuntime) {
@@ -604,7 +693,7 @@ fn send_org_rejoin_now(rt: &mut ActiveRuntime) {
     };
     rt.org_sync_seq = rt.org_sync_seq.wrapping_add(1);
     let payload = encode_org_rejoin_meta(org_slot, org_secret);
-    let _ = rt.session.enqueue_media(5, 0, rt.org_sync_seq, &payload);
+    let _ = rt.enqueue_v3(5, 0, rt.org_sync_seq, &payload);
 }
 
 fn register_active_slots(rt: &ActiveRuntime) {
@@ -626,6 +715,91 @@ fn register_active_slots(rt: &ActiveRuntime) {
             version: PROTOCOL_VERSION,
         };
         send_through_relay(&rt.socket, &rt.relay_link, &reg);
+    }
+}
+
+fn sync_v3_security_code(rt: &ActiveRuntime, ui: &AppWindow) {
+    if let Ok((line_1, line_2)) = rt.v3.security_code() {
+        ui.set_security_code_line_1(line_1.into());
+        ui.set_security_code_line_2(line_2.into());
+    }
+}
+
+fn sync_v3_roster(rt: &mut ActiveRuntime) {
+    let Ok(members) = rt.v3.member_sender_ids() else {
+        return;
+    };
+    let local = rt.session.local_sender_id;
+    let stale: Vec<u16> = rt
+        .remote_order
+        .iter()
+        .copied()
+        .filter(|id| !members.contains(id))
+        .collect();
+    for peer_id in stale {
+        remove_remote_peer(rt, peer_id);
+    }
+    for peer_id in members {
+        if peer_id != local {
+            insert_remote_peer_sorted(rt, peer_id);
+        }
+    }
+    rt.session.sync_participant_count(rt.v3.member_count());
+}
+
+fn refresh_v3_code_key(rt: &mut ActiveRuntime, activate: bool, now: Instant) {
+    let Ok(code_key) = rt.v3.meeting_code_key() else {
+        return;
+    };
+    let changed = if activate && rt.session.session_key().is_none() {
+        rt.session.activate_session(code_key, now)
+    } else {
+        rt.session.refresh_group_key(code_key)
+    };
+    if let Ok(Some(old_slot)) = changed {
+        let burn = ControlSignal::BurnSlot { slot_id: old_slot };
+        send_through_relay(&rt.socket, &rt.relay_link, &burn);
+    }
+    register_active_slots(rt);
+}
+
+fn broadcast_v3_commit(
+    rt: &ActiveRuntime,
+    slot_id: [u8; 8],
+    payload: Vec<u8>,
+    exclude: Option<u16>,
+) {
+    let signal = ControlSignal::Commit {
+        slot_id,
+        room_id: rt.session.room_id,
+        sender_id: rt.session.local_sender_id,
+        target_sender_id: V3_BROADCAST,
+        payload,
+    };
+    send_through_relay(&rt.socket, &rt.relay_link, &signal);
+    for (&peer_id, &dst) in &rt.direct_peers {
+        if Some(peer_id) != exclude {
+            send_control(&rt.socket, &rt.relay_link, &signal, dst);
+        }
+    }
+}
+
+fn reject_v3_attempt(
+    rt: &mut ActiveRuntime,
+    ui: &AppWindow,
+    device_key: &[u8; 32],
+    slot_id: [u8; 8],
+    sender_id: u16,
+    src: SocketAddr,
+) {
+    let fail = ControlSignal::AuthFailed { slot_id, sender_id };
+    send_control(&rt.socket, &rt.relay_link, &fail, src);
+    match rt.session.record_wrong_code(slot_id) {
+        WrongCode::ReplaceCode => replace_initial_code(rt, ui, device_key),
+        WrongCode::Retired if rt.session.initial_slot_id() == Some(slot_id) => {
+            retire_initial_code(rt, ui, slot_id);
+        }
+        _ => {}
     }
 }
 
@@ -1286,6 +1460,12 @@ fn main() -> Result<(), slint::PlatformError> {
             let mut session =
                 MeetingSession::new_waiting_with_pin(room_id, sender_id, fresh_pin, now);
             session.set_organizer_rejoin(org_slot, org_secret);
+            let Ok(mut v3) = V3Session::new(sender_id) else {
+                return;
+            };
+            if v3.create_group().is_err() {
+                return;
+            }
 
             let relay_link = RefCell::new(RelayLink::new(relay_addr, sender_id));
             if let Some(slot_id) = session.initial_slot_id() {
@@ -1339,6 +1519,10 @@ fn main() -> Result<(), slint::PlatformError> {
                 has_relay_peers: false,
                 direct_peers: HashMap::new(),
                 session,
+                v3,
+                v3_host: true,
+                v3_security_dirty: false,
+                control_reassembler: Reassembler::default(),
                 pending_host_handshakes: HashMap::new(),
                 pending_joiner_handshake: None,
                 joiner_awaiting_host_confirm: false,
@@ -1482,10 +1666,6 @@ fn main() -> Result<(), slint::PlatformError> {
             let Ok(cam_encode_worker) = VideoEncodeWorker::start(initial_profile) else {
                 return;
             };
-            let Ok((spake2, share)) = Spake2Handshake::start(Spake2Role::Joiner, &pin) else {
-                return;
-            };
-
             let dev_key = profile_ref.borrow().device_key;
             let org_fallback = derive_organizer_rejoin(&dev_key, &pin);
 
@@ -1496,12 +1676,32 @@ fn main() -> Result<(), slint::PlatformError> {
             let Ok(session) = MeetingSession::new_waiting(0, sender_id, now) else {
                 return;
             };
-
-            let join_msg = ControlSignal::JoinSlot {
+            let Ok(v3) = V3Session::new(sender_id) else {
+                return;
+            };
+            let public_context =
+                encode_public_context(PROTOCOL_VERSION, &slot_id, sender_id, V3_BROADCAST);
+            let mut rng = OsEntropy;
+            let Ok((initiator, msg1)) =
+                cpace_oquake_init(pin.as_str().as_bytes(), &public_context, &[], &mut rng)
+            else {
+                return;
+            };
+            let pending_joiner = PendingJoinerHandshake {
+                initiator: Some(initiator),
+                pake_key: None,
+                prs: Zeroizing::new(pin.as_str().as_bytes().to_vec()),
                 slot_id,
+                room_id: 0,
+                host_sender_id: V3_BROADCAST,
+            };
+
+            let join_msg = ControlSignal::PakeInit {
+                slot_id,
+                room_id: 0,
                 sender_id,
-                spake2_share: share,
-                version: PROTOCOL_VERSION,
+                target_sender_id: V3_BROADCAST,
+                payload: msg1,
             }
             .encode();
             let relay_link = RefCell::new(RelayLink::new(relay_addr, sender_id));
@@ -1532,8 +1732,12 @@ fn main() -> Result<(), slint::PlatformError> {
                 has_relay_peers: false,
                 direct_peers: HashMap::new(),
                 session,
+                v3,
+                v3_host: false,
+                v3_security_dirty: false,
+                control_reassembler: Reassembler::default(),
                 pending_host_handshakes: HashMap::new(),
-                pending_joiner_handshake: Some((spake2, slot_id)),
+                pending_joiner_handshake: Some(pending_joiner),
                 joiner_awaiting_host_confirm: false,
                 pending_join_raw: Some(join_msg),
                 pending_org_fallback: Some(org_fallback),
@@ -1949,7 +2153,7 @@ fn main() -> Result<(), slint::PlatformError> {
             scr_flag.store(false, Ordering::Relaxed);
             cam_flag.store(false, Ordering::Relaxed);
             if let Some(rt) = runtime_ref.borrow_mut().as_mut() {
-                if let Ok(Some(bye)) = rt.session.seal_direct(3, 0, 1, b"BYE") {
+                if let Ok(bye) = rt.v3.seal_media(rt.session.room_id, 0, 3, 1, b"BYE") {
                     send_media_packet(rt, &bye, Instant::now());
                 }
                 if rt.remote_order.is_empty() {
@@ -2049,6 +2253,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 drain_udp_packets(lan, &mut incoming);
             }
 
+            rt.control_reassembler.expire(now);
             let mut decoded_audio_frames: Vec<[f32; VOICE_FRAME_SAMPLES]> = Vec::new();
             for (pkt, src) in incoming {
                 if abort_message.is_some() {
@@ -2061,7 +2266,17 @@ fn main() -> Result<(), slint::PlatformError> {
                         for datagram in resend {
                             let _ = rt.socket.send_to(&datagram, rt.configured_relay);
                         }
-                    } else if let Ok(sig) = ControlSignal::decode(&pkt) {
+                    } else {
+                        let assembled = if pkt[4] == CHUNK_FRAME_TYPE {
+                            Chunk::decode(&pkt)
+                                .ok()
+                                .and_then(|chunk| rt.control_reassembler.accept(src, chunk, now))
+                        } else {
+                            Some(pkt.clone())
+                        };
+                        if let Some(frame) = assembled
+                            && let Ok(sig) = ControlSignal::decode(&frame)
+                        {
                         let (local_name, dev_key) = {
                             let p = profile_ref.borrow();
                             (p.name.clone(), p.device_key)
@@ -2088,7 +2303,8 @@ fn main() -> Result<(), slint::PlatformError> {
                             break;
                         }
                     }
-                } else if let Ok(Some((hdr, plain))) = rt.session.decrypt_incoming(&pkt) {
+                    }
+                } else if let Ok((hdr, plain)) = rt.v3.open_media(&pkt) {
                     if hdr.sender_id == rt.session.local_sender_id {
                         continue;
                     }
@@ -2404,7 +2620,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             if missing_or_stale && can_send {
                                 rt.remote_last_pli.insert((peer_id, 1), now);
                                 rt.pli_seq = rt.pli_seq.wrapping_add(1);
-                                let _ = rt.session.enqueue_media(8, 0, rt.pli_seq, &[1]);
+                                let _ = rt.enqueue_v3(8, 0, rt.pli_seq, &[1]);
                             }
                         }
                         if *rt.remote_screen_on.get(&peer_id).unwrap_or(&false) {
@@ -2421,7 +2637,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             if missing_or_stale && can_send {
                                 rt.remote_last_pli.insert((peer_id, 7), now);
                                 rt.pli_seq = rt.pli_seq.wrapping_add(1);
-                                let _ = rt.session.enqueue_media(8, 0, rt.pli_seq, &[7]);
+                                let _ = rt.enqueue_v3(8, 0, rt.pli_seq, &[7]);
                             }
                         }
                     }
@@ -2555,7 +2771,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         rt.last_telemetry_send = now;
                         rt.telemetry_seq = rt.telemetry_seq.wrapping_add(1);
                         let report = rt.rx_monitor.snapshot_and_reset(now).encode();
-                        let _ = rt.session.enqueue_media(2, 0, rt.telemetry_seq, &report);
+                        let _ = rt.enqueue_v3(2, 0, rt.telemetry_seq, &report);
                     }
 
                     if rt.meta_burst_remaining > 0
@@ -2619,7 +2835,9 @@ fn main() -> Result<(), slint::PlatformError> {
                                 rt.voice_bundler.push_encoded_20ms(encoded, active_voice)
                             {
                                 rt.audio_seq = rt.audio_seq.wrapping_add(1);
-                                let _ = rt.session.enqueue_media(
+                                let _ = enqueue_v3_media(
+                                    &rt.v3,
+                                    &mut rt.session,
                                     0,
                                     VOICE_BUNDLE_TIER,
                                     rt.audio_seq,
@@ -2651,9 +2869,14 @@ fn main() -> Result<(), slint::PlatformError> {
                             && let Ok(encoded) = enc.encode_20ms(&pcm)
                         {
                             rt.screen_audio_seq = rt.screen_audio_seq.wrapping_add(1);
-                            let _ = rt
-                                .session
-                                .enqueue_media(6, 3, rt.screen_audio_seq, &encoded);
+                            let _ = enqueue_v3_media(
+                                &rt.v3,
+                                &mut rt.session,
+                                6,
+                                3,
+                                rt.screen_audio_seq,
+                                &encoded,
+                            );
                         }
                     }
                 }
@@ -2716,8 +2939,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         for chunk in encoded.chunks {
                             rt.cam_pkt_seq = rt.cam_pkt_seq.wrapping_add(1);
                             let _ =
-                                rt.session
-                                    .enqueue_media(1, encoded.tier, rt.cam_pkt_seq, &chunk);
+                                rt.enqueue_v3(1, encoded.tier, rt.cam_pkt_seq, &chunk);
                         }
                     }
                 }
@@ -2727,7 +2949,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         if sharing && !audio_only && rt.session.mutual_pin().is_some() {
                             for chunk in encoded.chunks {
                                 rt.screen_pkt_seq = rt.screen_pkt_seq.wrapping_add(1);
-                                let _ = rt.session.enqueue_media(
+                                let _ = rt.enqueue_v3(
                                     7,
                                     encoded.tier,
                                     rt.screen_pkt_seq,
@@ -2753,12 +2975,12 @@ fn main() -> Result<(), slint::PlatformError> {
                     ui.set_mutual_pin(mp.into());
                 }
 
-                if let Some(key) = rt.session.session_key()
-                    && ui.get_security_code_line_1().is_empty()
-                {
-                    let (l1, l2) = derive_security_code(key);
-                    ui.set_security_code_line_1(l1.into());
-                    ui.set_security_code_line_2(l2.into());
+                if rt.v3_security_dirty || ui.get_security_code_line_1().is_empty() {
+                    sync_v3_security_code(rt, &ui);
+                    if rt.v3_security_dirty {
+                        ui.set_e2ee_verified(false);
+                    }
+                    rt.v3_security_dirty = false;
                 }
 
                 if rt.ui_dirty || now.duration_since(rt.last_ui_sync) >= Duration::from_millis(120)
@@ -2797,19 +3019,35 @@ fn try_organizer_rejoin_fallback(rt: &mut ActiveRuntime, now: Instant) -> bool {
     let Some((org_slot, org_secret)) = rt.pending_org_fallback.take() else {
         return false;
     };
-    let Ok((spake2, share)) = Spake2Handshake::start_with_secret(Spake2Role::Joiner, &org_secret)
+    let public_context = encode_public_context(
+        PROTOCOL_VERSION,
+        &org_slot,
+        rt.session.local_sender_id,
+        V3_BROADCAST,
+    );
+    let mut rng = OsEntropy;
+    let Ok((initiator, msg1)) =
+        cpace_oquake_init(&org_secret, &public_context, &[], &mut rng)
     else {
         return false;
     };
-    let join_msg = ControlSignal::JoinSlot {
+    let join_msg = ControlSignal::PakeInit {
         slot_id: org_slot,
+        room_id: 0,
         sender_id: rt.session.local_sender_id,
-        spake2_share: share,
-        version: PROTOCOL_VERSION,
+        target_sender_id: V3_BROADCAST,
+        payload: msg1,
     }
     .encode();
     send_join_everywhere(&rt.socket, &rt.relay_link, &join_msg);
-    rt.pending_joiner_handshake = Some((spake2, org_slot));
+    rt.pending_joiner_handshake = Some(PendingJoinerHandshake {
+        initiator: Some(initiator),
+        pake_key: None,
+        prs: Zeroizing::new(org_secret.to_vec()),
+        slot_id: org_slot,
+        room_id: 0,
+        host_sender_id: V3_BROADCAST,
+    });
     rt.joiner_awaiting_host_confirm = false;
     rt.pending_join_raw = Some(join_msg);
     rt.used_org_rejoin = Some((org_slot, org_secret));
@@ -2853,6 +3091,26 @@ fn remove_remote_peer(rt: &mut ActiveRuntime, peer_id: u16) {
     if rt.pinned_peer == Some(peer_id as i32) {
         rt.pinned_peer = None;
     }
+    let group_removal = if rt.v3_host
+        && rt
+            .v3
+            .member_sender_ids()
+            .is_ok_and(|members| members.contains(&peer_id))
+    {
+        rt.v3.remove_sender(peer_id).ok()
+    } else {
+        None
+    };
+    if let Some(commit) = group_removal {
+        let slot_id = rt
+            .session
+            .mutual_slot_id()
+            .or_else(|| rt.session.initial_slot_id())
+            .unwrap_or([0; 8]);
+        broadcast_v3_commit(rt, slot_id, commit, Some(peer_id));
+        refresh_v3_code_key(rt, false, Instant::now());
+        rt.v3_security_dirty = true;
+    }
     rt.session.on_participant_left(peer_id);
     rt.session.sync_participant_count(1 + rt.remote_order.len());
     rt.ui_dirty = true;
@@ -2878,15 +3136,9 @@ fn handle_incoming_control(
         ControlSignal::JoinSlot {
             slot_id,
             sender_id,
-            spake2_share,
             version,
+            ..
         } => {
-            if rt.session.sender_id_in_use(sender_id)
-                || rt.pending_joiner_handshake.is_some()
-                || !rt.session.accepts_code_attempt(&slot_id)
-            {
-                return None;
-            }
             if version != PROTOCOL_VERSION {
                 let update = ControlSignal::UpdateNeeded {
                     slot_id,
@@ -2894,275 +3146,403 @@ fn handle_incoming_control(
                     version: PROTOCOL_VERSION,
                 };
                 send_control(&rt.socket, &rt.relay_link, &update, src);
+            }
+        }
+        ControlSignal::Spake2Reply { .. }
+        | ControlSignal::KeyConfirm { .. }
+        | ControlSignal::HostConfirm { .. } => {}
+        ControlSignal::PakeInit {
+            slot_id,
+            sender_id,
+            payload,
+            ..
+        } => {
+            if !rt.v3_host
+                || rt.session.sender_id_in_use(sender_id)
+                || rt.pending_joiner_handshake.is_some()
+                || !rt.session.accepts_code_attempt(&slot_id)
+            {
                 return None;
             }
             if let Some(existing) = rt.pending_host_handshakes.get(&sender_id)
                 && existing.slot_id == slot_id
-                && existing.peer_share == spake2_share
+                && existing.msg1 == payload
             {
-                let reply = ControlSignal::Spake2Reply {
+                let reply = ControlSignal::PakeResp {
                     slot_id,
-                    sender_id,
-                    spake2_share: existing.reply_share,
+                    room_id: rt.session.room_id,
+                    sender_id: rt.session.local_sender_id,
+                    target_sender_id: sender_id,
+                    payload: existing.reply.clone(),
                 };
                 send_control(&rt.socket, &rt.relay_link, &reply, src);
                 return None;
             }
 
-            let started = if rt.session.initial_slot_id() == Some(slot_id) {
+            let prs = if rt.session.initial_slot_id() == Some(slot_id) {
                 rt.session
                     .initial_pin()
-                    .and_then(|s| PinCode::parse(s).ok())
-                    .and_then(|p| Spake2Handshake::start(Spake2Role::Host, &p).ok())
+                    .map(|pin| Zeroizing::new(pin.as_bytes().to_vec()))
             } else if rt.session.mutual_slot_id() == Some(slot_id) {
                 rt.session
                     .mutual_pin()
-                    .and_then(|s| PinCode::parse(s).ok())
-                    .and_then(|p| Spake2Handshake::start(Spake2Role::Host, &p).ok())
+                    .map(|pin| Zeroizing::new(pin.as_bytes().to_vec()))
             } else if let Some((org_slot, org_secret)) = rt.session.organizer_rejoin()
                 && org_slot == slot_id
             {
-                Spake2Handshake::start_with_secret(Spake2Role::Host, &org_secret).ok()
+                Some(Zeroizing::new(org_secret.to_vec()))
             } else {
                 None
             };
-
-            let (mut hs, reply_share) = started?;
-            let Ok(host_mac) = hs.process_peer_share(&spake2_share) else {
+            let Some(prs) = prs else {
                 return None;
             };
-            let reply = ControlSignal::Spake2Reply {
+            let public_context =
+                encode_public_context(PROTOCOL_VERSION, &slot_id, sender_id, V3_BROADCAST);
+            let mut rng = OsEntropy;
+            let Ok((responder, msg2)) = cpace_oquake_respond(
+                &DST_CPACEOQUAKE_P384_1024,
+                prs.as_slice(),
+                &public_context,
+                &[],
+                &payload,
+                &mut rng,
+            ) else {
+                return None;
+            };
+            let reply = ControlSignal::PakeResp {
                 slot_id,
-                sender_id,
-                spake2_share: reply_share,
+                room_id: rt.session.room_id,
+                sender_id: rt.session.local_sender_id,
+                target_sender_id: sender_id,
+                payload: msg2.clone(),
             };
             send_control(&rt.socket, &rt.relay_link, &reply, src);
             rt.pending_host_handshakes.insert(
                 sender_id,
                 PendingHostHandshake {
-                    hs,
+                    responder: Some(responder),
+                    pake_key: None,
                     slot_id,
-                    peer_share: spake2_share,
-                    reply_share,
-                    host_mac,
+                    msg1: payload,
+                    reply: msg2,
                     created_at: now,
                 },
             );
         }
-        ControlSignal::Spake2Reply {
+        ControlSignal::PakeResp {
             slot_id,
-            spake2_share,
-            ..
+            room_id,
+            sender_id,
+            target_sender_id,
+            payload,
         } => {
-            if rt.joiner_awaiting_host_confirm {
+            if target_sender_id != rt.session.local_sender_id
+                || rt.joiner_awaiting_host_confirm
+            {
                 return None;
             }
-            let (mut hs, expected_slot) = rt.pending_joiner_handshake.take()?;
-            if slot_id != expected_slot {
-                rt.pending_joiner_handshake = Some((hs, expected_slot));
+            let Some(mut pending) = rt.pending_joiner_handshake.take() else {
+                return None;
+            };
+            if pending.slot_id != slot_id {
+                rt.pending_joiner_handshake = Some(pending);
                 return None;
             }
-            let Ok(joiner_mac) = hs.process_peer_share(&spake2_share) else {
+            let Some(initiator) = pending.initiator.take() else {
                 return Some("Meeting ended".to_string());
             };
-            rt.relay_addr = src;
-            rt.has_relay_peers = true;
-            rt.relay_expired_at = None;
-            rt.joiner_awaiting_host_confirm = true;
-            let confirm = ControlSignal::KeyConfirm {
-                slot_id,
-                sender_id: rt.session.local_sender_id,
-                mac: joiner_mac,
+            let public_context = encode_public_context(
+                PROTOCOL_VERSION,
+                &slot_id,
+                rt.session.local_sender_id,
+                V3_BROADCAST,
+            );
+            let mut rng = OsEntropy;
+            let Ok((raw_pake_key, msg3, _)) = cpace_oquake_finish(
+                &DST_CPACEOQUAKE_P384_1024,
+                pending.prs.as_slice(),
+                &public_context,
+                &initiator,
+                &payload,
+                &mut rng,
+            ) else {
+                return Some("Meeting ended".to_string());
             };
-            send_control(&rt.socket, &rt.relay_link, &confirm, src);
-            rt.pending_joiner_handshake = Some((hs, slot_id));
+            let pake_key = SessionKey::from_bytes(*raw_pake_key.as_bytes());
+            let Ok(key_package) = rt.v3.key_package() else {
+                return Some("Meeting ended".to_string());
+            };
+            let Ok(sealed_package) = seal_key_package(
+                &pake_key,
+                &slot_id,
+                rt.session.local_sender_id,
+                &key_package,
+            ) else {
+                return Some("Meeting ended".to_string());
+            };
+            pending.room_id = room_id;
+            pending.host_sender_id = sender_id;
+            pending.pake_key = Some(pake_key.clone());
+            pending.prs.zeroize();
+            rt.v3.set_pake_key(pake_key);
+            rt.joiner_awaiting_host_confirm = true;
+            rt.relay_expired_at = None;
+            if src == rt.configured_relay {
+                rt.relay_addr = src;
+                rt.has_relay_peers = true;
+            } else {
+                rt.direct_peers.insert(sender_id, src);
+            }
+            let finish = ControlSignal::PakeFin {
+                slot_id,
+                room_id,
+                sender_id: rt.session.local_sender_id,
+                target_sender_id: sender_id,
+                payload: msg3,
+            };
+            send_control(&rt.socket, &rt.relay_link, &finish, src);
+            let package = ControlSignal::KeyPackage {
+                slot_id,
+                room_id,
+                sender_id: rt.session.local_sender_id,
+                target_sender_id: sender_id,
+                payload: sealed_package,
+            };
+            send_control(&rt.socket, &rt.relay_link, &package, src);
+            rt.pending_joiner_handshake = Some(pending);
         }
-        ControlSignal::KeyConfirm {
+        ControlSignal::PakeFin {
             slot_id,
             sender_id,
-            mac,
-        } => {
-            let mut pending = rt.pending_host_handshakes.remove(&sender_id)?;
-            if pending.slot_id != slot_id {
-                rt.pending_host_handshakes.insert(sender_id, pending);
-                return None;
-            }
-            if !rt.session.accepts_code_attempt(&slot_id) {
-                return None;
-            }
-            if let Ok(spake2_key) = pending.hs.verify_peer_confirmation(&mac) {
-                insert_remote_peer_sorted(rt, sender_id);
-                rt.session.note_sender_id(sender_id);
-                rt.remote_last_seen.insert(sender_id, now);
-                if src == rt.configured_relay {
-                    rt.has_relay_peers = true;
-                } else {
-                    rt.direct_peers.insert(sender_id, src);
-                }
-                maybe_force_keyframe(rt, now);
-
-                let burned_initial = if rt.session.session_key().is_none() {
-                    rt.session
-                        .activate_session(spake2_key.clone(), now)
-                        .ok()
-                        .flatten()
-                } else {
-                    rt.session.on_participant_joined(sender_id);
-                    None
-                };
-                rt.session.sync_participant_count(1 + rt.remote_order.len());
-
-                if let Some(room_key) = rt.session.session_key()
-                    && let Ok(wrapped_room_key) = wrap_room_key(
-                        &spake2_key,
-                        room_key,
-                        rt.session.room_id,
-                        rt.session.epoch(),
-                    )
-                {
-                    let (l1, l2) = derive_security_code(room_key);
-                    ui.set_security_code_line_1(l1.into());
-                    ui.set_security_code_line_2(l2.into());
-
-                    let confirm = ControlSignal::HostConfirm {
-                        slot_id,
-                        target_sender_id: sender_id,
-                        host_sender_id: rt.session.local_sender_id,
-                        room_id: rt.session.room_id,
-                        epoch: rt.session.epoch(),
-                        participant_count: rt.session.participant_count() as u16,
-                        host_mac: pending.host_mac,
-                        wrapped_room_key,
-                    };
-                    send_control(&rt.socket, &rt.relay_link, &confirm, src);
-                }
-
-                if let Some(old_init_slot) = burned_initial {
-                    let burn = ControlSignal::BurnSlot {
-                        slot_id: old_init_slot,
-                    };
-                    send_through_relay(&rt.socket, &rt.relay_link, &burn);
-                }
-
-                register_active_slots(rt);
-                send_peer_meta_now(
-                    rt,
-                    local_cam_on,
-                    local_screen_on,
-                    local_muted,
-                    device_key,
-                    local_name,
-                );
-                send_org_rejoin_now(rt);
-                rt.ui_dirty = true;
-
-                let probe = ControlSignal::PunchProbe {
-                    room_id: rt.session.room_id,
-                    sender_id: rt.session.local_sender_id,
-                };
-                send_control(&rt.socket, &rt.relay_link, &probe, src);
-            } else {
-                let fail = ControlSignal::AuthFailed { slot_id, sender_id };
-                send_control(&rt.socket, &rt.relay_link, &fail, src);
-                match rt.session.record_wrong_code(slot_id) {
-                    WrongCode::ReplaceCode => replace_initial_code(rt, ui, device_key),
-                    WrongCode::Retired if rt.session.initial_slot_id() == Some(slot_id) => {
-                        retire_initial_code(rt, ui, slot_id);
-                    }
-                    _ => {}
-                }
-            }
-        }
-        ControlSignal::HostConfirm {
-            slot_id,
             target_sender_id,
-            host_sender_id,
-            room_id,
-            epoch,
-            participant_count,
-            host_mac,
-            wrapped_room_key,
+            payload,
+            ..
         } => {
             if target_sender_id != rt.session.local_sender_id {
                 return None;
             }
-            let (mut hs, expected_slot) = rt.pending_joiner_handshake.take()?;
-            if slot_id != expected_slot {
-                rt.pending_joiner_handshake = Some((hs, expected_slot));
+            let Some(pending) = rt.pending_host_handshakes.get_mut(&sender_id) else {
+                return None;
+            };
+            if pending.slot_id != slot_id {
                 return None;
             }
-            if let Ok(spake2_key) = hs.verify_peer_confirmation(&host_mac)
-                && let Ok(room_key) =
-                    unwrap_room_key(&spake2_key, &wrapped_room_key, room_id, epoch)
-                && rt
-                    .session
-                    .join_active_session(room_id, room_key, epoch, participant_count as usize, now)
-                    .is_ok()
-            {
-                rt.join_started_at = None;
-                rt.relay_expired_at = None;
-                rt.joiner_awaiting_host_confirm = false;
-                rt.pending_join_raw = None;
-                rt.pending_org_fallback = None;
-                rt.relay_addr = src;
+            let Some(responder) = pending.responder.take() else {
+                return None;
+            };
+            let mut rng = OsEntropy;
+            match cpace_oquake_responder_finish(
+                &DST_CPACEOQUAKE_P384_1024,
+                &responder,
+                &payload,
+                &mut rng,
+            ) {
+                Ok((key, _)) => {
+                    pending.pake_key = Some(SessionKey::from_bytes(*key.as_bytes()));
+                }
+                Err(_) => {
+                    pending.responder = Some(responder);
+                }
+            }
+        }
+        ControlSignal::KeyPackage {
+            slot_id,
+            sender_id,
+            target_sender_id,
+            payload,
+            ..
+        } => {
+            if target_sender_id != rt.session.local_sender_id {
+                return None;
+            }
+            let Some(pending) = rt.pending_host_handshakes.remove(&sender_id) else {
+                return None;
+            };
+            if pending.slot_id != slot_id {
+                return None;
+            }
+            let Some(pake_key) = pending.pake_key else {
+                return None;
+            };
+            let Ok(key_package) =
+                open_key_package(&pake_key, &slot_id, sender_id, &payload)
+            else {
+                reject_v3_attempt(rt, ui, device_key, slot_id, sender_id, src);
+                return None;
+            };
+            let Ok((commit, welcome)) = rt.v3.add_member(&key_package) else {
+                return None;
+            };
+            let Ok(sealed_welcome) = seal_welcome(
+                &pake_key,
+                &slot_id,
+                rt.session.local_sender_id,
+                &welcome,
+            ) else {
+                return None;
+            };
+            broadcast_v3_commit(rt, slot_id, commit, Some(sender_id));
+            let welcome_signal = ControlSignal::Welcome {
+                slot_id,
+                room_id: rt.session.room_id,
+                sender_id: rt.session.local_sender_id,
+                target_sender_id: sender_id,
+                payload: sealed_welcome,
+            };
+            send_control(&rt.socket, &rt.relay_link, &welcome_signal, src);
+
+            rt.session.note_sender_id(sender_id);
+            rt.remote_last_seen.insert(sender_id, now);
+            if src == rt.configured_relay {
                 rt.has_relay_peers = true;
-                if rt.lan_socket.is_none() {
-                    rt.lan_socket = bind_lan_discovery_udp().ok();
-                }
-                if let Some((org_slot, org_secret)) = rt.used_org_rejoin.take() {
-                    rt.session.set_organizer_rejoin(org_slot, org_secret);
-                }
-                rt.audio = Some(LockFreeAudioEngine::start(Arc::clone(mic_flag)));
-                cam_flag.store(false, Ordering::Relaxed);
-                rt.camera = None;
-                rt.local_cam_frame = None;
-                rt.local_screen_frame = None;
-
-                insert_remote_peer_sorted(rt, host_sender_id);
-                rt.remote_last_seen.insert(host_sender_id, now);
-                maybe_force_keyframe(rt, now);
-                register_active_slots(rt);
-                send_peer_meta_now(rt, false, false, local_muted, device_key, local_name);
-                send_org_rejoin_now(rt);
-                rt.ui_dirty = true;
-
-                if let Some(key) = rt.session.session_key() {
-                    let (l1, l2) = derive_security_code(key);
-                    ui.set_security_code_line_1(l1.into());
-                    ui.set_security_code_line_2(l2.into());
-                }
-
-                ui.set_mic_muted(false);
-                ui.set_camera_enabled(false);
-                ui.set_screen_sharing(false);
-                ui.set_screen_zoom(1.0);
-                ui.set_share_picker_open(false);
-                ui.set_security_modal_open(false);
-                ui.set_e2ee_verified(false);
-                ui.set_code_copied(false);
-                ui.set_e2ee_verified(false);
-                ui.set_code_copied(false);
-                ui.set_e2ee_verified(false);
-                ui.set_code_copied(false);
-                ui.set_join_pin_input("".into());
-                sync_pin_boxes(ui, "");
-                sync_pin_boxes(ui, "");
-                ui.set_initial_pin("".into());
-                ui.set_status_banner("".into());
-                ui.set_status_is_error(false);
-                if let Some(mp) = rt.session.mutual_pin() {
-                    ui.set_mutual_pin(mp.into());
-                }
-                ui.set_screen_mode(1);
-
-                let ack = ControlSignal::PunchAck {
-                    room_id,
-                    sender_id: rt.session.local_sender_id,
-                };
-                send_control(&rt.socket, &rt.relay_link, &ack, src);
             } else {
+                rt.direct_peers.insert(sender_id, src);
+            }
+            let first_member = rt.session.session_key().is_none();
+            refresh_v3_code_key(rt, first_member, now);
+            sync_v3_roster(rt);
+            sync_v3_security_code(rt, ui);
+            ui.set_e2ee_verified(false);
+            maybe_force_keyframe(rt, now);
+            send_peer_meta_now(
+                rt,
+                local_cam_on,
+                local_screen_on,
+                local_muted,
+                device_key,
+                local_name,
+            );
+            send_org_rejoin_now(rt);
+            rt.ui_dirty = true;
+            let probe = ControlSignal::PunchProbe {
+                room_id: rt.session.room_id,
+                sender_id: rt.session.local_sender_id,
+            };
+            send_control(&rt.socket, &rt.relay_link, &probe, src);
+        }
+        ControlSignal::Welcome {
+            slot_id,
+            room_id,
+            sender_id,
+            target_sender_id,
+            payload,
+        } => {
+            if target_sender_id != rt.session.local_sender_id {
+                return None;
+            }
+            let Some(pending) = rt.pending_joiner_handshake.take() else {
+                return None;
+            };
+            if pending.slot_id != slot_id
+                || pending.host_sender_id != sender_id
+                || pending.room_id != room_id
+            {
                 return Some("Meeting ended".to_string());
             }
+            let Some(pake_key) = pending.pake_key.clone() else {
+                return Some("Meeting ended".to_string());
+            };
+            let Ok(welcome) = open_welcome(&pake_key, &slot_id, sender_id, &payload) else {
+                return Some("Meeting ended".to_string());
+            };
+            if rt.v3.join_group(&welcome).is_err() {
+                return Some("Meeting ended".to_string());
+            }
+            rt.v3.clear_pake_key();
+            let Ok(code_key) = rt.v3.meeting_code_key() else {
+                return Some("Meeting ended".to_string());
+            };
+            let participant_count = rt.v3.member_count();
+            if rt
+                .session
+                .join_active_session(room_id, code_key, 0, participant_count, now)
+                .is_err()
+            {
+                return Some("Meeting ended".to_string());
+            }
+            rt.join_started_at = None;
+            rt.relay_expired_at = None;
+            rt.joiner_awaiting_host_confirm = false;
+            rt.pending_join_raw = None;
+            rt.pending_org_fallback = None;
+            if src == rt.configured_relay {
+                rt.relay_addr = src;
+                rt.has_relay_peers = true;
+            }
+            if rt.lan_socket.is_none() {
+                rt.lan_socket = bind_lan_discovery_udp().ok();
+            }
+            if let Some((org_slot, org_secret)) = rt.used_org_rejoin.take() {
+                rt.session.set_organizer_rejoin(org_slot, org_secret);
+            }
+            rt.audio = Some(LockFreeAudioEngine::start(Arc::clone(mic_flag)));
+            cam_flag.store(false, Ordering::Relaxed);
+            rt.camera = None;
+            rt.local_cam_frame = None;
+            rt.local_screen_frame = None;
+            rt.remote_last_seen.insert(sender_id, now);
+            sync_v3_roster(rt);
+            sync_v3_security_code(rt, ui);
+            maybe_force_keyframe(rt, now);
+            register_active_slots(rt);
+            send_peer_meta_now(rt, false, false, local_muted, device_key, local_name);
+            send_org_rejoin_now(rt);
+            rt.ui_dirty = true;
+
+            ui.set_mic_muted(false);
+            ui.set_camera_enabled(false);
+            ui.set_screen_sharing(false);
+            ui.set_screen_zoom(1.0);
+            ui.set_share_picker_open(false);
+            ui.set_security_modal_open(false);
+            ui.set_e2ee_verified(false);
+            ui.set_code_copied(false);
+            ui.set_join_pin_input("".into());
+            sync_pin_boxes(ui, "");
+            ui.set_initial_pin("".into());
+            ui.set_status_banner("".into());
+            ui.set_status_is_error(false);
+            if let Some(mp) = rt.session.mutual_pin() {
+                ui.set_mutual_pin(mp.into());
+            }
+            ui.set_screen_mode(1);
+
+            let ack = ControlSignal::PunchAck {
+                room_id,
+                sender_id: rt.session.local_sender_id,
+            };
+            send_control(&rt.socket, &rt.relay_link, &ack, src);
+        }
+        ControlSignal::Commit {
+            room_id,
+            sender_id,
+            payload,
+            ..
+        } => {
+            if room_id != rt.session.room_id
+                || sender_id == rt.session.local_sender_id
+                || rt.session.session_key().is_none()
+            {
+                return None;
+            }
+            let Ok(members) = rt.v3.member_sender_ids() else {
+                return None;
+            };
+            if !members.contains(&sender_id) {
+                return None;
+            }
+            let Ok(still_member) = rt.v3.process_commit(&payload) else {
+                return None;
+            };
+            if !still_member {
+                return Some("You were removed from the meeting".to_string());
+            }
+            refresh_v3_code_key(rt, false, now);
+            sync_v3_roster(rt);
+            sync_v3_security_code(rt, ui);
+            ui.set_e2ee_verified(false);
+            rt.ui_dirty = true;
         }
         ControlSignal::PunchProbe { room_id, sender_id } => {
             if sender_id == rt.session.local_sender_id
@@ -3230,8 +3610,8 @@ fn handle_incoming_control(
             send_org_rejoin_now(rt);
         }
         ControlSignal::SlotExpired { slot_id } => {
-            if let Some((_, expected_slot)) = rt.pending_joiner_handshake
-                && slot_id == expected_slot
+            if let Some(pending) = rt.pending_joiner_handshake.as_ref()
+                && slot_id == pending.slot_id
                 && !rt.joiner_awaiting_host_confirm
                 && rt.relay_expired_at.is_none()
             {
@@ -3270,8 +3650,8 @@ fn handle_incoming_control(
         } => {
             if version != PROTOCOL_VERSION
                 && !rt.joiner_awaiting_host_confirm
-                && let Some((_, expected_slot)) = rt.pending_joiner_handshake
-                && slot_id == expected_slot
+                && let Some(pending) = rt.pending_joiner_handshake.as_ref()
+                && slot_id == pending.slot_id
             {
                 let message = if version > PROTOCOL_VERSION {
                     "Update hush to join this meeting"

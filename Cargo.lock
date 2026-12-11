@@ -202,11 +202,13 @@ dependencies = [
  "arboard",
  "core-crypto",
  "core-dsp",
+ "core-group",
  "core-media",
  "core-net",
  "getrandom 0.3.4",
  "slint",
  "slint-build",
+ "zeroize",
 ]
 
 [[package]]

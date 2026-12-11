@@ -86,6 +86,10 @@ impl V3Session {
         self.pake_key = Some(key);
     }
 
+    pub fn clear_pake_key(&mut self) {
+        self.pake_key.take();
+    }
+
     pub fn seal_media(
         &self,
         room_id: u32,

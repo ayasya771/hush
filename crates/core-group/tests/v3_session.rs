@@ -149,6 +149,64 @@ fn a_missing_group_is_reported_instead_of_panicking() {
     ));
 }
 
+const CAROL_ID: u16 = 303;
+
+fn complete_join(
+    host: &mut V3Host,
+    joiner: &mut V3Joiner,
+    joiner_id: u16,
+) -> (Vec<u8>, core_crypto::SessionKey) {
+    let mut rng = OsEntropy;
+    let context = encode_public_context(3, &SLOT, joiner_id, HOST_ID);
+    let msg1 = joiner.initiate(PRS, &context, b"", &mut rng).unwrap();
+    let msg2 = host.respond(PRS, &context, b"", &msg1, &mut rng).unwrap();
+    let (joiner_key, msg3) = joiner.finish(PRS, &context, &msg2, &mut rng).unwrap();
+    let host_key = host.finish(&msg3, &mut rng).unwrap();
+    assert!(joiner_key.constant_time_eq(&host_key));
+    let key_package = joiner.session().key_package().unwrap();
+    let sealed = seal_key_package(&joiner_key, &SLOT, joiner_id, &key_package).unwrap();
+    let opened = open_key_package(&host_key, &SLOT, joiner_id, &sealed).unwrap();
+    let (commit, welcome) = host.session_mut().add_member(&opened).unwrap();
+    let sealed = seal_welcome(&host_key, &SLOT, HOST_ID, &welcome).unwrap();
+    let opened = open_welcome(&joiner_key, &SLOT, HOST_ID, &sealed).unwrap();
+    joiner.session_mut().join_group(&opened).unwrap();
+    let joiner_code = joiner.session().meeting_code_key().unwrap();
+    let host_code = host.session().meeting_code_key().unwrap();
+    assert!(host_code.constant_time_eq(&joiner_code));
+    (commit, host_code)
+}
+
+#[test]
+fn meeting_codes_and_media_follow_every_membership_epoch() {
+    let mut host = V3Host::new(HOST_ID).unwrap();
+    let mut bob = V3Joiner::new(JOINER_ID).unwrap();
+    let (_, code_epoch_1) = complete_join(&mut host, &mut bob, JOINER_ID);
+
+    let mut carol = V3Joiner::new(CAROL_ID).unwrap();
+    let (commit_carol, code_epoch_2) = complete_join(&mut host, &mut carol, CAROL_ID);
+    assert!(bob.session_mut().process_commit(&commit_carol).unwrap());
+    let bob_code_epoch_2 = bob.session().meeting_code_key().unwrap();
+    assert!(code_epoch_2.constant_time_eq(&bob_code_epoch_2));
+    assert!(!code_epoch_1.constant_time_eq(&code_epoch_2));
+
+    let bob_packet = bob.session().seal_media(7, 2, 0, 9, b"before-removal").unwrap();
+    assert_eq!(host.session().open_media(&bob_packet).unwrap().1, b"before-removal");
+    assert_eq!(carol.session().open_media(&bob_packet).unwrap().1, b"before-removal");
+
+    let remove_bob = host.session_mut().remove_sender(JOINER_ID).unwrap();
+    assert!(!bob.session_mut().process_commit(&remove_bob).unwrap());
+    assert!(carol.session_mut().process_commit(&remove_bob).unwrap());
+    let code_epoch_3 = host.session().meeting_code_key().unwrap();
+    let carol_code_epoch_3 = carol.session().meeting_code_key().unwrap();
+    assert!(code_epoch_3.constant_time_eq(&carol_code_epoch_3));
+    assert!(!code_epoch_2.constant_time_eq(&code_epoch_3));
+    assert!(carol.session().open_media(&bob_packet).is_err());
+
+    let host_packet = host.session().seal_media(7, 2, 0, 10, b"after-removal").unwrap();
+    assert_eq!(carol.session().open_media(&host_packet).unwrap().1, b"after-removal");
+    assert!(bob.session().open_media(&host_packet).is_err());
+}
+
 #[test]
 fn the_pake_key_never_leaks_into_the_group_state() {
     let mut rng = OsEntropy;

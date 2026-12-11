@@ -146,7 +146,7 @@ impl Peer {
 
     fn recv_frame_within(&self, limit: Duration) -> Option<Vec<u8>> {
         let deadline = Instant::now() + limit;
-        let mut buf = [0u8; 2048];
+        let mut buf = [0u8; core_net::chunk::MAX_MESSAGE_BYTES];
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -1050,3 +1050,146 @@ fn a_message_in_two_chunks_is_put_back_together() {
         "the host gets the join without the padding"
     );
 }
+
+fn v3_init() -> ControlSignal {
+    ControlSignal::PakeInit {
+        slot_id: SLOT,
+        room_id: 0,
+        sender_id: JOINER,
+        target_sender_id: 0,
+        payload: vec![0x11; 99],
+    }
+}
+
+fn v3_response(fill: u8) -> ControlSignal {
+    ControlSignal::PakeResp {
+        slot_id: SLOT,
+        room_id: ROOM,
+        sender_id: HOST,
+        target_sender_id: JOINER,
+        payload: vec![fill; 1759],
+    }
+}
+
+fn v3_finish() -> ControlSignal {
+    ControlSignal::PakeFin {
+        slot_id: SLOT,
+        room_id: ROOM,
+        sender_id: JOINER,
+        target_sender_id: HOST,
+        payload: vec![0x33; 1600],
+    }
+}
+
+fn v3_key_package() -> ControlSignal {
+    ControlSignal::KeyPackage {
+        slot_id: SLOT,
+        room_id: ROOM,
+        sender_id: JOINER,
+        target_sender_id: HOST,
+        payload: vec![0x44; 5000],
+    }
+}
+
+fn v3_welcome() -> ControlSignal {
+    ControlSignal::Welcome {
+        slot_id: SLOT,
+        room_id: ROOM,
+        sender_id: HOST,
+        target_sender_id: JOINER,
+        payload: vec![0x55; 7000],
+    }
+}
+
+fn v3_commit(sender_id: u16, fill: u8) -> ControlSignal {
+    ControlSignal::Commit {
+        slot_id: SLOT,
+        room_id: ROOM,
+        sender_id,
+        target_sender_id: 0,
+        payload: vec![fill; 2500],
+    }
+}
+
+fn send_v3(peer: &Peer, signal: &ControlSignal, chunks: usize) {
+    let datagrams = peer
+        .link
+        .borrow_mut()
+        .datagrams(signal, Instant::now())
+        .expect("a v3 message that fits");
+    assert_eq!(datagrams.len(), chunks, "{signal:?}");
+    for datagram in datagrams {
+        peer.send_raw(&datagram);
+    }
+}
+
+fn admit_v3_pair(relay: &Relay, host: &Peer, joiner: &Peer) {
+    let init = v3_init();
+    send_v3(joiner, &init, 1);
+    assert_eq!(host.expect("v3 init"), init);
+    let response = v3_response(0x22);
+    send_v3(host, &response, 2);
+    assert_eq!(joiner.expect("v3 response"), response);
+    let finish = v3_finish();
+    send_v3(joiner, &finish, 2);
+    assert_eq!(host.expect("v3 finish"), finish);
+    let key_package = v3_key_package();
+    send_v3(joiner, &key_package, 5);
+    assert_eq!(host.expect("v3 key package"), key_package);
+    let welcome = v3_welcome();
+    send_v3(host, &welcome, 7);
+    assert_eq!(joiner.expect("v3 welcome"), welcome);
+    let _ = relay;
+}
+
+#[test]
+fn v3_frames_cross_the_relay_and_commits_require_member_sources() {
+    let relay = Relay::start();
+    let host = registered_host(&relay);
+    let joiner = relay.peer();
+    admit_v3_pair(&relay, &host, &joiner);
+
+    let from_host = v3_commit(HOST, 0x61);
+    send_v3(&host, &from_host, 3);
+    assert_eq!(joiner.expect("host commit"), from_host);
+    let from_joiner = v3_commit(JOINER, 0x62);
+    send_v3(&joiner, &from_joiner, 3);
+    assert_eq!(host.expect("joiner commit"), from_joiner);
+    joiner.expect_silence("a commit is not echoed to its sender");
+
+    let outsider = relay.peer();
+    send_v3(&outsider, &v3_commit(JOINER, 0x66), 3);
+    host.expect_silence("a commit with a member id from the wrong source");
+    joiner.expect_silence("an outsider does not receive room commits");
+
+    let still_host = v3_commit(HOST, 0x63);
+    send_v3(&host, &still_host, 3);
+    assert_eq!(joiner.expect("commit after the forgery"), still_host);
+}
+
+#[test]
+fn v3_only_the_broker_can_answer_and_early_packages_do_not_forward() {
+    let relay = Relay::start();
+    let host = registered_host(&relay);
+    let joiner = relay.peer();
+    let outsider = relay.peer();
+
+    let init = v3_init();
+    send_v3(&joiner, &init, 1);
+    assert_eq!(host.expect("v3 init before a forged response"), init);
+    send_v3(&outsider, &v3_response(0x66), 2);
+    joiner.expect_silence("a v3 response from an outsider");
+    send_v3(&joiner, &v3_key_package(), 5);
+    host.expect_silence("a key package before the broker answered");
+
+    let response = v3_response(0x22);
+    send_v3(&host, &response, 2);
+    assert_eq!(joiner.expect("the broker's v3 response"), response);
+    let finish = v3_finish();
+    send_v3(&joiner, &finish, 2);
+    assert_eq!(host.expect("v3 finish after the response"), finish);
+    let key_package = v3_key_package();
+    send_v3(&joiner, &key_package, 5);
+    assert_eq!(host.expect("v3 key package after the response"), key_package);
+}
+
