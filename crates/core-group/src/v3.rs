@@ -14,8 +14,6 @@ use crate::{GroupCryptoError, MeetingGroup, MeetingPeer};
 
 pub const V3_DIR_JOINER_TO_HOST: u8 = 1;
 pub const V3_DIR_HOST_TO_JOINER: u8 = 2;
-pub const V3_KEYPACKAGE_LEN: usize = 96;
-pub const V3_COMMIT_LEN_MAX: usize = 64 * 1024;
 
 #[derive(Debug, Error)]
 pub enum V3SessionError {
@@ -123,14 +121,41 @@ impl V3Session {
     pub fn member_count(&self) -> usize {
         self.group.as_ref().map_or(0, |g| g.member_count())
     }
+
+    pub fn member_sender_ids(&self) -> Result<Vec<u16>, V3SessionError> {
+        let group = self.group.as_ref().ok_or(V3SessionError::FrameLength)?;
+        Ok(group.member_sender_ids()?)
+    }
+
+    pub fn meeting_code_key(&self) -> Result<SessionKey, V3SessionError> {
+        let group = self.group.as_ref().ok_or(V3SessionError::FrameLength)?;
+        Ok(group.meeting_code_key())
+    }
+
+    pub fn epoch(&self) -> Option<u64> {
+        self.group.as_ref().map(|g| g.epoch())
+    }
+
+    pub fn remove_sender(&mut self, sender_id: u16) -> Result<Vec<u8>, V3SessionError> {
+        let group = self.group.as_mut().ok_or(V3SessionError::FrameLength)?;
+        Ok(group.remove_sender(sender_id)?)
+    }
 }
 
-pub fn encode_public_context(version: u8, slot_id: &[u8; 8], role: u8) -> Vec<u8> {
-    let mut out = Vec::with_capacity(4 + 4 + 8 + 1);
-    out.extend_from_slice(&version.to_be_bytes());
-    out.extend_from_slice(&(slot_id.len() as u32).to_be_bytes());
-    out.extend_from_slice(slot_id);
-    out.push(role);
+pub fn encode_public_context(
+    version: u8,
+    slot_id: &[u8; 8],
+    joiner_sender_id: u16,
+    host_sender_id: u16,
+) -> Vec<u8> {
+    let joiner = joiner_sender_id.to_be_bytes();
+    let host = host_sender_id.to_be_bytes();
+    let mut out = Vec::with_capacity(4 + 8 + 4 + 2 + 4 + 2 + 1);
+    for field in [slot_id.as_slice(), joiner.as_slice(), host.as_slice()] {
+        out.extend_from_slice(&(field.len() as u32).to_be_bytes());
+        out.extend_from_slice(field);
+    }
+    out.push(version);
     out
 }
 

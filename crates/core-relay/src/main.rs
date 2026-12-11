@@ -451,7 +451,7 @@ fn handle_control(
         }
         ControlSignal::PakeInit {
             slot_id,
-            room_id,
+            room_id: _,
             sender_id,
             ..
         } => {
@@ -461,9 +461,6 @@ fn handle_control(
             let Some(entry) = slots.get_mut(&slot_id) else {
                 return;
             };
-            if entry.room_id != room_id {
-                return;
-            }
             if entry.guard.check().is_err() {
                 let locked = ControlSignal::SlotLocked { slot_id }.encode();
                 let _ = socket.send_to(&locked, src);
@@ -492,13 +489,6 @@ fn handle_control(
         }
         ControlSignal::PakeResp {
             slot_id,
-            sender_id: _,
-            target_sender_id,
-            ..
-        }
-        | ControlSignal::Welcome {
-            slot_id,
-            sender_id: _,
             target_sender_id,
             ..
         } => {
@@ -508,6 +498,35 @@ fn handle_control(
             {
                 pending.2 = true;
                 let _ = socket.send_to(raw, pending.0);
+            }
+        }
+        ControlSignal::Welcome {
+            slot_id,
+            room_id,
+            target_sender_id,
+            ..
+        } => {
+            if let Some(entry) = slots.get_mut(&slot_id)
+                && entry.room_id == room_id
+                && let Some(&(joiner_addr, broker_addr, true)) =
+                    entry.pending_joiners.get(&target_sender_id)
+                && src == broker_addr
+            {
+                entry.pending_joiners.remove(&target_sender_id);
+                entry.guard = AttemptGuard::new();
+                let room = rooms.entry(room_id).or_insert_with(|| RoomState {
+                    members: HashMap::new(),
+                    last_active: now,
+                });
+                room.members.insert(
+                    target_sender_id,
+                    MemberEntry {
+                        addr: joiner_addr,
+                        last_seen: now,
+                    },
+                );
+                room.last_active = now;
+                let _ = socket.send_to(raw, joiner_addr);
             }
         }
         ControlSignal::PakeFin {
@@ -521,7 +540,8 @@ fn handle_control(
             ..
         } => {
             if let Some(entry) = slots.get_mut(&slot_id)
-                && let Some(&(joiner_addr, broker_addr, _)) = entry.pending_joiners.get(&sender_id)
+                && let Some(&(joiner_addr, broker_addr, true)) =
+                    entry.pending_joiners.get(&sender_id)
                 && src == joiner_addr
             {
                 let _ = socket.send_to(raw, broker_addr);

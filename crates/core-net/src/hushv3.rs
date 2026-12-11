@@ -71,7 +71,18 @@ pub fn payload_fits(payload_len: usize) -> bool {
 }
 
 pub fn decode(buf: &[u8]) -> Option<V3Frame<'_>> {
-    if buf.len() < V3_HEADER_BYTES {
+    if buf.len() < V3_HEADER_BYTES
+        || buf[..4] != crate::CONTROL_MAGIC
+        || !matches!(
+            buf[4],
+            V3_TYPE_PAKE_INIT
+                | V3_TYPE_PAKE_RESP
+                | V3_TYPE_PAKE_FIN
+                | V3_TYPE_KEY_PACKAGE
+                | V3_TYPE_WELCOME
+                | V3_TYPE_COMMIT
+        )
+    {
         return None;
     }
     let mut slot_id = [0u8; 8];

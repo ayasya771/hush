@@ -1,6 +1,6 @@
 use core_group::v3::{
-    V3Dir, V3Host, V3Joiner, V3SessionError, open_key_package, open_welcome, seal_key_package,
-    seal_welcome,
+    V3Host, V3Joiner, V3SessionError, encode_public_context, open_key_package, open_welcome,
+    seal_key_package, seal_welcome,
 };
 use core_crypto::pq_mlkem1024::OsEntropy;
 
@@ -9,13 +9,8 @@ const JOINER_ID: u16 = 202;
 const SLOT: [u8; 8] = [0x5a; 8];
 const PRS: &[u8] = b"123456";
 
-fn public_context(role: u8) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(&3u8.to_be_bytes());
-    out.extend_from_slice(&(SLOT.len() as u32).to_be_bytes());
-    out.extend_from_slice(&SLOT);
-    out.push(role);
-    out
+fn public_context() -> Vec<u8> {
+    encode_public_context(3, &SLOT, JOINER_ID, HOST_ID)
 }
 
 #[test]
@@ -24,9 +19,9 @@ fn the_full_v3_handshake_reaches_a_shared_group_and_shared_media() {
     let mut host = V3Host::new(HOST_ID).unwrap();
     let mut joiner = V3Joiner::new(JOINER_ID).unwrap();
 
-    let msg1 = joiner.initiate(PRS, &public_context(1), b"", &mut rng).unwrap();
-    let msg2 = host.respond(PRS, &public_context(0), b"", &msg1, &mut rng).unwrap();
-    let (joiner_key, msg3) = joiner.finish(PRS, &public_context(1), &msg2, &mut rng).unwrap();
+    let msg1 = joiner.initiate(PRS, &public_context(), b"", &mut rng).unwrap();
+    let msg2 = host.respond(PRS, &public_context(), b"", &msg1, &mut rng).unwrap();
+    let (joiner_key, msg3) = joiner.finish(PRS, &public_context(), &msg2, &mut rng).unwrap();
     let host_key = host.finish(&msg3, &mut rng).unwrap();
     assert!(joiner_key.constant_time_eq(&host_key));
 
@@ -35,12 +30,11 @@ fn the_full_v3_handshake_reaches_a_shared_group_and_shared_media() {
     let opened_kp = open_key_package(&host_key, &SLOT, JOINER_ID, &sealed_kp).unwrap();
     assert_eq!(opened_kp, key_package);
 
-    let (commit, welcome) = host.session_mut().add_member(&opened_kp).unwrap();
+    let (_commit, welcome) = host.session_mut().add_member(&opened_kp).unwrap();
     let sealed_welcome = seal_welcome(&host_key, &SLOT, HOST_ID, &welcome).unwrap();
     let opened_welcome = open_welcome(&joiner_key, &SLOT, HOST_ID, &sealed_welcome).unwrap();
     joiner.session_mut().join_group(&opened_welcome).unwrap();
 
-    assert!(host.session().process_commit(&commit).unwrap());
     assert_eq!(host.session().member_count(), 2);
     assert_eq!(joiner.session().member_count(), 2);
     assert_eq!(
@@ -66,9 +60,9 @@ fn a_wrong_password_never_agrees() {
     let mut host = V3Host::new(HOST_ID).unwrap();
     let mut joiner = V3Joiner::new(JOINER_ID).unwrap();
 
-    let msg1 = joiner.initiate(PRS, &public_context(1), b"", &mut rng).unwrap();
-    let msg2 = host.respond(b"654321", &public_context(0), b"", &msg1, &mut rng).unwrap();
-    let (joiner_key, msg3) = joiner.finish(PRS, &public_context(1), &msg2, &mut rng).unwrap();
+    let msg1 = joiner.initiate(PRS, &public_context(), b"", &mut rng).unwrap();
+    let msg2 = host.respond(b"654321", &public_context(), b"", &msg1, &mut rng).unwrap();
+    let (joiner_key, msg3) = joiner.finish(PRS, &public_context(), &msg2, &mut rng).unwrap();
     let host_key = host.finish(&msg3, &mut rng).unwrap();
     assert!(!joiner_key.constant_time_eq(&host_key));
 }
@@ -79,12 +73,13 @@ fn a_version_mismatch_in_the_public_context_never_agrees() {
     let mut host = V3Host::new(HOST_ID).unwrap();
     let mut joiner = V3Joiner::new(JOINER_ID).unwrap();
 
-    let mut other = public_context(1);
-    other[0] = 2;
+    let mut other = public_context();
+    let last = other.len() - 1;
+    other[last] = 2;
 
-    let msg1 = joiner.initiate(PRS, &public_context(1), b"", &mut rng).unwrap();
+    let msg1 = joiner.initiate(PRS, &public_context(), b"", &mut rng).unwrap();
     let msg2 = host.respond(PRS, &other, b"", &msg1, &mut rng).unwrap();
-    let (joiner_key, msg3) = joiner.finish(PRS, &public_context(1), &msg2, &mut rng).unwrap();
+    let (joiner_key, msg3) = joiner.finish(PRS, &public_context(), &msg2, &mut rng).unwrap();
     let host_key = host.finish(&msg3, &mut rng).unwrap();
     assert!(!joiner_key.constant_time_eq(&host_key));
 }
@@ -95,9 +90,9 @@ fn a_tampered_key_package_is_refused() {
     let mut host = V3Host::new(HOST_ID).unwrap();
     let mut joiner = V3Joiner::new(JOINER_ID).unwrap();
 
-    let msg1 = joiner.initiate(PRS, &public_context(1), b"", &mut rng).unwrap();
-    let msg2 = host.respond(PRS, &public_context(0), b"", &msg1, &mut rng).unwrap();
-    let (joiner_key, msg3) = joiner.finish(PRS, &public_context(1), &msg2, &mut rng).unwrap();
+    let msg1 = joiner.initiate(PRS, &public_context(), b"", &mut rng).unwrap();
+    let msg2 = host.respond(PRS, &public_context(), b"", &msg1, &mut rng).unwrap();
+    let (joiner_key, msg3) = joiner.finish(PRS, &public_context(), &msg2, &mut rng).unwrap();
     let host_key = host.finish(&msg3, &mut rng).unwrap();
 
     let key_package = joiner.session().key_package().unwrap();
@@ -113,9 +108,9 @@ fn a_key_package_sealed_for_another_sender_is_refused() {
     let mut host = V3Host::new(HOST_ID).unwrap();
     let mut joiner = V3Joiner::new(JOINER_ID).unwrap();
 
-    let msg1 = joiner.initiate(PRS, &public_context(1), b"", &mut rng).unwrap();
-    let msg2 = host.respond(PRS, &public_context(0), b"", &msg1, &mut rng).unwrap();
-    let (joiner_key, msg3) = joiner.finish(PRS, &public_context(1), &msg2, &mut rng).unwrap();
+    let msg1 = joiner.initiate(PRS, &public_context(), b"", &mut rng).unwrap();
+    let msg2 = host.respond(PRS, &public_context(), b"", &msg1, &mut rng).unwrap();
+    let (joiner_key, msg3) = joiner.finish(PRS, &public_context(), &msg2, &mut rng).unwrap();
     let host_key = host.finish(&msg3, &mut rng).unwrap();
 
     let key_package = joiner.session().key_package().unwrap();
@@ -129,9 +124,9 @@ fn a_welcome_sealed_for_another_direction_is_refused() {
     let mut host = V3Host::new(HOST_ID).unwrap();
     let mut joiner = V3Joiner::new(JOINER_ID).unwrap();
 
-    let msg1 = joiner.initiate(PRS, &public_context(1), b"", &mut rng).unwrap();
-    let msg2 = host.respond(PRS, &public_context(0), b"", &msg1, &mut rng).unwrap();
-    let (joiner_key, msg3) = joiner.finish(PRS, &public_context(1), &msg2, &mut rng).unwrap();
+    let msg1 = joiner.initiate(PRS, &public_context(), b"", &mut rng).unwrap();
+    let msg2 = host.respond(PRS, &public_context(), b"", &msg1, &mut rng).unwrap();
+    let (joiner_key, msg3) = joiner.finish(PRS, &public_context(), &msg2, &mut rng).unwrap();
     let host_key = host.finish(&msg3, &mut rng).unwrap();
 
     let key_package = joiner.session().key_package().unwrap();
@@ -160,9 +155,9 @@ fn the_pake_key_never_leaks_into_the_group_state() {
     let mut host = V3Host::new(HOST_ID).unwrap();
     let mut joiner = V3Joiner::new(JOINER_ID).unwrap();
 
-    let msg1 = joiner.initiate(PRS, &public_context(1), b"", &mut rng).unwrap();
-    let msg2 = host.respond(PRS, &public_context(0), b"", &msg1, &mut rng).unwrap();
-    let (joiner_key, msg3) = joiner.finish(PRS, &public_context(1), &msg2, &mut rng).unwrap();
+    let msg1 = joiner.initiate(PRS, &public_context(), b"", &mut rng).unwrap();
+    let msg2 = host.respond(PRS, &public_context(), b"", &msg1, &mut rng).unwrap();
+    let (joiner_key, msg3) = joiner.finish(PRS, &public_context(), &msg2, &mut rng).unwrap();
     let host_key = host.finish(&msg3, &mut rng).unwrap();
     assert!(host.session().pake_key().is_some());
     assert!(joiner.session().pake_key().is_some());

@@ -43,8 +43,8 @@ fn old_layout(kind: u8, fields: &[&[u8]]) -> Vec<u8> {
 }
 
 #[test]
-fn this_release_is_version_2_and_old_apps_are_version_0() {
-    assert_eq!(PROTOCOL_VERSION, 2);
+fn this_release_is_version_3_and_old_apps_are_version_0() {
+    assert_eq!(PROTOCOL_VERSION, 3);
     assert_eq!(LEGACY_PROTOCOL_VERSION, 0);
 }
 
@@ -65,7 +65,7 @@ fn the_version_is_the_last_byte_of_register_and_join() {
 
 #[test]
 fn every_version_survives_a_round_trip() {
-    for version in [0u8, 1, 2, 0x7f, 0xff] {
+    for version in [0u8, 1, 2, 3, 0x7f, 0xff] {
         for signal in [register(version), join(version), update(version)] {
             assert_eq!(ControlSignal::decode(&signal.encode()).unwrap(), signal);
         }

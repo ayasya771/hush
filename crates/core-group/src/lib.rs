@@ -421,6 +421,7 @@ impl MeetingPeer {
 pub struct MeetingGroup {
     group: Group<HushMlsConfig>,
     media: EpochMediaCipher,
+    code_key: SessionKey,
 }
 
 fn sender_id_of(member: &mls_rs_core::group::Member) -> Result<u16, GroupCryptoError> {
@@ -438,22 +439,30 @@ fn sender_id_of(member: &mls_rs_core::group::Member) -> Result<u16, GroupCryptoE
 impl MeetingGroup {
     fn export_epoch_keys(
         group: &mut Group<HushMlsConfig>,
-    ) -> Result<Vec<(u16, SessionKey)>, GroupCryptoError> {
+    ) -> Result<(Vec<(u16, SessionKey)>, SessionKey), GroupCryptoError> {
         let mut ctx = [0u8; 12];
         ctx[..8].copy_from_slice(&group.current_epoch().to_be_bytes());
         let mut keys = Vec::new();
         for member in group.roster().members() {
             let sender_id = sender_id_of(&member)?;
             ctx[8..12].copy_from_slice(&member.index.to_be_bytes());
-            let raw = group.export_secret(b"hush-media-v3", &ctx, 32)?;
+            let mut raw = group.export_secret(b"hush-media-v3", &ctx, 32)?;
             let mut arr: [u8; 32] = (&raw[..])
                 .try_into()
                 .map_err(|_| GroupCryptoError::KeyLength)?;
             keys.push((sender_id, SessionKey::from_bytes(arr)));
             arr.zeroize();
+            raw.zeroize();
         }
+        let mut raw = group.export_secret(b"hush-meeting-code-v3", &ctx[..8], 32)?;
+        let mut arr: [u8; 32] = (&raw[..])
+            .try_into()
+            .map_err(|_| GroupCryptoError::KeyLength)?;
+        let code_key = SessionKey::from_bytes(arr);
+        arr.zeroize();
+        raw.zeroize();
         group.delete_exporter();
-        Ok(keys)
+        Ok((keys, code_key))
     }
 
     fn from_group(mut group: Group<HushMlsConfig>) -> Result<Self, GroupCryptoError> {
@@ -463,13 +472,18 @@ impl MeetingGroup {
             .member_with_index(local_index)
             .map_err(|_| GroupCryptoError::Identity)?;
         let local_sender_id = sender_id_of(&local_member)?;
-        let keys = Self::export_epoch_keys(&mut group)?;
+        let (keys, code_key) = Self::export_epoch_keys(&mut group)?;
         let media = EpochMediaCipher::new(local_sender_id, group.current_epoch(), keys);
-        Ok(Self { group, media })
+        Ok(Self {
+            group,
+            media,
+            code_key,
+        })
     }
 
     fn rotate_media(&mut self) -> Result<(), GroupCryptoError> {
-        let keys = Self::export_epoch_keys(&mut self.group)?;
+        let (keys, code_key) = Self::export_epoch_keys(&mut self.group)?;
+        self.code_key = code_key;
         self.media.advance_epoch(self.group.current_epoch(), keys);
         Ok(())
     }
@@ -488,6 +502,14 @@ impl MeetingGroup {
 
     pub fn member_count(&self) -> usize {
         self.group.roster().members().len()
+    }
+
+    pub fn member_sender_ids(&self) -> Result<Vec<u16>, GroupCryptoError> {
+        self.group.roster().members().iter().map(sender_id_of).collect()
+    }
+
+    pub fn meeting_code_key(&self) -> SessionKey {
+        self.code_key.clone()
     }
 
     pub fn security_code(&self) -> Result<(String, String), GroupCryptoError> {
@@ -523,6 +545,17 @@ impl MeetingGroup {
         self.group.apply_pending_commit()?;
         self.rotate_media()?;
         Ok(commit.commit_message.to_bytes()?)
+    }
+
+    pub fn remove_sender(&mut self, sender_id: u16) -> Result<Vec<u8>, GroupCryptoError> {
+        let member = self
+            .group
+            .roster()
+            .members()
+            .into_iter()
+            .find(|member| sender_id_of(member).ok() == Some(sender_id))
+            .ok_or(GroupCryptoError::Identity)?;
+        self.remove_member(member.index as u16)
     }
 
     pub fn process_commit(&mut self, commit_bytes: &[u8]) -> Result<bool, GroupCryptoError> {

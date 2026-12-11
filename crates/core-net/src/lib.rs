@@ -900,14 +900,14 @@ impl ControlSignal {
                 target_sender_id,
                 payload,
             } => {
-                out.extend_from_slice(&hushv3::encode(
+                return hushv3::encode(
                     hushv3::V3_TYPE_PAKE_INIT,
                     slot_id,
                     *room_id,
                     *sender_id,
                     *target_sender_id,
                     payload,
-                ));
+                );
             }
             Self::PakeResp {
                 slot_id,
@@ -916,14 +916,14 @@ impl ControlSignal {
                 target_sender_id,
                 payload,
             } => {
-                out.extend_from_slice(&hushv3::encode(
+                return hushv3::encode(
                     hushv3::V3_TYPE_PAKE_RESP,
                     slot_id,
                     *room_id,
                     *sender_id,
                     *target_sender_id,
                     payload,
-                ));
+                );
             }
             Self::PakeFin {
                 slot_id,
@@ -932,14 +932,14 @@ impl ControlSignal {
                 target_sender_id,
                 payload,
             } => {
-                out.extend_from_slice(&hushv3::encode(
+                return hushv3::encode(
                     hushv3::V3_TYPE_PAKE_FIN,
                     slot_id,
                     *room_id,
                     *sender_id,
                     *target_sender_id,
                     payload,
-                ));
+                );
             }
             Self::KeyPackage {
                 slot_id,
@@ -948,14 +948,14 @@ impl ControlSignal {
                 target_sender_id,
                 payload,
             } => {
-                out.extend_from_slice(&hushv3::encode(
+                return hushv3::encode(
                     hushv3::V3_TYPE_KEY_PACKAGE,
                     slot_id,
                     *room_id,
                     *sender_id,
                     *target_sender_id,
                     payload,
-                ));
+                );
             }
             Self::Welcome {
                 slot_id,
@@ -964,14 +964,14 @@ impl ControlSignal {
                 target_sender_id,
                 payload,
             } => {
-                out.extend_from_slice(&hushv3::encode(
+                return hushv3::encode(
                     hushv3::V3_TYPE_WELCOME,
                     slot_id,
                     *room_id,
                     *sender_id,
                     *target_sender_id,
                     payload,
-                ));
+                );
             }
             Self::Commit {
                 slot_id,
@@ -980,14 +980,14 @@ impl ControlSignal {
                 target_sender_id,
                 payload,
             } => {
-                out.extend_from_slice(&hushv3::encode(
+                return hushv3::encode(
                     hushv3::V3_TYPE_COMMIT,
                     slot_id,
                     *room_id,
                     *sender_id,
                     *target_sender_id,
                     payload,
-                ));
+                );
             }
         }
         out
@@ -1407,6 +1407,19 @@ impl MeetingSession {
         self.epoch = remote_epoch;
         self.mutual_pin = Some(derive_mutual_pin(key, self.epoch)?);
         self.last_rotation = now;
+        self.reset_code_tries(old_slot);
+        Ok(old_slot)
+    }
+
+    pub fn refresh_group_key(
+        &mut self,
+        session_key: SessionKey,
+    ) -> Result<Option<[u8; 8]>, NetError> {
+        let old_slot = self.mutual_pin.as_ref().map(compute_slot_id);
+        let mutual = derive_mutual_pin(&session_key, self.epoch)?;
+        self.cipher = Some(MediaCipher::new(&session_key));
+        self.session_key = Some(session_key);
+        self.mutual_pin = Some(mutual);
         self.reset_code_tries(old_slot);
         Ok(old_slot)
     }
