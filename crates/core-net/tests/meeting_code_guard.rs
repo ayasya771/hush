@@ -1,6 +1,6 @@
 use core_crypto::{
     MAX_AUTH_ATTEMPTS, ORG_REJOIN_SECRET_LEN, PinCode, SessionKey, Spake2Handshake, Spake2Role,
-    compute_slot_id, derive_mutual_pin,
+    compute_slot_id, derive_second_pin,
 };
 use core_net::chunk::CHUNK_FRAME_TYPE;
 use core_net::cookie::{COOKIE_CHALLENGE_TYPE, COOKIE_REQUEST_TYPE};
@@ -18,7 +18,7 @@ fn waiting_host(now: Instant) -> MeetingSession {
 
 fn in_meeting(now: Instant) -> MeetingSession {
     let mut host = waiting_host(now);
-    host.activate_session(SessionKey::from_bytes([9; 32]), now)
+    host.open_live_session(SessionKey::from_bytes([9; 32]), now)
         .expect("activate");
     host
 }
@@ -117,7 +117,7 @@ fn taken_slots_count_toward_the_same_limit() {
 fn a_mutual_code_stops_answering_after_three_wrong_tries_until_it_changes() {
     let now = Instant::now();
     let mut host = in_meeting(now);
-    let mutual = host.mutual_slot_id().expect("a mutual code");
+    let mutual = host.second_slot_id().expect("a mutual code");
     assert_eq!(host.code_slot_to_register(), Some(mutual));
 
     let outcome = wrong_tries(&mut host, mutual, MAX_AUTH_ATTEMPTS);
@@ -132,7 +132,7 @@ fn a_mutual_code_stops_answering_after_three_wrong_tries_until_it_changes() {
         .tick(now + Duration::from_secs(600), true)
         .expect("rotate");
     assert_eq!(rotated, Some(mutual));
-    let next = host.mutual_slot_id().expect("the next code");
+    let next = host.second_slot_id().expect("the next code");
     assert!(host.answers_code_slot(&next));
     assert_eq!(host.code_slot_to_register(), Some(next));
 }
@@ -142,37 +142,37 @@ fn a_participant_that_syncs_a_new_epoch_answers_again() {
     let now = Instant::now();
     let host = in_meeting(now);
     let mut peer = MeetingSession::new_waiting(0, 2, now).expect("rng");
-    peer.join_active_session(ROOM, SessionKey::from_bytes([9; 32]), 0, 2, now)
+    peer.join_live_session(ROOM, SessionKey::from_bytes([9; 32]), 0, 2, now)
         .expect("join");
-    assert_eq!(peer.mutual_slot_id(), host.mutual_slot_id());
+    assert_eq!(peer.second_slot_id(), host.second_slot_id());
     assert_eq!(peer.initial_slot_id(), None);
 
-    let mutual = peer.mutual_slot_id().expect("a mutual code");
+    let mutual = peer.second_slot_id().expect("a mutual code");
     wrong_tries(&mut peer, mutual, MAX_AUTH_ATTEMPTS);
     assert!(!peer.answers_code_slot(&mutual));
     assert_eq!(peer.sync_epoch(1, now).expect("sync"), Some(mutual));
-    let next = peer.mutual_slot_id().expect("the next code");
+    let next = peer.second_slot_id().expect("the next code");
     assert!(peer.answers_code_slot(&next));
 }
 
 #[test]
 fn wrong_tries_do_not_follow_a_new_code_onto_the_same_nameplate() {
     let key = SessionKey::from_bytes([0x24; 32]);
-    let slot_at = |epoch: u64| compute_slot_id(&derive_mutual_pin(&key, epoch).expect("derive"));
+    let slot_at = |epoch: u64| compute_slot_id(&derive_second_pin(&key, epoch).expect("derive"));
     let epoch = (0..200_000u64)
         .find(|&e| slot_at(e) == slot_at(e + 1))
         .expect("two neighbouring epochs that share a nameplate");
 
     let now = Instant::now();
     let mut peer = MeetingSession::new_waiting(0, 2, now).expect("rng");
-    peer.join_active_session(ROOM, key.clone(), epoch, 2, now)
+    peer.join_live_session(ROOM, key.clone(), epoch, 2, now)
         .expect("join");
-    let shared = peer.mutual_slot_id().expect("a mutual code");
+    let shared = peer.second_slot_id().expect("a mutual code");
     wrong_tries(&mut peer, shared, MAX_AUTH_ATTEMPTS);
     assert!(!peer.answers_code_slot(&shared));
 
     assert_eq!(peer.sync_epoch(epoch + 1, now).expect("sync"), Some(shared));
-    assert_eq!(peer.mutual_slot_id(), Some(shared));
+    assert_eq!(peer.second_slot_id(), Some(shared));
     assert!(peer.answers_code_slot(&shared));
     assert_eq!(peer.record_wrong_code(shared), WrongCode::Counted);
 }
@@ -182,13 +182,13 @@ fn a_taken_mutual_code_moves_to_the_next_epoch_at_most_eight_times() {
     let now = Instant::now();
     let mut host = in_meeting(now);
     for round in 0..MAX_UNSCHEDULED_CODE_CHANGES {
-        let before = host.mutual_slot_id();
-        assert_eq!(host.replace_mutual_code(now).expect("derive"), before);
+        let before = host.second_slot_id();
+        assert_eq!(host.replace_second_code(now).expect("derive"), before);
         assert_eq!(host.epoch(), u64::from(round) + 1);
     }
-    let stuck = host.mutual_slot_id();
-    assert_eq!(host.replace_mutual_code(now).expect("derive"), None);
-    assert_eq!(host.mutual_slot_id(), stuck);
+    let stuck = host.second_slot_id();
+    assert_eq!(host.replace_second_code(now).expect("derive"), None);
+    assert_eq!(host.second_slot_id(), stuck);
     assert_eq!(host.epoch(), u64::from(MAX_UNSCHEDULED_CODE_CHANGES));
 }
 
@@ -213,12 +213,12 @@ fn only_the_current_codes_take_attempts() {
     assert!(host.accepts_code_attempt(&second));
 
     let mut met = in_meeting(now);
-    let epoch0 = met.mutual_slot_id().expect("a mutual code");
+    let epoch0 = met.second_slot_id().expect("a mutual code");
     assert!(!met.accepts_code_attempt(&first));
     wrong_tries(&mut met, epoch0, MAX_AUTH_ATTEMPTS);
     assert!(!met.accepts_code_attempt(&epoch0));
-    met.rotate_mutual_pin(now).expect("rotate");
-    let epoch1 = met.mutual_slot_id().expect("a new mutual code");
+    met.rotate_second_pin(now).expect("rotate");
+    let epoch1 = met.second_slot_id().expect("a new mutual code");
     assert!(met.accepts_code_attempt(&epoch1));
     assert_eq!(
         met.accepts_code_attempt(&epoch0),

@@ -285,7 +285,14 @@ pub fn cpace_p384_answer<R: EntropySource>(
     peer_share: &[u8],
     peer_ad: &[u8],
     rng: &mut R,
-) -> Result<(CpaceP384Exchange, [u8; CPACE_P384_POINT_BYTES], CpaceP384Secret), CpaceP384Error> {
+) -> Result<
+    (
+        CpaceP384Exchange,
+        [u8; CPACE_P384_POINT_BYTES],
+        CpaceP384Secret,
+    ),
+    CpaceP384Error,
+> {
     let generator = calculate_generator(prs, ci, sid)?;
     let scalar = sample_scalar(rng)?;
     let public_share = point_to_bytes(&scalar_mult(&scalar, &generator)?);

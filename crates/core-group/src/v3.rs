@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
 use core_crypto::cpace_oquake::{
-    CpaceOquakeError, CpaceOquakeOffer, CpaceOquakeAnswer, cpace_oquake_seal,
-    cpace_oquake_offer, cpace_oquake_answer, cpace_oquake_confirm,
+    CpaceOquakeAnswer, CpaceOquakeError, CpaceOquakeOffer, cpace_oquake_answer,
+    cpace_oquake_confirm, cpace_oquake_offer, cpace_oquake_seal,
 };
 use core_crypto::oquake::{DST_CPACEOQUAKE_P384_1024, OquakeKey};
 use core_crypto::pq_mlkem1024::EntropySource;
@@ -112,7 +112,10 @@ impl HushMeeting {
         Ok(group.security_code()?)
     }
 
-    pub fn add_member(&mut self, key_package: &[u8]) -> Result<(Vec<u8>, Vec<u8>), HushMeetingError> {
+    pub fn add_member(
+        &mut self,
+        key_package: &[u8],
+    ) -> Result<(Vec<u8>, Vec<u8>), HushMeetingError> {
         let group = self.group.as_mut().ok_or(HushMeetingError::FrameLength)?;
         Ok(group.add_member(key_package)?)
     }
@@ -272,14 +275,13 @@ impl HushHost {
         rng: &mut impl EntropySource,
     ) -> Result<SessionKey, HushMeetingError> {
         let responder = self.responder.take().ok_or(HushMeetingError::FrameLength)?;
-        let (key, _) =
-            cpace_oquake_confirm(&DST_CPACEOQUAKE_P384_1024, &responder, msg3, rng)?;
+        let (key, _) = cpace_oquake_confirm(&DST_CPACEOQUAKE_P384_1024, &responder, msg3, rng)?;
         let mut raw = [0u8; 32];
         raw.copy_from_slice(key.as_bytes());
-        let session_key = SessionKey::from_bytes(raw);
+        let live_key = SessionKey::from_bytes(raw);
         raw.zeroize();
-        self.session.set_pake_key(session_key.clone());
-        Ok(session_key)
+        self.session.set_pake_key(live_key.clone());
+        Ok(live_key)
     }
 }
 
@@ -334,10 +336,10 @@ impl HushGuest {
         )?;
         let mut raw = [0u8; 32];
         raw.copy_from_slice(key.as_bytes());
-        let session_key = SessionKey::from_bytes(raw);
+        let live_key = SessionKey::from_bytes(raw);
         raw.zeroize();
-        self.session.set_pake_key(session_key.clone());
-        Ok((session_key, msg3))
+        self.session.set_pake_key(live_key.clone());
+        Ok((live_key, msg3))
     }
 }
 

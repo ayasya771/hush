@@ -226,11 +226,11 @@ pub fn derive_security_code_from_material(
     (groups[0..4].join("  "), groups[4..8].join("  "))
 }
 
-pub fn derive_security_code(session_key: &SessionKey) -> (String, String) {
+pub fn derive_security_code(live_key: &SessionKey) -> (String, String) {
     derive_security_code_from_material(
         b"p2pcall-security-code-p384-salt",
         b"e2ee-p384-verification-fingerprint",
-        session_key.as_bytes(),
+        live_key.as_bytes(),
     )
 }
 
@@ -434,11 +434,8 @@ pub fn open_pake_payload(
         .map_err(|_| CryptoError::AeadFailure)
 }
 
-pub fn derive_mutual_pin(session_key: &SessionKey, epoch: u64) -> Result<PinCode, CryptoError> {
-    let hk = Hkdf::<Sha384>::new(
-        Some(b"p2pcall-mutual-pin-p384-salt"),
-        session_key.as_bytes(),
-    );
+pub fn derive_second_pin(live_key: &SessionKey, epoch: u64) -> Result<PinCode, CryptoError> {
+    let hk = Hkdf::<Sha384>::new(Some(b"p2pcall-mutual-pin-p384-salt"), live_key.as_bytes());
     let mut info = Vec::with_capacity(23);
     info.extend_from_slice(b"mutual-pin-p384");
     info.extend_from_slice(&epoch.to_be_bytes());
@@ -756,8 +753,8 @@ pub struct MediaCipher {
 }
 
 impl MediaCipher {
-    pub fn new(session_key: &SessionKey) -> Self {
-        let key = Key::from_slice(session_key.as_bytes());
+    pub fn new(live_key: &SessionKey) -> Self {
+        let key = Key::from_slice(live_key.as_bytes());
         Self {
             cipher: ChaCha20Poly1305::new(key),
         }
@@ -848,9 +845,9 @@ mod tests {
             derive_security_code(&unwrapped)
         );
 
-        let m0_a = derive_mutual_pin(&host_key, 0).unwrap();
-        let m0_b = derive_mutual_pin(&unwrapped, 0).unwrap();
-        let m1_a = derive_mutual_pin(&host_key, 1).unwrap();
+        let m0_a = derive_second_pin(&host_key, 0).unwrap();
+        let m0_b = derive_second_pin(&unwrapped, 0).unwrap();
+        let m1_a = derive_second_pin(&host_key, 1).unwrap();
         assert_eq!(m0_a.as_str(), m0_b.as_str());
         assert_ne!(m0_a.as_str(), m1_a.as_str());
 

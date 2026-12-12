@@ -13,7 +13,7 @@ fn waiting_host(now: Instant) -> MeetingSession {
 
 fn host_in_meeting(now: Instant) -> MeetingSession {
     let mut host = waiting_host(now);
-    host.activate_session(SessionKey::from_bytes(ROOM_KEY), now)
+    host.open_live_session(SessionKey::from_bytes(ROOM_KEY), now)
         .expect("activate");
     host
 }
@@ -21,7 +21,7 @@ fn host_in_meeting(now: Instant) -> MeetingSession {
 fn member(sender_id: u16, room_key: [u8; 32], now: Instant) -> MeetingSession {
     let mut joiner = MeetingSession::new_waiting(0, sender_id, now).expect("rng");
     joiner
-        .join_active_session(ROOM, SessionKey::from_bytes(room_key), 0, 2, now)
+        .join_live_session(ROOM, SessionKey::from_bytes(room_key), 0, 2, now)
         .expect("join");
     joiner
 }
@@ -76,7 +76,7 @@ fn an_admitted_member_keeps_its_id_taken_after_it_leaves() {
     host.on_participant_left(8);
     assert_eq!(taken(&host, &[6, 7, 8, 9]), [7, 8]);
 
-    host.rotate_mutual_pin(now).expect("rotate");
+    host.rotate_second_pin(now).expect("rotate");
     assert_eq!(taken(&host, &[6, 7, 8, 9]), [7, 8]);
 }
 
@@ -85,7 +85,7 @@ fn an_id_noted_before_the_meeting_key_exists_stays_taken() {
     let now = Instant::now();
     let mut host = waiting_host(now);
     host.note_sender_id(0x0202);
-    host.activate_session(SessionKey::from_bytes(ROOM_KEY), now)
+    host.open_live_session(SessionKey::from_bytes(ROOM_KEY), now)
         .expect("activate");
     assert!(host.sender_id_in_use(0x0202));
     assert!(host.sender_id_in_use(HOST_ID));

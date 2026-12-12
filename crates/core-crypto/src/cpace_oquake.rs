@@ -5,8 +5,8 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::{
     cpace_p384::{
-        CPACE_P384_POINT_BYTES, CpaceP384Error, CpaceP384Exchange, cpace_p384_seal, cpace_p384_offer,
-        cpace_p384_answer,
+        CPACE_P384_POINT_BYTES, CpaceP384Error, CpaceP384Exchange, cpace_p384_answer,
+        cpace_p384_offer, cpace_p384_seal,
     },
     oquake::{
         OQUAKE_KEY_LEN, OQUAKE_TH_LEN, OquakeError, OquakeKey, OquakeState,
@@ -134,11 +134,14 @@ pub fn cpace_oquake_answer<R: EntropySource>(
     let mut msg2 = framed(&yb);
     msg2.extend_from_slice(&oquake_init_msg);
 
-    Ok((CpaceOquakeAnswer {
-        oquake,
-        cpace_key,
-        cpace,
-    }, msg2))
+    Ok((
+        CpaceOquakeAnswer {
+            oquake,
+            cpace_key,
+            cpace,
+        },
+        msg2,
+    ))
 }
 
 pub fn cpace_oquake_seal<R: EntropySource>(
@@ -236,8 +239,7 @@ mod tests {
         .unwrap();
 
         let (server_key, server_th) =
-            cpace_oquake_confirm(&DST_CPACEOQUAKE_P384_1024, &responder, &msg3, &mut rng)
-                .unwrap();
+            cpace_oquake_confirm(&DST_CPACEOQUAKE_P384_1024, &responder, &msg3, &mut rng).unwrap();
 
         assert!(client_key.constant_time_eq(&server_key));
         assert_eq!(client_th, server_th);
@@ -275,8 +277,7 @@ mod tests {
         )
         .unwrap();
         let (server_key, _) =
-            cpace_oquake_confirm(&DST_CPACEOQUAKE_P384_1024, &responder, &msg3, &mut rng)
-                .unwrap();
+            cpace_oquake_confirm(&DST_CPACEOQUAKE_P384_1024, &responder, &msg3, &mut rng).unwrap();
         assert!(!client_key.constant_time_eq(&server_key));
     }
 
@@ -308,8 +309,7 @@ mod tests {
         )
         .unwrap();
         let (server_key, _) =
-            cpace_oquake_confirm(&DST_CPACEOQUAKE_P384_1024, &responder, &msg3, &mut rng)
-                .unwrap();
+            cpace_oquake_confirm(&DST_CPACEOQUAKE_P384_1024, &responder, &msg3, &mut rng).unwrap();
         assert!(!client_key.constant_time_eq(&server_key));
     }
 

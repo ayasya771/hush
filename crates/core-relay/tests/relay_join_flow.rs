@@ -509,11 +509,17 @@ fn a_live_slot_stays_with_its_room_and_a_dead_one_can_be_reused() {
                 break;
             }
         }
-        assert!(!taken || !joined, "the slot cannot be live and free at once");
+        assert!(
+            !taken || !joined,
+            "the slot cannot be live and free at once"
+        );
         if joined {
             break;
         }
-        assert!(Instant::now() < deadline, "the quiet slot was never released");
+        assert!(
+            Instant::now() < deadline,
+            "the quiet slot was never released"
+        );
     }
 }
 

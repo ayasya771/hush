@@ -6,7 +6,7 @@ pub mod relay_link;
 use core_crypto::{
     CONFIRM_MAC_LEN, MAX_AUTH_ATTEMPTS, MICRO_SFU_HEADER_LEN, MediaCipher, MicroSfuHeader,
     ORG_REJOIN_SECRET_LEN, PinCode, SPAKE2_SHARE_LEN, SessionKey, WRAPPED_KEY_LEN, compute_slot_id,
-    derive_mutual_pin,
+    derive_second_pin,
 };
 use socket2::{Domain, Protocol, Socket, Type};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -16,7 +16,7 @@ use thiserror::Error;
 use zeroize::Zeroize;
 
 pub const TURN_FALLBACK_TIMEOUT: Duration = Duration::from_millis(800);
-pub const MUTUAL_PIN_ROTATION_INTERVAL: Duration = Duration::from_secs(600);
+pub const SECOND_PIN_ROTATION_INTERVAL: Duration = Duration::from_secs(600);
 pub const TELEMETRY_INTERVAL: Duration = Duration::from_millis(250);
 pub const TELEMETRY_PACKET_LEN: usize = 20;
 pub const CONTROL_MAGIC: [u8; 4] = *b"P2C3";
@@ -1198,9 +1198,9 @@ pub struct MeetingSession {
     initial_pin: Option<PinCode>,
     organizer_rejoin_slot: Option<[u8; 8]>,
     organizer_rejoin_secret: Option<[u8; ORG_REJOIN_SECRET_LEN]>,
-    session_key: Option<SessionKey>,
+    live_key: Option<SessionKey>,
     cipher: Option<MediaCipher>,
-    mutual_pin: Option<PinCode>,
+    second_pin: Option<PinCode>,
     epoch: u64,
     last_rotation: Instant,
     participant_count: usize,
@@ -1245,9 +1245,9 @@ impl MeetingSession {
             initial_pin: Some(initial_pin),
             organizer_rejoin_slot: None,
             organizer_rejoin_secret: None,
-            session_key: None,
+            live_key: None,
             cipher: None,
-            mutual_pin: None,
+            second_pin: None,
             epoch: 0,
             last_rotation: now,
             participant_count: 1,
@@ -1283,12 +1283,12 @@ impl MeetingSession {
         self.initial_pin.as_ref().map(compute_slot_id)
     }
 
-    pub fn mutual_pin(&self) -> Option<&str> {
-        self.mutual_pin.as_ref().map(|p| p.as_str())
+    pub fn second_pin(&self) -> Option<&str> {
+        self.second_pin.as_ref().map(|p| p.as_str())
     }
 
-    pub fn mutual_slot_id(&self) -> Option<[u8; 8]> {
-        self.mutual_pin.as_ref().map(compute_slot_id)
+    pub fn second_slot_id(&self) -> Option<[u8; 8]> {
+        self.second_pin.as_ref().map(compute_slot_id)
     }
 
     pub fn answers_code_slot(&self, slot_id: &[u8; 8]) -> bool {
@@ -1297,20 +1297,20 @@ impl MeetingSession {
 
     pub fn accepts_code_attempt(&self, slot_id: &[u8; 8]) -> bool {
         let current = self.initial_slot_id() == Some(*slot_id)
-            || self.mutual_slot_id() == Some(*slot_id)
+            || self.second_slot_id() == Some(*slot_id)
             || self.organizer_rejoin_slot_id() == Some(*slot_id);
         current && self.answers_code_slot(slot_id)
     }
 
     pub fn code_slot_to_register(&self) -> Option<[u8; 8]> {
         self.initial_slot_id()
-            .or_else(|| self.mutual_slot_id())
+            .or_else(|| self.second_slot_id())
             .filter(|slot| self.answers_code_slot(slot))
     }
 
     pub fn record_wrong_code(&mut self, slot_id: [u8; 8]) -> WrongCode {
         let is_initial = self.initial_slot_id() == Some(slot_id);
-        if !is_initial && self.mutual_slot_id() != Some(slot_id) {
+        if !is_initial && self.second_slot_id() != Some(slot_id) {
             return WrongCode::NotACode;
         }
         let tries = self.wrong_codes.entry(slot_id).or_insert(0);
@@ -1345,11 +1345,11 @@ impl MeetingSession {
         Ok(Some(old_slot))
     }
 
-    pub fn replace_mutual_code(&mut self, now: Instant) -> Result<Option<[u8; 8]>, NetError> {
+    pub fn replace_second_code(&mut self, now: Instant) -> Result<Option<[u8; 8]>, NetError> {
         if self.unscheduled_code_changes >= MAX_UNSCHEDULED_CODE_CHANGES {
             return Ok(None);
         }
-        let rotated = self.rotate_mutual_pin(now)?;
+        let rotated = self.rotate_second_pin(now)?;
         if rotated.is_some() {
             self.unscheduled_code_changes = self.unscheduled_code_changes.saturating_add(1);
         }
@@ -1361,13 +1361,13 @@ impl MeetingSession {
             self.wrong_codes.remove(&old);
         }
         let initial = self.initial_slot_id();
-        let mutual = self.mutual_slot_id();
+        let mutual = self.second_slot_id();
         self.wrong_codes
             .retain(|slot, _| Some(*slot) == initial || Some(*slot) == mutual);
     }
 
-    pub fn session_key(&self) -> Option<&SessionKey> {
-        self.session_key.as_ref()
+    pub fn live_key(&self) -> Option<&SessionKey> {
+        self.live_key.as_ref()
     }
 
     pub fn epoch(&self) -> u64 {
@@ -1400,40 +1400,37 @@ impl MeetingSession {
         if remote_epoch <= self.epoch {
             return Ok(None);
         }
-        let Some(ref key) = self.session_key else {
+        let Some(ref key) = self.live_key else {
             return Ok(None);
         };
-        let old_slot = self.mutual_pin.as_ref().map(compute_slot_id);
+        let old_slot = self.second_pin.as_ref().map(compute_slot_id);
         self.epoch = remote_epoch;
-        self.mutual_pin = Some(derive_mutual_pin(key, self.epoch)?);
+        self.second_pin = Some(derive_second_pin(key, self.epoch)?);
         self.last_rotation = now;
         self.reset_code_tries(old_slot);
         Ok(old_slot)
     }
 
-    pub fn refresh_group_key(
-        &mut self,
-        session_key: SessionKey,
-    ) -> Result<Option<[u8; 8]>, NetError> {
-        let old_slot = self.mutual_pin.as_ref().map(compute_slot_id);
-        let mutual = derive_mutual_pin(&session_key, self.epoch)?;
-        self.cipher = Some(MediaCipher::new(&session_key));
-        self.session_key = Some(session_key);
-        self.mutual_pin = Some(mutual);
+    pub fn adopt_group_key(&mut self, live_key: SessionKey) -> Result<Option<[u8; 8]>, NetError> {
+        let old_slot = self.second_pin.as_ref().map(compute_slot_id);
+        let mutual = derive_second_pin(&live_key, self.epoch)?;
+        self.cipher = Some(MediaCipher::new(&live_key));
+        self.live_key = Some(live_key);
+        self.second_pin = Some(mutual);
         self.reset_code_tries(old_slot);
         Ok(old_slot)
     }
 
-    pub fn activate_session(
+    pub fn open_live_session(
         &mut self,
-        session_key: SessionKey,
+        live_key: SessionKey,
         now: Instant,
     ) -> Result<Option<[u8; 8]>, NetError> {
         let burned_slot = self.initial_pin.take().map(|p| compute_slot_id(&p));
-        let mutual = derive_mutual_pin(&session_key, 0)?;
-        self.cipher = Some(MediaCipher::new(&session_key));
-        self.session_key = Some(session_key);
-        self.mutual_pin = Some(mutual);
+        let mutual = derive_second_pin(&live_key, 0)?;
+        self.cipher = Some(MediaCipher::new(&live_key));
+        self.live_key = Some(live_key);
+        self.second_pin = Some(mutual);
         self.epoch = 0;
         self.last_rotation = now;
         self.participant_count = 2;
@@ -1442,20 +1439,20 @@ impl MeetingSession {
         Ok(burned_slot)
     }
 
-    pub fn join_active_session(
+    pub fn join_live_session(
         &mut self,
         room_id: u32,
-        session_key: SessionKey,
+        live_key: SessionKey,
         epoch: u64,
         participant_count: usize,
         now: Instant,
     ) -> Result<(), NetError> {
         self.room_id = room_id;
         self.initial_pin = None;
-        let mutual = derive_mutual_pin(&session_key, epoch)?;
-        self.cipher = Some(MediaCipher::new(&session_key));
-        self.session_key = Some(session_key);
-        self.mutual_pin = Some(mutual);
+        let mutual = derive_second_pin(&live_key, epoch)?;
+        self.cipher = Some(MediaCipher::new(&live_key));
+        self.live_key = Some(live_key);
+        self.second_pin = Some(mutual);
         self.epoch = epoch;
         self.last_rotation = now;
         self.participant_count = participant_count.max(2);
@@ -1484,10 +1481,10 @@ impl MeetingSession {
         }
 
         if is_leader
-            && self.session_key.is_some()
-            && now.duration_since(self.last_rotation) >= MUTUAL_PIN_ROTATION_INTERVAL
+            && self.live_key.is_some()
+            && now.duration_since(self.last_rotation) >= SECOND_PIN_ROTATION_INTERVAL
         {
-            return self.rotate_mutual_pin(now);
+            return self.rotate_second_pin(now);
         }
         Ok(None)
     }
@@ -1508,13 +1505,13 @@ impl MeetingSession {
         }
     }
 
-    pub fn rotate_mutual_pin(&mut self, now: Instant) -> Result<Option<[u8; 8]>, NetError> {
-        let Some(ref key) = self.session_key else {
+    pub fn rotate_second_pin(&mut self, now: Instant) -> Result<Option<[u8; 8]>, NetError> {
+        let Some(ref key) = self.live_key else {
             return Ok(None);
         };
-        let old_slot = self.mutual_pin.as_ref().map(compute_slot_id);
+        let old_slot = self.second_pin.as_ref().map(compute_slot_id);
         self.epoch = self.epoch.saturating_add(1);
-        self.mutual_pin = Some(derive_mutual_pin(key, self.epoch)?);
+        self.second_pin = Some(derive_second_pin(key, self.epoch)?);
         self.last_rotation = now;
         self.reset_code_tries(old_slot);
         Ok(old_slot)
@@ -1675,13 +1672,13 @@ mod tests {
 
         let host_spake_key = h.verify_peer_confirmation(&j_mac).unwrap();
 
-        let burned = host.activate_session(host_spake_key.clone(), t0).unwrap();
+        let burned = host.open_live_session(host_spake_key.clone(), t0).unwrap();
         assert_eq!(burned, Some(slot_id));
         assert_eq!(host.organizer_rejoin_slot_id(), Some(org_slot));
 
         let wrapped = wrap_room_key(
             &host_spake_key,
-            host.session_key().unwrap(),
+            host.live_key().unwrap(),
             host.room_id,
             host.epoch(),
         )
@@ -1702,17 +1699,17 @@ mod tests {
         let peer2_spake_key = j.verify_peer_confirmation(&h_mac).unwrap();
         let unwrapped_room_key = unwrap_room_key(&peer2_spake_key, &wrapped, 101, 0).unwrap();
         peer2
-            .join_active_session(101, unwrapped_room_key, 0, 2, t0)
+            .join_live_session(101, unwrapped_room_key, 0, 2, t0)
             .unwrap();
         peer2.set_organizer_rejoin(org_slot, org_secret);
         assert_eq!(peer2.organizer_rejoin(), Some((org_slot, org_secret)));
 
-        let m0 = host.mutual_pin().unwrap().to_owned();
-        assert_eq!(host.mutual_pin(), peer2.mutual_pin());
+        let m0 = host.second_pin().unwrap().to_owned();
+        assert_eq!(host.second_pin(), peer2.second_pin());
 
         host.on_participant_joined(3);
         host.on_participant_joined(4);
-        assert_eq!(host.mutual_pin().unwrap(), m0);
+        assert_eq!(host.second_pin().unwrap(), m0);
         assert_eq!(host.layout_mode(), LayoutMode::FourPeerGrid);
         assert!(
             host.tick(t0 + Duration::from_secs(599), true)
@@ -1722,7 +1719,7 @@ mod tests {
 
         let old_slot = host.tick(t0 + Duration::from_secs(600), true).unwrap();
         assert!(old_slot.is_some());
-        assert_ne!(host.mutual_pin().unwrap(), m0);
+        assert_ne!(host.second_pin().unwrap(), m0);
     }
 
     #[test]

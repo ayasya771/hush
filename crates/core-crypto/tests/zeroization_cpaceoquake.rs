@@ -2,11 +2,12 @@ use core_crypto::cpace_oquake::{
     cpace_oquake_answer, cpace_oquake_confirm, cpace_oquake_offer, cpace_oquake_seal,
 };
 use core_crypto::oquake::{
-    DST_CPACEOQUAKE_P384_1024, OQUAKE_INIT_LEN, OQUAKE_RESP_LEN, OQUAKE_TH_LEN,
-    oquake_init_derand, oquake_respond_derand,
+    DST_CPACEOQUAKE_P384_1024, OQUAKE_INIT_LEN, OQUAKE_RESP_LEN, OQUAKE_TH_LEN, oquake_init_derand,
+    oquake_respond_derand,
 };
 use core_crypto::pq_mlkem1024::OsEntropy;
 use p384::elliptic_curve::bigint::{NonZero, U384};
+use p384::elliptic_curve::ff::PrimeField;
 use p384::elliptic_curve::point::AffineCoordinates;
 use std::collections::{BTreeMap, HashMap};
 use std::hint::black_box;
@@ -15,21 +16,18 @@ use zeroize::Zeroize;
 const AREA_BYTES: usize = 256 * 1024;
 const PADDING_BYTES: usize = 32 * 1024;
 const SCAN_THREAD_STACK_BYTES: usize = 8 * 1024 * 1024;
-const P384_FIELD_MODULUS: &str =
-    "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff";
-const P384_GROUP_ORDER: &str =
-    "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973";
+const P384_FIELD_MODULUS: &str = "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff";
 
 #[derive(Clone, Default)]
 struct Secrets {
     short: HashMap<[u8; 16], &'static str>,
-    long: HashMap<[u8; 64], &'static str>,
 }
 
 impl Secrets {
     fn bytes(&mut self, label: &'static str, data: &[u8]) {
         for window in data.windows(16) {
-            self.short.insert(window.try_into().expect("16 bytes"), label);
+            self.short
+                .insert(window.try_into().expect("16 bytes"), label);
         }
     }
 
@@ -145,30 +143,11 @@ fn montgomery_limbs(value: &[u8], modulus: &str) -> [u8; 48] {
         .into()
 }
 
-fn radix16_digits(scalar: &[u8; 48]) -> [u8; 97] {
-    let mut digits = [0i8; 97];
-    for (index, byte) in scalar.iter().rev().enumerate() {
-        digits[2 * index] = (byte & 0x0f) as i8;
-        digits[2 * index + 1] = (byte >> 4) as i8;
-    }
-    for index in 0..96 {
-        let carry = (digits[index] + 8) >> 4;
-        digits[index] -= carry << 4;
-        digits[index + 1] += carry;
-    }
-    digits.map(|digit| digit as u8)
-}
-
 fn add_p384_value(secrets: &mut Secrets, labels: [&'static str; 2], value: &[u8], modulus: &str) {
     let reversed: Vec<u8> = value.iter().rev().copied().collect();
     secrets.bytes(labels[0], value);
     secrets.bytes(labels[0], &reversed);
     secrets.bytes(labels[1], &montgomery_limbs(value, modulus));
-}
-
-fn add_p384_scalar(secrets: &mut Secrets, labels: [&'static str; 3], scalar: &[u8; 48]) {
-    add_p384_value(secrets, [labels[0], labels[1]], scalar, P384_GROUP_ORDER);
-    secrets.bytes(labels[2], &radix16_digits(scalar));
 }
 
 fn p384_shared_point(point: &[u8], scalar: &[u8; 48]) -> p384::AffinePoint {
@@ -293,19 +272,22 @@ fn the_cpace_p384_offer_and_answer_leave_no_secret_on_the_stack() {
 
     let (offer_state, offer_msg) =
         cpace_oquake_offer(prs, public_context, secret_context, &mut rng).expect("offer");
-    let (answer_state, answer_msg) =
-        cpace_oquake_answer(
-            &DST_CPACEOQUAKE_P384_1024,
-            prs,
-            public_context,
-            secret_context,
-            &offer_msg,
-            &mut rng,
-        )
-        .expect("answer");
+    let (answer_state, answer_msg) = cpace_oquake_answer(
+        &DST_CPACEOQUAKE_P384_1024,
+        prs,
+        public_context,
+        secret_context,
+        &offer_msg,
+        &mut rng,
+    )
+    .expect("answer");
 
     let mut secrets = Secrets::default();
-    add_p384_shared_point(&mut secrets, offer_state.public_share(), &offer_state.scalar_bytes());
+    add_p384_shared_point(
+        &mut secrets,
+        offer_state.public_share(),
+        &offer_state.scalar_bytes(),
+    );
 
     let residue = stack_residue(secrets, move || {
         black_box(&offer_state);
@@ -325,16 +307,15 @@ fn the_cpace_p384_seal_leaves_no_secret_on_the_stack() {
 
     let (offer_state, offer_msg) =
         cpace_oquake_offer(prs, public_context, secret_context, &mut rng).expect("offer");
-    let (answer_state, answer_msg) =
-        cpace_oquake_answer(
-            &DST_CPACEOQUAKE_P384_1024,
-            prs,
-            public_context,
-            secret_context,
-            &offer_msg,
-            &mut rng,
-        )
-        .expect("answer");
+    let (answer_state, answer_msg) = cpace_oquake_answer(
+        &DST_CPACEOQUAKE_P384_1024,
+        prs,
+        public_context,
+        secret_context,
+        &offer_msg,
+        &mut rng,
+    )
+    .expect("answer");
     let (offer_key, seal_msg, _) = cpace_oquake_seal(
         &DST_CPACEOQUAKE_P384_1024,
         prs,
@@ -344,14 +325,26 @@ fn the_cpace_p384_seal_leaves_no_secret_on_the_stack() {
         &mut rng,
     )
     .expect("seal");
-    let (answer_key, _) =
-        cpace_oquake_confirm(&DST_CPACEOQUAKE_P384_1024, &answer_state, &seal_msg, &mut rng)
-            .expect("confirm");
+    let (answer_key, _) = cpace_oquake_confirm(
+        &DST_CPACEOQUAKE_P384_1024,
+        &answer_state,
+        &seal_msg,
+        &mut rng,
+    )
+    .expect("confirm");
     assert!(offer_key.constant_time_eq(&answer_key));
 
     let mut secrets = Secrets::default();
-    add_p384_shared_point(&mut secrets, answer_state.public_share(), &answer_state.scalar_bytes());
-    add_p384_shared_point(&mut secrets, offer_state.public_share(), &offer_state.scalar_bytes());
+    add_p384_shared_point(
+        &mut secrets,
+        answer_state.public_share(),
+        &answer_state.scalar_bytes(),
+    );
+    add_p384_shared_point(
+        &mut secrets,
+        offer_state.public_share(),
+        &offer_state.scalar_bytes(),
+    );
 
     let residue = stack_residue(secrets, move || {
         black_box(&offer_state);

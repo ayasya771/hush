@@ -1,6 +1,6 @@
 use core_crypto::pq_mlkem1024::OsEntropy;
 use core_group::v3::{
-    HushHost, HushGuest, HushMeetingError, bind_public_context, open_key_package, open_welcome,
+    HushGuest, HushHost, HushMeetingError, bind_public_context, open_key_package, open_welcome,
     seal_key_package, seal_welcome,
 };
 

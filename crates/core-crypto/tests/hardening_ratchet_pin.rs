@@ -1,5 +1,5 @@
 use core_crypto::pq_mlkem1024::{PqSymmetricRatchet, sha3_512};
-use core_crypto::{PIN_ALPHABET, PIN_LEN, PinCode, SessionKey, derive_mutual_pin};
+use core_crypto::{PIN_ALPHABET, PIN_LEN, PinCode, SessionKey, derive_second_pin};
 use sha2::{Digest, Sha384};
 use std::collections::{BTreeMap, HashMap};
 use std::hint::black_box;
@@ -84,7 +84,7 @@ fn mutual_pins_match_the_known_answers() {
     let key = SessionKey::from_bytes(MUTUAL_PIN_SESSION_KEY);
     let mut all = Vec::with_capacity(1000 * PIN_LEN);
     for epoch in 0u64..1000 {
-        let pin = derive_mutual_pin(&key, epoch).expect("12 bytes of HKDF output");
+        let pin = derive_second_pin(&key, epoch).expect("12 bytes of HKDF output");
         if let Some(expected) = MUTUAL_PIN_FIRST_EPOCHS.get(epoch as usize) {
             assert_eq!(pin.as_str(), *expected, "epoch {epoch}");
         }

@@ -1,7 +1,6 @@
 use core_crypto::cpace_oquake::{
-    CPACEOQUAKE_P384_MSG1_LEN, CPACEOQUAKE_P384_MSG2_PREFIX, CpaceOquakeOffer,
-    CpaceOquakeAnswer, cpace_oquake_seal, cpace_oquake_offer, cpace_oquake_answer,
-    cpace_oquake_confirm,
+    CPACEOQUAKE_P384_MSG1_LEN, CPACEOQUAKE_P384_MSG2_PREFIX, CpaceOquakeAnswer, CpaceOquakeOffer,
+    cpace_oquake_answer, cpace_oquake_confirm, cpace_oquake_offer, cpace_oquake_seal,
 };
 use core_crypto::oquake::{DST_CPACEOQUAKE_P384_1024, OQUAKE_INIT_LEN, OQUAKE_RESP_LEN};
 use core_crypto::pq_mlkem1024::OsEntropy;
@@ -15,8 +14,8 @@ use core_net::cookie::{
     CookieJar, GateDecision,
 };
 use core_net::hushv3::{
-    HUSH_FRAME_HEADER_BYTES, HUSH_FRAME_COMMIT, HUSH_FRAME_KEY_PACKAGE, HUSH_FRAME_PAKE_SEAL, HUSH_FRAME_PAKE_OFFER,
-    HUSH_FRAME_PAKE_ANSWER, HUSH_FRAME_WELCOME,
+    HUSH_FRAME_COMMIT, HUSH_FRAME_HEADER_BYTES, HUSH_FRAME_KEY_PACKAGE, HUSH_FRAME_PAKE_ANSWER,
+    HUSH_FRAME_PAKE_OFFER, HUSH_FRAME_PAKE_SEAL, HUSH_FRAME_WELCOME,
 };
 use core_net::{CONTROL_MAGIC, ControlSignal, NetProfile, NetworkImpairment, PROTOCOL_VERSION};
 use std::collections::{HashMap, HashSet};
@@ -693,7 +692,9 @@ impl Joiner {
             return;
         }
         match (self.phase, route.kind) {
-            (JoinerPhase::AwaitPakeResp, HUSH_FRAME_PAKE_ANSWER) => self.on_pake_resp(&message, now),
+            (JoinerPhase::AwaitPakeResp, HUSH_FRAME_PAKE_ANSWER) => {
+                self.on_pake_resp(&message, now)
+            }
             (JoinerPhase::AwaitGroup, HUSH_FRAME_COMMIT | HUSH_FRAME_WELCOME) => {
                 self.on_group_frame(route.kind, &message, now)
             }
@@ -943,7 +944,9 @@ impl Host {
             response,
         )
         .encode();
-        let response = self.io.outgoing(HUSH_FRAME_PAKE_ANSWER, sender_id, response);
+        let response = self
+            .io
+            .outgoing(HUSH_FRAME_PAKE_ANSWER, sender_id, response);
         self.io.push(&response, now);
         self.session = Some(HostSession {
             pake_init: payload.to_vec(),
@@ -1145,7 +1148,9 @@ impl Relay {
                 self.joiners.insert(peer, source);
                 Some(host)
             }
-            HUSH_FRAME_PAKE_SEAL | HUSH_FRAME_KEY_PACKAGE if self.joiners.get(&peer) == Some(&source) => {
+            HUSH_FRAME_PAKE_SEAL | HUSH_FRAME_KEY_PACKAGE
+                if self.joiners.get(&peer) == Some(&source) =>
+            {
                 self.hosts.get(&slot_id).copied()
             }
             HUSH_FRAME_PAKE_ANSWER | HUSH_FRAME_COMMIT | HUSH_FRAME_WELCOME
@@ -1654,13 +1659,18 @@ fn real_pake_signals(slot_id: [u8; 8]) -> ([ControlSignal; 3], SessionKey) {
     )
     .unwrap();
     let (host_key, _) =
-        cpace_oquake_confirm(&DST_CPACEOQUAKE_P384_1024, &responder, &fin, &mut OsEntropy)
-            .unwrap();
+        cpace_oquake_confirm(&DST_CPACEOQUAKE_P384_1024, &responder, &fin, &mut OsEntropy).unwrap();
     assert_eq!(joiner_key.as_bytes(), host_key.as_bytes());
     (
         [
             v3_control(HUSH_FRAME_PAKE_OFFER, slot_id, JOINER_ID, HOST_ID, init),
-            v3_control(HUSH_FRAME_PAKE_ANSWER, slot_id, HOST_ID, JOINER_ID, response),
+            v3_control(
+                HUSH_FRAME_PAKE_ANSWER,
+                slot_id,
+                HOST_ID,
+                JOINER_ID,
+                response,
+            ),
             v3_control(HUSH_FRAME_PAKE_SEAL, slot_id, JOINER_ID, HOST_ID, fin),
         ],
         SessionKey::from_bytes(*host_key.as_bytes()),
@@ -1723,9 +1733,21 @@ fn proof_v3_pake_and_mls_messages_have_real_sizes_and_cross_multiple_mtu_safe_ch
     let (pake, key) = real_pake_signals(slot_id);
     let sealed_kp = seal_pake_payload(&key, &slot_id, JOINER_ID, 1, &mls_key_package()).unwrap();
     let sealed_welcome = seal_pake_payload(&key, &slot_id, HOST_ID, 2, &mls_welcome()).unwrap();
-    let key_package = v3_control(HUSH_FRAME_KEY_PACKAGE, slot_id, JOINER_ID, HOST_ID, sealed_kp);
+    let key_package = v3_control(
+        HUSH_FRAME_KEY_PACKAGE,
+        slot_id,
+        JOINER_ID,
+        HOST_ID,
+        sealed_kp,
+    );
     let commit = v3_control(HUSH_FRAME_COMMIT, slot_id, HOST_ID, JOINER_ID, mls_commit());
-    let welcome = v3_control(HUSH_FRAME_WELCOME, slot_id, HOST_ID, JOINER_ID, sealed_welcome);
+    let welcome = v3_control(
+        HUSH_FRAME_WELCOME,
+        slot_id,
+        HOST_ID,
+        JOINER_ID,
+        sealed_welcome,
+    );
     assert_wire_message(&pake[0], 1, 122, &[163]);
     assert_wire_message(&pake[1], 2, 1782, &[932, 932]);
     assert_wire_message(&pake[2], 3, 1623, &[853, 852]);

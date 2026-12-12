@@ -1,6 +1,6 @@
 use core_crypto::{
     PIN_ALPHABET, PIN_LEN, PIN_NAMEPLATE_LEN, PinCode, SessionKey, compute_slot_id,
-    derive_mutual_pin,
+    derive_second_pin,
 };
 use sha2::{Digest, Sha384};
 use std::collections::HashSet;
@@ -87,7 +87,7 @@ fn mutual_codes_route_by_their_first_two_characters() {
     let key = SessionKey::from_bytes([0x42; 32]);
     let mut nameplates = HashSet::new();
     for epoch in 0..200u64 {
-        let mutual = derive_mutual_pin(&key, epoch).expect("derive");
+        let mutual = derive_second_pin(&key, epoch).expect("derive");
         let bytes = code_bytes(&mutual);
         let same_plate = code(&[bytes[0], bytes[1], b'z', b'z', b'z', b'z']);
         assert_eq!(compute_slot_id(&mutual), compute_slot_id(&same_plate));
