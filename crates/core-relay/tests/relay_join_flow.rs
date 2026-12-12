@@ -6,8 +6,17 @@ use core_net::{CONTROL_MAGIC, ControlSignal, LEGACY_PROTOCOL_VERSION, PROTOCOL_V
 use std::cell::RefCell;
 use std::net::{SocketAddr, UdpSocket};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, MutexGuard};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn solo() -> MutexGuard<'static, ()> {
+    SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 const WAIT: Duration = Duration::from_secs(12);
 const QUIET: Duration = Duration::from_millis(600);
@@ -32,6 +41,7 @@ const NEVER_MS: &str = "3600000";
 struct Relay {
     child: Child,
     addr: SocketAddr,
+    _serial: MutexGuard<'static, ()>,
 }
 
 impl Relay {
@@ -40,6 +50,7 @@ impl Relay {
     }
 
     fn start_with(limits: &[(&str, &str)]) -> Self {
+        let serial = solo();
         let probe = UdpSocket::bind("127.0.0.1:0").expect("a free local port");
         let addr = probe.local_addr().expect("local address");
         drop(probe);
@@ -55,7 +66,11 @@ impl Relay {
             command.env(name, value);
         }
         let child = command.spawn().expect("the relay binary starts");
-        let relay = Self { child, addr };
+        let relay = Self {
+            child,
+            addr,
+            _serial: serial,
+        };
         let peer = relay.unproven_peer();
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
