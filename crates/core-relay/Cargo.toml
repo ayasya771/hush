@@ -7,3 +7,6 @@ rust-version.workspace = true
 [dependencies]
 core-crypto = { path = "../core-crypto" }
 core-net = { path = "../core-net" }
+
+[dev-dependencies]
+core-group = { path = "../core-group" }

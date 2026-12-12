@@ -9,6 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 core-crypto = { path = "../crates/core-crypto" }
+core-group = { path = "../crates/core-group" }
 core-net = { path = "../crates/core-net" }
 libfuzzer-sys = { version = "0.4", features = ["arbitrary-derive"] }
 
@@ -37,8 +38,8 @@ doc = false
 bench = false
 
 [[bin]]
-name = "spake2_share"
-path = "fuzz_targets/spake2_share.rs"
+name = "pake_frames"
+path = "fuzz_targets/pake_frames.rs"
 test = false
 doc = false
 bench = false

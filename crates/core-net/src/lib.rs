@@ -4,9 +4,8 @@ pub mod hushv3;
 pub mod relay_link;
 
 use core_crypto::{
-    CONFIRM_MAC_LEN, MAX_AUTH_ATTEMPTS, MICRO_SFU_HEADER_LEN, MediaCipher, MicroSfuHeader,
-    ORG_REJOIN_SECRET_LEN, PinCode, SPAKE2_SHARE_LEN, SessionKey, WRAPPED_KEY_LEN, compute_slot_id,
-    derive_second_pin,
+    CONFIRM_MAC_LEN, MAX_AUTH_ATTEMPTS, ORG_REJOIN_SECRET_LEN, PinCode, SPAKE2_SHARE_LEN,
+    SessionKey, WRAPPED_KEY_LEN, compute_slot_id, derive_second_pin,
 };
 use socket2::{Domain, Protocol, Socket, Type};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -1199,7 +1198,6 @@ pub struct MeetingSession {
     organizer_rejoin_slot: Option<[u8; 8]>,
     organizer_rejoin_secret: Option<[u8; ORG_REJOIN_SECRET_LEN]>,
     live_key: Option<SessionKey>,
-    cipher: Option<MediaCipher>,
     second_pin: Option<PinCode>,
     epoch: u64,
     last_rotation: Instant,
@@ -1246,7 +1244,6 @@ impl MeetingSession {
             organizer_rejoin_slot: None,
             organizer_rejoin_secret: None,
             live_key: None,
-            cipher: None,
             second_pin: None,
             epoch: 0,
             last_rotation: now,
@@ -1414,7 +1411,6 @@ impl MeetingSession {
     pub fn adopt_group_key(&mut self, live_key: SessionKey) -> Result<Option<[u8; 8]>, NetError> {
         let old_slot = self.second_pin.as_ref().map(compute_slot_id);
         let mutual = derive_second_pin(&live_key, self.epoch)?;
-        self.cipher = Some(MediaCipher::new(&live_key));
         self.live_key = Some(live_key);
         self.second_pin = Some(mutual);
         self.reset_code_tries(old_slot);
@@ -1428,7 +1424,6 @@ impl MeetingSession {
     ) -> Result<Option<[u8; 8]>, NetError> {
         let burned_slot = self.initial_pin.take().map(|p| compute_slot_id(&p));
         let mutual = derive_second_pin(&live_key, 0)?;
-        self.cipher = Some(MediaCipher::new(&live_key));
         self.live_key = Some(live_key);
         self.second_pin = Some(mutual);
         self.epoch = 0;
@@ -1450,7 +1445,6 @@ impl MeetingSession {
         self.room_id = room_id;
         self.initial_pin = None;
         let mutual = derive_second_pin(&live_key, epoch)?;
-        self.cipher = Some(MediaCipher::new(&live_key));
         self.live_key = Some(live_key);
         self.second_pin = Some(mutual);
         self.epoch = epoch;
@@ -1517,59 +1511,6 @@ impl MeetingSession {
         Ok(old_slot)
     }
 
-    pub fn seal_direct(
-        &self,
-        media_kind: u8,
-        stream_tier: u8,
-        seq_num: u32,
-        plaintext: &[u8],
-    ) -> Result<Option<Vec<u8>>, NetError> {
-        let Some(ref cipher) = self.cipher else {
-            return Ok(None);
-        };
-        let header = MicroSfuHeader {
-            room_id: self.room_id,
-            sender_id: self.local_sender_id,
-            stream_tier,
-            media_kind,
-            seq_num,
-        };
-        Ok(Some(cipher.seal_packet(header, plaintext)?))
-    }
-
-    pub fn enqueue_media(
-        &mut self,
-        media_kind: u8,
-        stream_tier: u8,
-        seq_num: u32,
-        plaintext: &[u8],
-    ) -> Result<(), NetError> {
-        let Some(sealed) = self.seal_direct(media_kind, stream_tier, seq_num, plaintext)? else {
-            return Ok(());
-        };
-        if media_kind != 1 && media_kind != 7 {
-            self.tx_queue.push_audio(sealed);
-        } else {
-            self.tx_queue.push_video(sealed);
-        }
-        Ok(())
-    }
-
-    pub fn decrypt_incoming(
-        &mut self,
-        packet: &[u8],
-    ) -> Result<Option<(MicroSfuHeader, Vec<u8>)>, NetError> {
-        if packet.len() < MICRO_SFU_HEADER_LEN {
-            return Ok(None);
-        }
-        let Some(ref cipher) = self.cipher else {
-            return Ok(None);
-        };
-        let (header, plain) = cipher.open_packet(packet)?;
-        self.seen_sender_ids.insert(header.sender_id);
-        Ok(Some((header, plain)))
-    }
-
     pub fn note_sender_id(&mut self, sender_id: u16) {
         self.seen_sender_ids.insert(sender_id);
     }
@@ -1634,9 +1575,7 @@ pub fn bind_lan_discovery_udp() -> Result<UdpSocket, NetError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_crypto::{
-        Spake2Handshake, Spake2Role, derive_organizer_rejoin, unwrap_room_key, wrap_room_key,
-    };
+    use core_crypto::derive_organizer_rejoin;
 
     #[test]
     fn mutual_pin_persists_across_joins_and_rotates_only_after_10_minutes() {
@@ -1649,57 +1588,37 @@ mod tests {
         let (org_slot, org_secret) = derive_organizer_rejoin(&[5u8; 32], &init_pin);
         host.set_organizer_rejoin(org_slot, org_secret);
 
-        let (mut h, h_share) = Spake2Handshake::start(Spake2Role::Host, &init_pin).unwrap();
-        let (mut j, j_share) = Spake2Handshake::start(Spake2Role::Joiner, &init_pin).unwrap();
+        let context = core_group::v3::bind_public_context(PROTOCOL_VERSION, &slot_id, 2, 1);
+        let mut rng = core_crypto::pq_mlkem1024::OsEntropy;
+        let mut host_meeting = core_group::v3::HushHost::new(1).unwrap();
+        let mut peer_meeting = core_group::v3::HushGuest::new(2).unwrap();
+        let offer = peer_meeting
+            .initiate(init_pin.as_str().as_bytes(), &context, b"", &mut rng)
+            .unwrap();
+        let answer = host_meeting
+            .respond(init_pin.as_str().as_bytes(), &context, b"", &offer, &mut rng)
+            .unwrap();
+        let (peer_key, seal) = peer_meeting
+            .finish(init_pin.as_str().as_bytes(), &context, &answer, &mut rng)
+            .unwrap();
+        let host_key = host_meeting.finish(&seal, &mut rng).unwrap();
+        assert!(peer_key.constant_time_eq(&host_key));
 
-        let join_sig = ControlSignal::JoinSlot {
+        let join_sig = ControlSignal::PakeInit {
             slot_id,
+            room_id: 0,
             sender_id: 2,
-            spake2_share: j_share,
-            version: PROTOCOL_VERSION,
+            target_sender_id: 1,
+            payload: offer,
         };
         assert_eq!(ControlSignal::decode(&join_sig.encode()).unwrap(), join_sig);
 
-        let h_mac = h.process_peer_share(&j_share).unwrap();
-        let j_mac = j.process_peer_share(&h_share).unwrap();
-
-        let kc_sig = ControlSignal::KeyConfirm {
-            slot_id,
-            sender_id: 2,
-            mac: j_mac,
-        };
-        assert_eq!(ControlSignal::decode(&kc_sig.encode()).unwrap(), kc_sig);
-
-        let host_spake_key = h.verify_peer_confirmation(&j_mac).unwrap();
-
-        let burned = host.open_live_session(host_spake_key.clone(), t0).unwrap();
+        let burned = host.open_live_session(host_key.clone(), t0).unwrap();
         assert_eq!(burned, Some(slot_id));
         assert_eq!(host.organizer_rejoin_slot_id(), Some(org_slot));
 
-        let wrapped = wrap_room_key(
-            &host_spake_key,
-            host.live_key().unwrap(),
-            host.room_id,
-            host.epoch(),
-        )
-        .unwrap();
-
-        let hc_sig = ControlSignal::HostConfirm {
-            slot_id,
-            target_sender_id: 2,
-            host_sender_id: 1,
-            room_id: 101,
-            epoch: 0,
-            participant_count: 2,
-            host_mac: h_mac,
-            wrapped_room_key: wrapped,
-        };
-        assert_eq!(ControlSignal::decode(&hc_sig.encode()).unwrap(), hc_sig);
-
-        let peer2_spake_key = j.verify_peer_confirmation(&h_mac).unwrap();
-        let unwrapped_room_key = unwrap_room_key(&peer2_spake_key, &wrapped, 101, 0).unwrap();
         peer2
-            .join_live_session(101, unwrapped_room_key, 0, 2, t0)
+            .join_live_session(101, host_key.clone(), 0, 2, t0)
             .unwrap();
         peer2.set_organizer_rejoin(org_slot, org_secret);
         assert_eq!(peer2.organizer_rejoin(), Some((org_slot, org_secret)));

@@ -451,61 +451,6 @@ pub fn derive_second_pin(live_key: &SessionKey, epoch: u64) -> Result<PinCode, C
     Ok(PinCode(out))
 }
 
-pub fn wrap_room_key(
-    wrapping_key: &SessionKey,
-    room_key: &SessionKey,
-    room_id: u32,
-    epoch: u64,
-) -> Result<[u8; WRAPPED_KEY_LEN], CryptoError> {
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(wrapping_key.as_bytes()));
-    let mut nonce_bytes = [0u8; 12];
-    nonce_bytes[0..4].copy_from_slice(&room_id.to_be_bytes());
-    nonce_bytes[4..12].copy_from_slice(&epoch.to_be_bytes());
-    let ct = cipher
-        .encrypt(
-            Nonce::from_slice(&nonce_bytes),
-            Payload {
-                msg: room_key.as_bytes(),
-                aad: b"p2pcall-p384-room-key-wrap",
-            },
-        )
-        .map_err(|_| CryptoError::AeadFailure)?;
-    ct.try_into().map_err(|_| CryptoError::AeadFailure)
-}
-
-pub fn unwrap_room_key(
-    wrapping_key: &SessionKey,
-    wrapped: &[u8; WRAPPED_KEY_LEN],
-    room_id: u32,
-    epoch: u64,
-) -> Result<SessionKey, CryptoError> {
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(wrapping_key.as_bytes()));
-    let mut nonce_bytes = [0u8; 12];
-    nonce_bytes[0..4].copy_from_slice(&room_id.to_be_bytes());
-    nonce_bytes[4..12].copy_from_slice(&epoch.to_be_bytes());
-    let mut plain = cipher
-        .decrypt(
-            Nonce::from_slice(&nonce_bytes),
-            Payload {
-                msg: wrapped,
-                aad: b"p2pcall-p384-room-key-wrap",
-            },
-        )
-        .map_err(|_| CryptoError::AeadFailure)?;
-    let arr: [u8; 32] = plain
-        .as_slice()
-        .try_into()
-        .map_err(|_| CryptoError::AeadFailure)?;
-    plain.zeroize();
-    Ok(SessionKey::from_bytes(arr))
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Spake2Role {
-    Host,
-    Joiner,
-}
-
 fn point_from_compressed(bytes: &[u8; SPAKE2_SHARE_LEN]) -> Result<ProjectivePoint, CryptoError> {
     let pk = PublicKey::from_sec1_bytes(bytes).map_err(|_| CryptoError::InvalidCurvePoint)?;
     Ok(pk.to_projective())

@@ -1,20 +1,16 @@
 #![no_main]
 
-use core_crypto::{MICRO_SFU_HEADER_LEN, MediaCipher, MicroSfuHeader, SessionKey};
+use core_crypto::{MEDIA_V3_HEADER_LEN, MICRO_SFU_HEADER_LEN, MediaV3Header, MicroSfuHeader};
 use core_net::{ReceiverTelemetry, RxLinkMonitor};
 use libfuzzer_sys::fuzz_target;
 use std::time::{Duration, Instant};
 
 fuzz_target!(|data: &[u8]| {
+    if let Ok(header) = MediaV3Header::from_bytes(data) {
+        assert_eq!(header.to_bytes()[..], data[..MEDIA_V3_HEADER_LEN]);
+    }
     if let Ok(header) = MicroSfuHeader::from_bytes(data) {
         assert_eq!(header.to_bytes()[..], data[..MICRO_SFU_HEADER_LEN]);
-    }
-    let cipher = MediaCipher::new(&SessionKey::from_bytes([7u8; 32]));
-    if let Ok((header, plain)) = cipher.open_packet(data) {
-        assert_eq!(
-            cipher.seal_packet(header, &plain).ok().as_deref(),
-            Some(data)
-        );
     }
     if let Ok(report) = ReceiverTelemetry::decode(data) {
         assert_eq!(report.encode()[..14], data[..14]);

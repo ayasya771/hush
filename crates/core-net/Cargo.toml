@@ -13,3 +13,6 @@ socket2.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true
+
+[dev-dependencies]
+core-group = { path = "../core-group" }

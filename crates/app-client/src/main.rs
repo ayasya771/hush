@@ -228,6 +228,7 @@ struct PendingHostPake {
     slot_id: [u8; 8],
     msg1: Vec<u8>,
     reply: Vec<u8>,
+    early_package: Option<Vec<u8>>,
     created_at: Instant,
 }
 
@@ -735,6 +736,7 @@ fn align_group_roster(rt: &mut ActiveRuntime) {
     }
     for peer_id in members {
         if peer_id != local {
+            rt.session.note_sender_id(peer_id);
             insert_remote_peer_sorted(rt, peer_id);
         }
     }
@@ -776,6 +778,76 @@ fn spread_group_commit(
             send_control(&rt.socket, &rt.relay_link, &signal, dst);
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn admit_group_member(
+    rt: &mut ActiveRuntime,
+    ui: &AppWindow,
+    pending: &PendingHostPake,
+    payload: &[u8],
+    sender_id: u16,
+    src: SocketAddr,
+    now: Instant,
+    device_key: &[u8; 32],
+    local_cam_on: bool,
+    local_screen_on: bool,
+    local_muted: bool,
+    local_name: &str,
+) {
+    let slot_id = pending.slot_id;
+    let Some(pake_key) = pending.pake_key.as_ref() else {
+        return;
+    };
+    let Ok(key_package) = open_key_package(pake_key, &slot_id, sender_id, payload) else {
+        refuse_meeting_attempt(rt, ui, device_key, slot_id, sender_id, src);
+        return;
+    };
+    let Ok((commit, welcome)) = rt.v3.add_member(&key_package) else {
+        return;
+    };
+    let Ok(sealed_welcome) = seal_welcome(pake_key, &slot_id, rt.session.local_sender_id, &welcome)
+    else {
+        return;
+    };
+    spread_group_commit(rt, slot_id, commit, Some(sender_id));
+    let welcome_signal = ControlSignal::Welcome {
+        slot_id,
+        room_id: rt.session.room_id,
+        sender_id: rt.session.local_sender_id,
+        target_sender_id: sender_id,
+        payload: sealed_welcome,
+    };
+    send_control(&rt.socket, &rt.relay_link, &welcome_signal, src);
+
+    rt.session.note_sender_id(sender_id);
+    rt.remote_last_seen.insert(sender_id, now);
+    if src == rt.configured_relay {
+        rt.has_relay_peers = true;
+    } else {
+        rt.direct_peers.insert(sender_id, src);
+    }
+    let first_member = rt.session.live_key().is_none();
+    adopt_group_code_key(rt, first_member, now);
+    align_group_roster(rt);
+    publish_group_sas(rt, ui);
+    ui.set_e2ee_verified(false);
+    maybe_force_keyframe(rt, now);
+    send_peer_meta_now(
+        rt,
+        local_cam_on,
+        local_screen_on,
+        local_muted,
+        device_key,
+        local_name,
+    );
+    send_org_rejoin_now(rt);
+    rt.ui_dirty = true;
+    let probe = ControlSignal::PunchProbe {
+        room_id: rt.session.room_id,
+        sender_id: rt.session.local_sender_id,
+    };
+    send_control(&rt.socket, &rt.relay_link, &probe, src);
 }
 
 fn refuse_meeting_attempt(
@@ -3217,6 +3289,7 @@ fn handle_incoming_control(
                     slot_id,
                     msg1: payload,
                     reply: msg2,
+                    early_package: None,
                     created_at: now,
                 },
             );
@@ -3321,7 +3394,26 @@ fn handle_incoming_control(
                 }
                 Err(_) => {
                     pending.responder = Some(responder);
+                    return None;
                 }
+            }
+            let early = pending.early_package.take();
+            if early.is_some() && pending.pake_key.is_some() {
+                let pending = rt.pending_host_pakes.remove(&sender_id)?;
+                admit_group_member(
+                    rt,
+                    ui,
+                    &pending,
+                    early.as_deref().unwrap_or_default(),
+                    sender_id,
+                    src,
+                    now,
+                    device_key,
+                    local_cam_on,
+                    local_screen_on,
+                    local_muted,
+                    local_name,
+                );
             }
         }
         ControlSignal::KeyPackage {
@@ -3334,61 +3426,29 @@ fn handle_incoming_control(
             if target_sender_id != rt.session.local_sender_id {
                 return None;
             }
-            let pending = rt.pending_host_pakes.remove(&sender_id)?;
+            let pending = rt.pending_host_pakes.get_mut(&sender_id)?;
             if pending.slot_id != slot_id {
                 return None;
             }
-            let pake_key = pending.pake_key?;
-            let Ok(key_package) = open_key_package(&pake_key, &slot_id, sender_id, &payload) else {
-                refuse_meeting_attempt(rt, ui, device_key, slot_id, sender_id, src);
+            if pending.pake_key.is_none() {
+                pending.early_package = Some(payload);
                 return None;
-            };
-            let Ok((commit, welcome)) = rt.v3.add_member(&key_package) else {
-                return None;
-            };
-            let Ok(sealed_welcome) =
-                seal_welcome(&pake_key, &slot_id, rt.session.local_sender_id, &welcome)
-            else {
-                return None;
-            };
-            spread_group_commit(rt, slot_id, commit, Some(sender_id));
-            let welcome_signal = ControlSignal::Welcome {
-                slot_id,
-                room_id: rt.session.room_id,
-                sender_id: rt.session.local_sender_id,
-                target_sender_id: sender_id,
-                payload: sealed_welcome,
-            };
-            send_control(&rt.socket, &rt.relay_link, &welcome_signal, src);
-
-            rt.session.note_sender_id(sender_id);
-            rt.remote_last_seen.insert(sender_id, now);
-            if src == rt.configured_relay {
-                rt.has_relay_peers = true;
-            } else {
-                rt.direct_peers.insert(sender_id, src);
             }
-            let first_member = rt.session.live_key().is_none();
-            adopt_group_code_key(rt, first_member, now);
-            align_group_roster(rt);
-            publish_group_sas(rt, ui);
-            ui.set_e2ee_verified(false);
-            maybe_force_keyframe(rt, now);
-            send_peer_meta_now(
+            let pending = rt.pending_host_pakes.remove(&sender_id)?;
+            admit_group_member(
                 rt,
+                ui,
+                &pending,
+                &payload,
+                sender_id,
+                src,
+                now,
+                device_key,
                 local_cam_on,
                 local_screen_on,
                 local_muted,
-                device_key,
                 local_name,
             );
-            send_org_rejoin_now(rt);
-            rt.ui_dirty = true;
-            let probe = ControlSignal::PunchProbe {
-                room_id: rt.session.room_id,
-                sender_id: rt.session.local_sender_id,
-            };
-            send_control(&rt.socket, &rt.relay_link, &probe, src);
         }
         ControlSignal::Welcome {
             slot_id,
@@ -3493,17 +3553,17 @@ fn handle_incoming_control(
             {
                 return None;
             }
-            let Ok(members) = rt.v3.member_sender_ids() else {
-                return None;
-            };
-            if !members.contains(&sender_id) {
-                return None;
-            }
             let Ok(still_member) = rt.v3.process_commit(&payload) else {
                 return None;
             };
             if !still_member {
                 return Some("You were removed from the meeting".to_string());
+            }
+            let Ok(members) = rt.v3.member_sender_ids() else {
+                return None;
+            };
+            if !members.contains(&sender_id) {
+                return None;
             }
             adopt_group_code_key(rt, false, now);
             align_group_roster(rt);
@@ -3631,4 +3691,48 @@ fn handle_incoming_control(
         _ => {}
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_group::v3::{HushGuest, HushHost};
+
+    const SLOT: [u8; 8] = [0x44; 8];
+    const PRS: &[u8] = b"123456";
+
+    fn context_for(guest_id: u16) -> Vec<u8> {
+        bind_public_context(PROTOCOL_VERSION, &SLOT, guest_id, HUSH_BROADCAST)
+    }
+
+    #[test]
+    fn the_two_sides_derive_the_same_public_context() {
+        assert_eq!(context_for(22), context_for(22));
+        assert_ne!(context_for(22), context_for(23));
+    }
+
+    #[test]
+    fn a_package_sealed_before_the_key_lands_cannot_be_opened_early() {
+        let mut rng = OsEntropy;
+        let mut host = HushHost::new(11).expect("host meeting");
+        let mut guest = HushGuest::new(22).expect("guest meeting");
+        let context = context_for(22);
+
+        let offer = guest.initiate(PRS, &context, b"", &mut rng).expect("offer");
+        let answer = host
+            .respond(PRS, &context, b"", &offer, &mut rng)
+            .expect("answer");
+        let (guest_key, seal) = guest
+            .finish(PRS, &context, &answer, &mut rng)
+            .expect("seal");
+
+        let key_package = guest.session().key_package().expect("key package");
+        let sealed = seal_key_package(&guest_key, &SLOT, 22, &key_package).expect("seal package");
+        assert!(open_key_package(&guest_key, &SLOT, 22, &sealed).is_ok());
+        assert!(open_key_package(&SessionKey::from_bytes([0u8; 32]), &SLOT, 22, &sealed).is_err());
+
+        let host_key = host.finish(&seal, &mut rng).expect("confirm");
+        assert!(guest_key.constant_time_eq(&host_key));
+        assert!(open_key_package(&host_key, &SLOT, 22, &sealed).is_ok());
+    }
 }

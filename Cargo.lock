@@ -1117,6 +1117,7 @@ name = "core-net"
 version = "2.0.0-alpha.1"
 dependencies = [
  "core-crypto",
+ "core-group",
  "getrandom 0.3.4",
  "hkdf 0.12.4",
  "sha2 0.10.9",
@@ -1131,6 +1132,7 @@ name = "core-relay"
 version = "2.0.0-alpha.1"
 dependencies = [
  "core-crypto",
+ "core-group",
  "core-net",
 ]
 
