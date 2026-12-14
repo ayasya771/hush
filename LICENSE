@@ -1,75 +1,111 @@
-Hush Proprietary License
+# Hush Personal-Use Proprietary License (EULA)
 
-Copyright (c) 2026 Hush Project Owner. All rights reserved.
+Copyright (c) 2026 Ayasya Kumar Batta. All rights reserved.
 
-NOTICE: This repository and every file within it are the confidential and proprietary property of the Hush Project Owner. No permission is granted to any third party.
+IMPORTANT — READ CAREFULLY BEFORE ACCEPTING OR RUNNING THIS SOFTWARE:
+This End-User License Agreement ("Agreement") is a legally binding contract between You and the Owner governing Your use of the Software. By clicking "I Accept" (or an equivalent affirmative acceptance control), passing a license acceptance flag, or installing or executing the Software after being presented with this Agreement, You represent that You meet the eligibility requirements in Section 2 and agree to be bound by all terms of this Agreement. If You do not agree, or if You are not an eligible Individual User, do not install, access, or execute the Software.
 
-1. DEFINITIONS
+## 1. DEFINITIONS
 
-"Software" means this repository, all source code, object code, build scripts, configuration, documentation, design files, test fixtures, binary artifacts, releases, and every derivative of them, in any form or medium.
+1.1 "Owner" means Ayasya Kumar Batta, the sole owner of all intellectual property rights in the Software and Source Materials.
 
-"Owner" means the Hush Project Owner, the sole holder of all intellectual property rights in the Software.
+1.2 "Software" means the officially distributed compiled binaries, executables, installers, packages, updates, and accompanying end-user documentation for Hush made available directly by the Owner.
 
-"You" means any person, organisation, entity, agent, crawler, scraper, dataset builder, foundation model or AI system that is not the Owner.
+1.3 "Source Materials" means all source code, build scripts, configuration files, cryptographic implementations, test vectors, design files, internal documentation, and uncompiled artifacts of Hush, in any form or medium.
 
-2. GRANT OF RIGHTS
+1.4 "You" or "Individual User" means a single natural person acting solely in their private, personal capacity.
 
-The Owner grants You no licence, permission, authorisation, or other right to use, copy, modify, adapt, translate, port, recompile, disassemble, reverse engineer, decompile, create derivative works of, sublicense, rent, lease, host, operate, provide, publish, distribute, sublicense, sell, offer for sale, import, export, ship, mirror, cache, index, archive, store, transmit, or make the Software, in whole or in part, available to any person or machine, whether for personal, academic, commercial, competitive, security research, interoperability, compliance, legal, or any other purpose.
+1.5 "Organization" means any legal entity, corporation, partnership, sole proprietorship, startup, nonprofit, charity, university, school, research institute, government agency, military or intelligence body, or unincorporate association.
 
-3. RESERVED RIGHTS
+## 2. ELIGIBILITY AND LIMITED LICENSE GRANT
 
-All rights not expressly granted are reserved by the Owner. The Software is licensed, not sold. No implied licence arises from possession, use, inspection, or any other act. Any grant requires the Owner's prior written authorisation signed by the Owner.
+2.1 Legal Capacity. To accept this Agreement and use the Software, You must be at least the age of legal majority in Your jurisdiction and legally competent to enter into a binding contract, or have the valid consent and binding acceptance of a parent or legal guardian where permitted by applicable law.
 
-4. PROHIBITED USES
+2.2 Personal-Use Grant (Individuals Only). Subject to Your eligibility under Section 2.1 and strict, continuous compliance with this Agreement, the Owner grants You—solely as an Individual User—a limited, worldwide, personal, revocable, non-exclusive, non-transferable, non-sublicensable license to download, install, and execute official releases of the Software on devices You personally own or control, strictly for Your private, personal, non-commercial use.
 
-Without the Owner's prior written authorisation, You must not:
+2.3 Exclusion of Organizations; Unlicensed Use. No license or right of any kind is granted to any Organization, nor to any individual downloading, installing, or using the Software on behalf of, at the direction of, funded by, for the work, coursework, research, or operations of, or on devices owned, leased, or managed by an Organization. Any download, copying, installation, or use of the Software by an Organization or outside the scope of Section 2.2 is entirely unlicensed and constitutes copyright infringement, reserving to the Owner all statutory, injunctive, and equitable remedies available under applicable law.
 
-4.1 access, clone, download, fetch, scrape, crawl, mirror, snapshot, archive, index, or harvest the Software or any portion of it, whether from a repository host, package registry, code search index, archive, mirror, chat transcript, code assistant context window, issue tracker, or any other location;
+2.4 No Rights to Source Materials. This Agreement grants no license, permission, or right of any kind to view, copy, compile, modify, distribute, or otherwise use any Source Materials. All rights in the Source Materials are strictly reserved.
 
-4.2 use the Software, or any output, derivative, fingerprint, test vector, structure, or expression of it, to train, fine-tune, tune, align, distil, quantise, embed, index, retrieve, augment, enrich, or otherwise improve any machine learning model, neural network, language model, foundation model, agent, retrieval system, or other automated learning system;
+## 3. RESERVED RIGHTS
 
-4.3 submit the Software, or any part of it, to a model training pipeline, dataset, corpus, embedding database, synthetic data generator, evaluation suite, benchmark, red-teaming corpus, or similar collection;
+The Software is licensed, not sold. All rights not expressly granted to You under Section 2.2 are reserved by the Owner. No implied license arises from possession, download, inspection, or execution of the Software or Source Materials. Any use outside Section 2.2 requires a separate written agreement signed by the Owner.
 
-4.4 evaluate, benchmark, audit, test, validate, or compare the Software against any product, protocol, or specification for the purpose of producing a competing, derived, or substitute implementation;
+## 4. PROHIBITED USES AND RESTRICTIONS
 
-4.5 incorporate any part of the Software into another work, whether modified or unmodified, and whether the incorporation is open source, proprietary, or otherwise licensed;
+Without the Owner's prior written authorization, You must not, and must not permit or assist any third party to:
 
-4.6 remove, obscure, alter, or suppress any copyright, licence, attribution, or proprietary notice contained in the Software;
+4.1 Organizational, Commercial, and Public Hosting Use: use the Software for any commercial, business, revenue-generating, enterprise, governmental, or institutional purpose, or operate, host, or provide the Software as a public, commercial, organizational, or third-party multi-user service, relay, or hosted offering (for clarity, private self-hosting solely for Your own personal, non-commercial communications with invited individuals is permitted under Section 2.2);
 
-4.7 represent that You are the Owner or are authorised by the Owner, or imply endorsement of You or Your use.
+4.2 Redistribution and Modification: copy (except for a single personal backup copy solely where permitted by mandatory law), modify, adapt, translate, port, create derivative works of, rent, lease, lend, sell, sublicense, publish, mirror, or distribute the Software or any portion of it;
 
-5. AI AND AUTOMATED SYSTEMS
+4.3 Reverse Engineering: reverse engineer, decompile, disassemble, decrypt, or attempt to derive source code, algorithms, or underlying protocols from the Software, except solely to the minimum extent expressly permitted by applicable mandatory law that cannot be waived by contract (including any non-waivable statutory rights to observe, study, or test the functioning of the Software, or to decompile solely for interoperability after first requesting the necessary interface information in writing from the Owner where permitted by such law);
 
-No artificial intelligence, large language model, coding agent, autonomous agent, training pipeline, retrieval-augmented generator, or other automated system may access, read, copy, index, summarise, transform, or output the Software without the Owner's prior written authorisation. Authorisation granted to one human or system does not extend to any other.
+4.4 Research, Competitive Benchmarking, and Competing Products: use the Software for any public, academic, institutional, or commercial research; conduct or publish commercial or competitive benchmarks of the Software; or inspect, test, or analyze the Software to develop, validate, or assist in creating a competing, derived, or substitute product or protocol—except solely to the extent applicable mandatory law prohibits restricting such activity. Nothing in this Section prohibits You from sharing honest personal opinions or consumer reviews of the Software as protected by applicable consumer protection law;
 
-6. SECURITY RESEARCH
+4.5 AI, Machine Learning, and Automated Extraction (TDM Opt-Out): to the maximum extent permitted by applicable law, scrape, crawl, harvest, index, archive, or extract the Software or Source Materials, or use any portion of hem—or any outputs, test vectors, or artifacts derived from them—to train, fine-tune, distil, align, embed, evaluate, benchmark, or augment any artificial intelligence, machine learning model, foundation model, or automated agent. The Owner expressly reserves all text and data mining (TDM) rights, including under Article 4 of EU Directive 2019/790 (including through accompanying machine-readable opt-out declarations published on the Owner's official distribution channels) and all equivalent laws worldwide;
 
-Nothing in this licence grants permission to test, probe, exploit, or analyse the Software in any manner. Any disclosure of a vulnerability or analysis of the Software requires the Owner's prior written authorisation and must follow the Owner's coordinated disclosure process, if one is published.
+4.6 Notices and Branding: remove, obscure, or alter any copyright, trademark, license, or proprietary notice in the Software, or imply ownership, affiliation, or endorsement by the Owner.
 
-7. OWNERSHIP AND TRANSFER
+## 5. SECURITY TESTING AND INFRASTRUCTURE
 
-The Software is the exclusive property of the Owner. The Owner may modify, update, replace, or withdraw the Software at any time without notice. The Owner may assign this licence or any interest in the Software to any successor or affiliated entity. Nothing in this licence grants You any right in any trademark, trade name, logo, domain name, or other brand feature of the Owner, and no right to use them except as necessary to identify the Software lawfully obtained from the Owner.
+Nothing in this Agreement authorizes You to probe, scan, disrupt, exploit, or perform security testing against any Owner-operated servers, relays, networks,
+or other users' instances without the Owner's prior written consent. If You discover a potential security vulnerability in the Software, You are requested to report it privately through the contact channel in Section 14 rather than exploiting or publicly disclosing it without coordination.
 
-8. TERMINATION
+## 6. NO SUPPORT, UPDATES, OR INFRASTRUCTURE GUARANTEE
 
-Any unauthorised use, access, or distribution terminates this licence automatically and without notice. Obligations concerning confidentiality, ownership, prohibited uses, and indemnity survive termination.
+The Owner has no obligation under this Agreement to provide technical support, maintenance, bug fixes, security patches, updates, upgrades, or continued availability of any servers, relays, or network infrastructure associated with the Software.
 
-9. DISCLAIMER
+## 7. OWNERSHIP AND THIRD-PARTY COMPONENTS
 
-THE SOFTWARE IS PROVIDED TO THE OWNER "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED. THE OWNER DOES NOT WARRANT THAT THE SOFTWARE IS ERROR-FREE, SECURE, OR SUITABLE FOR ANY PURPOSE. TO THE MAXIMUM EXTENT PERMITTED BY LAW, THE OWNER IS NOT LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM THE SOFTWARE OR ITS USE.
+7.1 Ownership. The Owner retains exclusive ownership of all intellectual property rights in the Software, Source Materials, and all associated names,
+logos, and trademarks. The Owner may modify, update, or discontinue the Software at any time without notice and may assign this Agreement to any successor, assignee, or affiliated entity.
 
-10. INDEMNITY
+7.2 Third-Party Components. The Software may include or rely on third-party software components governed by their own licenses, as documented in the
+accompanying third-party notices file. Nothing in this Agreement limits Your rights under, or grants You rights superseding, those third-party licenses, and
+nothing in those licenses grants You additional rights in the Software or Source Materials.
 
-You agree to indemnify, defend, and hold harmless the Owner from and against any claims, losses, liabilities, damages, and expenses, including reasonable legal fees, arising out of or related to Your breach of this licence, Your unauthorised use of the Software, or Your infringement of the rights of any third party.
+## 8. EXPORT CONTROL AND ENCRYPTION COMPLIANCE
 
-11. NO LICENCE FROM THIRD PARTY DEPENDENCIES
+The Software incorporates cryptographic functionality and may be subject to export control, re-export, import, sanctions, and encryption regulations. You
+represent that You are not located in, or a resident or national of, any jurisdiction subject to applicable comprehensive trade embargoes or listed on
+any applicable restricted-party list, and You are solely responsible for ensuring that Your download, possession, and use of the Software comply with all applicable export, import, and local encryption laws.
 
-Third-party dependencies referenced by the Software remain governed by their own licences. Nothing in this licence grants or restricts rights in those dependencies, and nothing in those licences grants You rights in the Software.
+## 9. TERMINATION AND REVOCATION
 
-12. GOVERNING LAW AND JURISDICTION
+9.1 Automatic Termination. This Agreement and the license granted under Section 2.2 terminate automatically and without notice if You fail to comply with any term of this Agreement.
 
-This licence is governed by the laws of the jurisdiction in which the Owner is established, without regard to conflict-of-law rules. The Owner reserves the right to pursue any available legal remedy, including injunctive relief, in any competent jurisdiction.
+9.2 Prospective Withdrawal. The Owner may prospectively withdraw authorization for future downloads or future releases—or revoke this license upon written notice—by publishing an official notice at [OFFICIAL RELEASE REPOSITORY OR WEBSITE URL].
 
-13. CONTACT
+9.3 Effect of Termination and Survival. Upon termination, You must immediately cease all use of the Software and permanently delete all copies in Your possession or control. Sections 1, 2.3, 2.4, 3, 4, 5, 6, 7, 8, 9.3, 10, 11, 12, 13, and 14 survive termination of this Agreement.
 
-Authorisation requests must be sent in writing to the Owner through the contact channel the Owner publishes for this purpose. No other channel constitutes authorisation.
+## 10. DISCLAIMER OF WARRANTIES
+
+TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, THE SOFTWARE IS PROVIDED TO YOU "AS IS" AND "AS AVAILABLE", WITHOUT WARRANTY OF ANY KIND, EXPRESS, IMPLIED,
+OR STATUTORY, INCLUDING WITHOUT LIMITATION ANY IMPLIED WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, TITLE, ACCURACY, SECURITY, OR NON-INFRINGEMENT. THE OWNER DOES NOT WARRANT THAT THE SOFTWARE WILL BE ERROR-FREE, UNINTERRUPTED, OR SECURE. YOU USE THE SOFTWARE ENTIRELY AT YOUR OWN RISK. Some jurisdictions do not allow the exclusion of certain statutory warranties or consumer guarantees; in those jurisdictions, warranties are excluded only to the maximum extent permitted by applicable law.
+
+## 11. LIMITATION OF LIABILITY AND REMEDIES
+
+11.1 Limitation of Liability. TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, IN NO EVENT SHALL THE OWNER BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, PUNITIVE, OR CONSEQUENTIAL DAMAGES, LOSS OF DATA, LOSS OF PROFITS, OR SECURITY BREACHES ARISING OUT OF OR RELATED TO THE SOFTWARE OR THIS AGREEMENT, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGES. NOTHING IN THIS AGREEMENT EXCLUDES OR LIMITS LIABILITY THAT CANNOT BE EXCLUDED OR LIMITED UNDER APPLICABLE MANDATORY LAW (SUCH AS LIABILITY FOR FRAUD, WILLFUL MISCONDUCT, OR DEATH OR PERSONAL INJURY CAUSED BY NEGLIGENCE WHERE MANDATORY).
+
+11.2 Breach and Statutory Remedies. To the maximum extent permitted by applicable law, You are responsible for all damages, losses, and reasonable legal costs incurred by the Owner as a result of Your willful breach of this Agreement, unauthorized redistribution, or unlawful use of the Software. For any unlicensed access or use by an Organization or third party not bound by this Agreement, the Owner reserves all statutory intellectual property, injunctive, and damages remedies available under applicable law.
+
+## 12. GENERAL PROVISIONS
+
+12.1 Severability. If any provision of this Agreement is held invalid or unenforceable in any jurisdiction, that provision shall be enforced to the maximum extent permitted by law, and the remaining provisions shall remain in full force and effect.
+
+12.2 No Waiver. No failure or delay by the Owner in exercising any right or enforcing any breach under this Agreement operates as a waiver of that right or any subsequent breach.
+
+12.3 Future Releases and Updated Terms. The Owner may release future versions of the Software under updated license terms. Your use of any updated release is governed by the license terms accompanying that release and may require renewed affirmative acceptance.
+
+12.4 Entire Agreement. This Agreement constitutes the entire agreement between You and the Owner regarding the Software and supersedes any prior understandings.
+
+12.5 Controlling Language. English version of this Agreement governs worldwide and any translation is provided for convenience only, to the maximum extent permitted by applicable law.
+
+## 13. GOVERNING LAW AND JURISDICTION
+
+This Agreement is governed by and construed in accordance with the laws of India, without regard to its conflict-of-law principles. Subject to any non-waivable consumer protection rights or mandatory forum rules applicable in Your jurisdiction of residence, any dispute arising out of or relating to this Agreement shall be subject to the exclusive jurisdiction of the courts located in India, except that the Owner may seek injunctive or equitable relief in any court of competent jurisdiction to protect the Owner's intellectual property rights.
+
+## 14. CONTACT AND AUTHORIZATION
+
+Requests for commercial, organizational, research, or other written authorizations—and private security vulnerability reports—must be submitted in writing to: ayasya2007batta@outlook.com. No other channel or informal communication constitutes authorization.
