@@ -65,7 +65,8 @@ foreach ($Entry in $Targets) {
     Copy-Item (Join-Path $Root "LICENSE") (Join-Path $Payload "readme.txt")
     Push-Location $Stage
     try {
-        Invoke-Checked $Makensis @("/DARCH=$($Entry.Arch)", (Join-Path $Root "installer\hush.nsi"))
+        $StageInstaller = Join-Path $Stage "hush-setup.exe"
+        Invoke-Checked $Makensis @("/DARCH=$($Entry.Arch)", "/DPAYLOAD_DIR=$Payload", "/DOUTPUT_FILE=$StageInstaller", (Join-Path $Root "installer\hush.nsi"))
     }
     finally {
         Pop-Location

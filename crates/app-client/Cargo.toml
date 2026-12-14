@@ -9,7 +9,6 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-arboard.workspace = true
 core-crypto = { path = "../core-crypto" }
 core-dsp = { path = "../core-dsp" }
 core-group = { path = "../core-group" }
@@ -20,6 +19,7 @@ zeroize.workspace = true
 slint.workspace = true
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
+arboard.workspace = true
 slint = { workspace = true, features = ["backend-winit", "renderer-femtovg"] }
 
 [lib]

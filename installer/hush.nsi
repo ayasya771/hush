@@ -12,8 +12,16 @@ RequestExecutionLevel user
   !error ARCH is required
 !endif
 
+!ifndef PAYLOAD_DIR
+  !error PAYLOAD_DIR is required
+!endif
+
 Name "${APP_NAME} ${APP_VERSION}"
-OutFile "hush-setup.exe"
+!ifndef OUTPUT_FILE
+  !error OUTPUT_FILE is required
+!endif
+
+OutFile "${OUTPUT_FILE}"
 InstallDir "$LOCALAPPDATA\Programs\${APP_NAME}"
 BrandingText "${APP_NAME} ${APP_VERSION}"
 
@@ -25,7 +33,6 @@ VIAddVersionKey "FileDescription" "${APP_NAME}"
 VIAddVersionKey "FileVersion" "${APP_VERSION}"
 VIAddVersionKey "LegalCopyright" "${APP_PUBLISHER}"
 
-!insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
@@ -33,14 +40,15 @@ VIAddVersionKey "LegalCopyright" "${APP_PUBLISHER}"
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_UNPAGE_FINISH
+!insertmacro MUI_LANGUAGE "English"
 
 Section "hush" SecCore
   SectionIn RO
   SetShellVarContext current
   SetOutPath "$INSTDIR"
-  File "payload\hush.exe"
-  File "payload\hush-relay.exe"
-  File "payload\readme.txt"
+  File "${PAYLOAD_DIR}\hush.exe"
+  File "${PAYLOAD_DIR}\hush-relay.exe"
+  File "${PAYLOAD_DIR}\readme.txt"
   WriteUninstaller "$INSTDIR\Uninstall hush.exe"
   CreateDirectory "$SMPROGRAMS\${APP_NAME}"
   CreateShortCut "$SMPROGRAMS\${APP_NAME}\hush.lnk" "$INSTDIR\hush.exe"
@@ -49,8 +57,8 @@ Section "hush" SecCore
   WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "${APP_PUBLISHER}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\hush.exe"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '$"$INSTDIR\Uninstall hush.exe$"'
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "QuietUninstallString" '$"$INSTDIR\Uninstall hush.exe$" /S'
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" "$\"$INSTDIR\Uninstall hush.exe$\""
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "QuietUninstallString" "$\"$INSTDIR\Uninstall hush.exe$\" /S"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "NoModify" "1"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "NoRepair" "1"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "HushArchitecture" "${ARCH}"

@@ -1,0 +1,7 @@
+Slint is licensed under one of the following options:
+
+GPL-3.0-only
+LicenseRef-Slint-Royalty-free-2.0
+LicenseRef-Slint-Software-3.0
+
+The applicable Slint license is determined by the agreement covering this distribution.

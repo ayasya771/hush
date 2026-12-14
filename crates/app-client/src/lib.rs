@@ -60,6 +60,7 @@ static DIRECT_CONTROL_MESSAGE_ID: AtomicU32 = AtomicU32::new(1);
 static MEDIA_PERMISSIONS: AtomicU32 = AtomicU32::new(0);
 static MEDIA_PERMISSION_NOTIFY: OnceLock<Box<dyn Fn(bool, bool) + Send + Sync>> = OnceLock::new();
 static MEDIA_PERMISSION_REQUEST: OnceLock<fn()> = OnceLock::new();
+static CLIPBOARD_WRITER: OnceLock<fn(&str)> = OnceLock::new();
 
 pub fn set_media_permission_state(camera: bool, microphone: bool) {
     let state = u32::from(camera) | (u32::from(microphone) << 1);
@@ -85,6 +86,10 @@ pub fn media_permission_state() -> Option<(bool, bool)> {
     }
     let state = MEDIA_PERMISSIONS.load(Ordering::Acquire);
     Some((state & 1 != 0, state & 2 != 0))
+}
+
+pub fn set_clipboard_writer(writer: fn(&str)) {
+    let _ = CLIPBOARD_WRITER.set(writer);
 }
 
 fn agreement_text() -> String {
@@ -540,8 +545,15 @@ fn decoded_to_slint_image(frame: DecodedRgbaFrame) -> Image {
 }
 
 fn copy_text_to_clipboard(text: &str) {
-    if let Ok(mut cb) = arboard::Clipboard::new() {
-        let _ = set_private_clipboard_text(&mut cb, text);
+    #[cfg(not(target_os = "android"))]
+    {
+        if let Ok(mut cb) = arboard::Clipboard::new() {
+            let _ = set_private_clipboard_text(&mut cb, text);
+        }
+    }
+    #[cfg(target_os = "android")]
+    if let Some(writer) = CLIPBOARD_WRITER.get() {
+        writer(text);
     }
 }
 
