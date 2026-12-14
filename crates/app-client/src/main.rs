@@ -57,11 +57,54 @@ const LICENSE_TEXT: &str = include_str!("../../../LICENSE");
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 static DIRECT_CONTROL_MESSAGE_ID: AtomicU32 = AtomicU32::new(1);
 
-fn resolve_relay_addr() -> SocketAddr {
-    std::env::var("P2P_RELAY")
-        .ok()
-        .and_then(|s| s.trim().parse::<SocketAddr>().ok())
-        .unwrap_or_else(|| DEFAULT_RELAY_ADDR.parse().unwrap())
+fn resolve_relay_addr() -> Result<SocketAddr, String> {
+    let default = DEFAULT_RELAY_ADDR
+        .parse::<SocketAddr>()
+        .expect("the default relay address parses");
+    match std::env::var("P2P_RELAY") {
+        Ok(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                Ok(default)
+            } else {
+                trimmed
+                    .parse::<SocketAddr>()
+                    .map_err(|_| format!("P2P_RELAY address is not valid: {trimmed}"))
+            }
+        }
+        Err(_) => Ok(default),
+    }
+}
+
+fn emit(lines: &[&str]) {
+    use std::io::Write;
+    let mut out = std::io::stdout();
+    for line in lines {
+        let _ = writeln!(out, "{line}");
+    }
+    let _ = out.flush();
+}
+
+#[cfg(windows)]
+fn hide_own_console() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
+        fn GetConsoleWindow() -> *mut core::ffi::c_void;
+    }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn ShowWindow(window: *mut core::ffi::c_void, command: i32) -> i32;
+    }
+    let mut ids = [0u32; 8];
+    unsafe {
+        if GetConsoleProcessList(ids.as_mut_ptr(), ids.len() as u32) == 1 {
+            let window = GetConsoleWindow();
+            if !window.is_null() {
+                ShowWindow(window, 0);
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -1490,18 +1533,22 @@ fn main() -> Result<(), slint::PlatformError> {
         .iter()
         .any(|value| value == "--version" || value == "-V")
     {
-        println!("hush {APP_VERSION} protocol {PROTOCOL_VERSION}");
+        emit(&[&format!("hush {APP_VERSION} protocol {PROTOCOL_VERSION}")]);
         return Ok(());
     }
     if flags.iter().any(|value| value == "--help" || value == "-h") {
-        println!("hush {APP_VERSION}");
-        println!("usage: hush [profile-name]");
-        println!("  --version   show version");
-        println!("  --help      show this text");
-        println!("env P2P_RELAY   relay address, default {DEFAULT_RELAY_ADDR}");
+        emit(&[
+            &format!("hush {APP_VERSION}"),
+            "usage: hush [profile-name]",
+            "  --version   show version",
+            "  --help      show this text",
+            &format!("env P2P_RELAY   relay address, default {DEFAULT_RELAY_ADDR}"),
+        ]);
         return Ok(());
     }
     let ui = AppWindow::new()?;
+    #[cfg(windows)]
+    hide_own_console();
     let profile_path = selected_profile_path();
     let profile = Rc::new(RefCell::new(load_profile(&profile_path)));
     let _ = save_profile(&profile_path, &profile.borrow());
@@ -1606,7 +1653,14 @@ fn main() -> Result<(), slint::PlatformError> {
             if ui.get_license_gate_open() {
                 return;
             }
-            let relay_addr = resolve_relay_addr();
+            let relay_addr = match resolve_relay_addr() {
+                Ok(addr) => addr,
+                Err(message) => {
+                    ui.set_status_is_error(true);
+                    ui.set_status_banner(message.into());
+                    return;
+                }
+            };
             let Ok(socket) = bind_udp_for_target(relay_addr, 0) else {
                 ui.set_status_is_error(true);
                 ui.set_status_banner("Unable to open network socket".into());
@@ -1833,7 +1887,14 @@ fn main() -> Result<(), slint::PlatformError> {
             let Ok(pin) = PinCode::parse(&filtered) else {
                 return;
             };
-            let relay_addr = resolve_relay_addr();
+            let relay_addr = match resolve_relay_addr() {
+                Ok(addr) => addr,
+                Err(message) => {
+                    ui.set_status_is_error(true);
+                    ui.set_status_banner(message.into());
+                    return;
+                }
+            };
             let Ok(socket) = bind_udp_for_target(relay_addr, 0) else {
                 ui.set_status_is_error(true);
                 ui.set_status_banner("Unable to open network socket".into());
@@ -3918,5 +3979,14 @@ mod tests {
     fn the_license_text_is_embedded_for_the_acceptance_gate() {
         assert!(LICENSE_TEXT.contains("Personal-Use Proprietary License"));
         assert!(LICENSE_TEXT.contains("Individual User"));
+    }
+
+    #[test]
+    fn a_mistyped_relay_address_is_reported_instead_of_ignored() {
+        assert!(resolve_relay_addr().is_ok());
+        unsafe { std::env::set_var("P2P_RELAY", "not-an-address") };
+        let outcome = resolve_relay_addr();
+        unsafe { std::env::remove_var("P2P_RELAY") };
+        assert!(outcome.is_err());
     }
 }

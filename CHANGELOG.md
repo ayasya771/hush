@@ -20,6 +20,7 @@ Protocol version 3.
 - Device identity that survives restarts, stored in the profile record.
 - Personal-use license acceptance gate on first launch.
 - `--version` and `--help` for the client and the relay.
+- `HUSH_RELAY_MAX_SLOTS` for an overall cap on live relay slots.
 - Continuous integration for format, lint, test, fuzz compile, and dependency
   policy, plus a tag driven release pipeline with checksums.
 - Operator documentation for relay exposure, sizing, configuration, and
@@ -32,6 +33,10 @@ Protocol version 3.
 - Media is sealed per member with ChaCha20-Poly1305 under epoch keys.
 - Removal commits are processed before the membership check.
 - The host buffers a `KeyPackage` that arrives before the key exchange lands.
+- The client reports an invalid `P2P_RELAY` value in the status banner instead
+  of ignoring it.
+- The client hides its console window when it owns the console, and keeps the
+  window when it was started from a terminal.
 
 ### Removed
 

@@ -109,5 +109,5 @@ Point clients at the relay with `P2P_RELAY`:
 P2P_RELAY=relay.example.net:3478 hush
 ```
 
-The client ignores an unparsable value and falls back to the loopback
-default.
+The client rejects an unparsable value and reports it in the status banner
+instead of silently falling back to the loopback default.
