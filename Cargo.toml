@@ -8,6 +8,7 @@ members = [
     "crates/core-group",
     "crates/core-media",
     "crates/app-client",
+    "crates/app-client-android",
 ]
 
 [workspace.package]
@@ -31,7 +32,7 @@ ringbuf = "0.4"
 rusty-opus = "1.2"
 rusty_h264 = "0.17"
 sha2 = "0.10"
-slint = { version = "1.9", default-features = false, features = ["compat-1-2", "std", "backend-winit", "renderer-femtovg"] }
+slint = { version = "1.9", default-features = false, features = ["compat-1-2", "std"] }
 slint-build = "1.9"
 socket2 = "0.5"
 subtle = "2.6"

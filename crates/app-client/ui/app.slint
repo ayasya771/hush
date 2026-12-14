@@ -1214,7 +1214,7 @@ export component AppWindow inherits Window {
                 spacing: 12px;
 
                 Text {
-                    text: "PERSONAL-USE LICENSE  ·  v" + root.app-version;
+                    text: "PERSONAL-USE LICENSE  ·  " + root.app-version;
                     font-family: "Consolas";
                     font-size: 11.5px;
                     font-weight: 700;
@@ -1232,6 +1232,7 @@ export component AppWindow inherits Window {
                             text: root.license-text;
                             wrap: TextWrap.word-wrap;
                             font-size: 10.5px;
+                            font-weight: 700;
                             color: Theme.text-secondary;
                         }
                     }

@@ -3,7 +3,7 @@
 All notable changes to hush are recorded here. The format follows
 Keep a Changelog and the project uses semantic versioning.
 
-## 2.0.0-alpha.1
+## 1.0.0
 
 Protocol version 3.
 
@@ -33,7 +33,7 @@ Protocol version 3.
 - Media is sealed per member with ChaCha20-Poly1305 under epoch keys.
 - Removal commits are processed before the membership check.
 - The host buffers a `KeyPackage` that arrives before the key exchange lands.
-- The client reports an invalid `P2P_RELAY` value in the status banner instead
+- The client reports an invalid `HUSH_RELAY_ADDR` value in the status banner instead
   of ignoring it.
 - The client hides its console window when it owns the console, and keeps the
   window when it was started from a terminal.

@@ -1,0 +1,51 @@
+name: V2 Native CI and Multi-Platform Build
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v2*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  check-and-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux Media Headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libasound2-dev libv4l-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libwayland-dev libssl-dev
+      - name: Workspace Check and Unit Tests
+        run: cargo test --workspace --exclude app-desktop
+      - name: Release Build Check
+        run: cargo build --release --workspace
+
+  package-linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux Media Headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libasound2-dev libv4l-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libwayland-dev libssl-dev
+      - name: Build ARM64 Native Binary
+        run: cargo build --release -p app-desktop
+
+  package-chromebook-pwa:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bundle Chromebook and Browser WebRTC PWA
+        run: tar -czf web-pwa-bundle.tar.gz web-pwa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chromebook-browser-pwa
+          path: web-pwa-bundle.tar.gz

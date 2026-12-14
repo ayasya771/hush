@@ -1,119 +1,120 @@
-# hush
+# Hush
 
-Encrypted peer-to-peer calls with a relay that never sees plaintext.
+## Private calls. Nothing kept.
 
-hush performs a password-authenticated key exchange with CPaceOQUAKE over
-CPace P-384 and a post-quantum hybrid combiner, then establishes a group
-session with MLS cipher suite 0x0014. Media is sealed per member with
-ChaCha20-Poly1305 under keys that rotate with every group epoch.
+Hush lets you talk to the people you choose, face to face, with nobody else
+listening in and nothing left behind.
 
-No accounts, no server-side logs, no plaintext on the relay.
+There is no account to create. There is no password to remember. There is no
+call history, no recording, and no profile sitting on a server waiting to be
+looked at. You start a call, you share one short code with the people you want
+in, and the call happens.
 
-## Components
+## Why people like it
 
-| Crate | Role |
+- **Your calls are scrambled.** The words and pictures in your call are turned
+  into something unreadable before they leave your device. Only the people you
+  let in can turn them back into a call.
+- **The person in the middle cannot listen.** If a relay is used to help two
+  people find each other, it only ever carries the scrambled version. It has no
+  key to open it.
+- **Nothing is stored.** When everyone leaves, the call is gone. There is no
+  list of who called whom, no saved recordings, no messages kept "just in case".
+- **No accounts, no email, no phone number.** You just need the app and one
+  short code.
+- **It is yours to keep.** Hush is not a rented service. There is no subscription
+  and nothing to cancel.
+
+## Download
+
+Get the latest version from the releases page:
+
+**[Download Hush](https://github.com/ayasya771/hush/releases)**
+
+Every release has its own download. Choose the one that matches the computer
+or phone you want to install on:
+
+| Download | For |
 | --- | --- |
-| `app-client` | Desktop client, Slint interface, capture and call logic |
-| `core-relay` | UDP relay that brokers encrypted meeting frames |
-| `core-crypto` | CPace, OQUAKE, ML-KEM, HKDF, AEAD, zeroization |
-| `core-group` | MLS group lifecycle, key packages, commits, removal |
-| `core-media` | Camera, screen, and voice capture and encoding |
-| `core-net` | Framing, chunking, cookies, routing, impairment model |
-| `core-dsp` | Voice activity, noise suppression, level metering |
+| `hush-setup-x64.exe` | Most Windows computers (64-bit) |
+| `hush-setup-x86.exe` | Older or 32-bit Windows computers |
+| `hush-setup-arm64.exe` | Windows computers with an ARM processor |
+| `hush-app.apk` | Android phones and tablets |
 
-## Build
+The Windows downloads are installers: double-click the file, follow the steps,
+and Hush is ready to use. The Android file is an app package: open it on your
+phone and allow it to install.
 
-Requires Rust 1.100.1 and a C toolchain for the media dependencies.
+On a phone, Hush asks for permission to use the camera and the microphone.
+Allow both when the phone asks, otherwise your friends will not be able to see
+or hear you.
 
-```
-cargo build --release --locked -p app-client -p core-relay
-```
+## How to use it
 
-The release profile optimises for size, enables thin LTO, aborts on panic, and
-strips symbols. Debug symbols can be produced separately with
-`RUSTFLAGS="-C debuginfo=2" cargo build --release --locked` when a crash
-report needs to be symbolised.
+### Start a call
 
-## Run
+1. Open Hush.
+2. Type the name other people will see, for example "Ayasya".
+3. Press **Create Call**.
+4. Hush shows you a short code. Send that code to the people you want in.
 
-```
-hush-relay 0.0.0.0:3478
-hush
-```
+### Join a call
 
-The client reads `P2P_RELAY` to locate the relay and defaults to
-`127.0.0.1:3478`. On first launch the client shows the personal-use license
-and asks for acceptance before any meeting can be created or joined.
+1. Open Hush.
+2. Type the code someone sent you.
+3. Press **Join**.
 
-```
-hush --version
-hush --help
-hush myprofile
-```
+That is it. Everyone who enters the same code lands in the same call.
 
-A named profile keeps a separate display name, device identity, and license
-record under the platform configuration directory.
+### Leave a call
 
-## Configuration
+Press **Leave Call**. The call closes for you and the people stay connected.
 
-| Variable | Component | Meaning |
-| --- | --- | --- |
-| `P2P_RELAY` | client | Relay address, default `127.0.0.1:3478` |
-| `HUSH_RELAY_BIND` | relay | Listen address, default `0.0.0.0:3478` |
-| `HUSH_RELAY_JOIN_BURST` | relay | Join requests allowed per burst |
-| `HUSH_RELAY_JOIN_REFILL_MS` | relay | Join burst refill period |
-| `HUSH_RELAY_SLOT_BURST` | relay | Slot registrations allowed per burst |
-| `HUSH_RELAY_SLOT_REFILL_MS` | relay | Slot burst refill period |
-| `HUSH_RELAY_MAX_LIVE_SLOTS` | relay | Live slots tracked per source |
-| `HUSH_RELAY_MAX_SLOTS` | relay | Live slots tracked overall |
+### Changing how you appear
 
-Profile location:
+- Turn the camera on or off with the camera button.
+- Turn the microphone on or off with the microphone button.
+- Share a window or a whole screen with the screen button.
+- The name box changes the name everyone else sees.
 
-| Platform | Path |
-| --- | --- |
-| Windows | `%APPDATA%\p2p-call-v2\profile.txt` |
-| macOS | `~/Library/Application Support/p2p-call-v2/profile.txt` |
-| Linux | `$XDG_CONFIG_HOME/p2p-call-v2/profile.txt` or `~/.config/p2p-call-v2/profile.txt` |
+### When you are not sure it is really them
 
-## Protocol
+After two people join, both sides show the same short set of symbols. If the
+symbols match on both screens, you are talking to the person you think you are.
+If they do not match, end the call and start again.
 
-Protocol version 3. A peer that announces a different version receives
-`UpdateNeeded` and cannot join. The wire carries `PakeInit`, `PakeResp`,
-`PakeFin`, `KeyPackage`, `Welcome`, and `Commit`. The relay forwards
-control frames only for authenticated room members and admits a guest when the
-host answers with a `Welcome`.
+## Running your own helper
 
-Large frames are split into at most 16 chunks and reassembled with a 30 second
-inactivity window.
+Sometimes two people cannot find each other on their own, usually because one
+of them is behind a strict home or office network. A helper, called a relay,
+solves that.
 
-## Security model
-
-- The meeting password is never transmitted. It authenticates the CPace
-  exchange.
-- The relay forwards ciphertext and cannot derive call keys.
-- Media keys are derived per member and per epoch, so a removed member loses
-  access to later media.
-- Both peers display a matching security code after the group join. Compare it
-  out of band before trusting the call.
-- The relay is unauthenticated and sees addresses, timings, and frame sizes.
-
-## Verification
+If you want to help two people connect, you can run one yourself on a computer
+that stays switched on:
 
 ```
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --no-deps -- -D warnings
-cargo test --workspace --locked
-cargo check --manifest-path fuzz/Cargo.toml --locked
+hush-relay
 ```
 
-The test suite includes official CPace P-384 vectors, the end to end relay
-handshake, multi-member group lifecycle, impaired network proofs, zeroization
-checks, and a dudect timing suite for the password-authenticated exchange.
+Then give that computer's address to both people. If you do not want to deal
+with this, ask a friend who is comfortable with it, or use a relay that
+someone else is already looking after.
 
-## Documentation
+## What Hush does not do
 
-- [DEPLOYMENT.md](DEPLOYMENT.md) for operating a relay
-- [SECURITY.md](SECURITY.md) for reporting a vulnerability
-- [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for dependency licensing
-- [CHANGELOG.md](CHANGELOG.md) for release history
-- [LICENSE](LICENSE) for the personal-use license terms
+- It does not hide that a call is taking place, only what is said in it.
+- It does not protect you from someone who already has your device.
+- It does not call anyone back after a missed call, because it does not know
+  that a call was missed.
+- It is not a replacement for emergency services.
+
+## Legal
+
+Hush is personal-use software for individuals. Read the
+[Hush Personal-Use License](LICENSE) before you install it. The first time
+you open Hush, it shows the license and asks you to accept it.
+
+## Reporting a problem
+
+If something is broken or feels unsafe, tell us privately. See
+[SECURITY.md](SECURITY.md) for how to reach us and what to include.

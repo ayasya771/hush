@@ -1,0 +1,41 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core-crypto",
+    "crates/core-dsp",
+    "crates/core-net",
+    "crates/core-media",
+    "crates/app-desktop",
+]
+
+[workspace.package]
+version = "2.0.0-alpha.1"
+edition = "2024"
+rust-version = "1.95"
+
+[workspace.dependencies]
+getrandom = { version = "0.4", features = ["sys_rng"] }
+sha2 = "0.10"
+hkdf = "0.12"
+subtle = "2.6"
+zeroize = { version = "1.9", features = ["derive"] }
+pakery-spake2 = "0.6"
+pakery-crypto = { version = "0.6", features = ["ristretto255"] }
+opaque-ke = "4"
+str0m = "0.26"
+turn-client-proto = "0.8"
+sonora = "0.3"
+opus-rs = "0.1"
+ringbuf = "0.5"
+cpal = "0.18"
+cameras = "0.3"
+openh264 = { version = "0.9", default-features = false, features = ["libloading"] }
+eframe = { version = "0.36", default-features = false, features = ["glow", "default_fonts"] }
+thiserror = "2"
+tracing = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

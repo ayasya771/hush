@@ -19,7 +19,7 @@ meeting passwords, or captured media in a report.
 
 | Version | Status |
 | --- | --- |
-| 2.0.0-alpha.1 | Supported |
+| 1.0.0 | Supported |
 
 Only the latest release receives fixes. Protocol version 3 is required for
 joining a meeting.

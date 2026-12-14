@@ -42,11 +42,8 @@ perf.data*
 
 /.reference-frames/
 
-/archive_v1/
 
-/crates/src/
 
-/p2p-call-v2/
 profile.txt
 profile_*.txt
 

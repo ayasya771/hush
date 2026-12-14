@@ -19,5 +19,16 @@ getrandom.workspace = true
 zeroize.workspace = true
 slint.workspace = true
 
+[target.'cfg(not(target_os = "android"))'.dependencies]
+slint = { workspace = true, features = ["backend-winit", "renderer-femtovg"] }
+
+[lib]
+name = "app_client"
+path = "src/lib.rs"
+
+[[bin]]
+name = "app-client"
+path = "src/main.rs"
+
 [build-dependencies]
 slint-build.workspace = true

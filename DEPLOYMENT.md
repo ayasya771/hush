@@ -103,10 +103,10 @@ joining it, so mixed versions fail closed.
 
 ## Client configuration
 
-Point clients at the relay with `P2P_RELAY`:
+Point clients at the relay with `HUSH_RELAY_ADDR`:
 
 ```
-P2P_RELAY=relay.example.net:3478 hush
+HUSH_RELAY_ADDR=relay.example.net:3478 hush
 ```
 
 The client rejects an unparsable value and reports it in the status banner
