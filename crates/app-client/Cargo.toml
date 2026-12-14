@@ -3,6 +3,10 @@ name = "app-client"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+description = "Hush encrypted peer-to-peer call client"
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
 
 [dependencies]
 arboard.workspace = true

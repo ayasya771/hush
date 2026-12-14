@@ -3,6 +3,10 @@ name = "core-media"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+description = "Camera, screen, and voice capture and encoding pipeline for hush"
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
 
 [dependencies]
 cameras.workspace = true

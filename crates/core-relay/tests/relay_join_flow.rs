@@ -32,6 +32,7 @@ const LIMIT_VARS: [&str; 5] = [
     "HUSH_RELAY_SLOT_REFILL_MS",
     "HUSH_RELAY_MAX_LIVE_SLOTS",
 ];
+const SLOT_CAP_VAR: &str = "HUSH_RELAY_MAX_SLOTS";
 const ROOMY_LIMITS: [(&str, &str); 2] = [
     ("HUSH_RELAY_JOIN_BURST", "100000"),
     ("HUSH_RELAY_SLOT_BURST", "100000"),
@@ -62,6 +63,7 @@ impl Relay {
         for name in LIMIT_VARS {
             command.env_remove(name);
         }
+        command.env_remove(SLOT_CAP_VAR);
         for (name, value) in ROOMY_LIMITS.iter().chain(limits) {
             command.env(name, value);
         }
@@ -870,6 +872,37 @@ fn the_live_slot_cap_frees_up_when_a_slot_goes_away() {
         host.expect("a join at the slot opened after the burn"),
         ControlSignal::JoinSlot { sender_id: 299, .. }
     ));
+}
+
+#[test]
+fn the_global_slot_cap_stops_new_slots_from_any_source() {
+    let relay = Relay::start_with(&[(SLOT_CAP_VAR, "2")]);
+    let first = relay.peer();
+    let second = relay.peer();
+    let third = relay.peer();
+    first.send(&register_at(numbered_slot(0xd0, 0), ROOM));
+    second.send(&register_at(numbered_slot(0xd0, 1), ROOM + 1));
+    third.send(&register_at(numbered_slot(0xd0, 2), ROOM + 2));
+    sleep(SETTLE);
+
+    let joiner = relay.peer();
+    joiner.send(&join_to(numbered_slot(0xd0, 0), 301));
+    assert!(matches!(
+        first.expect("a join at the first slot"),
+        ControlSignal::JoinSlot { .. }
+    ));
+    joiner.send(&join_to(numbered_slot(0xd0, 1), 302));
+    assert!(matches!(
+        second.expect("a join at the second slot"),
+        ControlSignal::JoinSlot { .. }
+    ));
+    joiner.send(&join_to(numbered_slot(0xd0, 2), 303));
+    assert_eq!(
+        joiner.expect("no slot past the global cap"),
+        ControlSignal::SlotExpired {
+            slot_id: numbered_slot(0xd0, 2)
+        }
+    );
 }
 
 fn media(sender_id: u16, seq_num: u32) -> Vec<u8> {

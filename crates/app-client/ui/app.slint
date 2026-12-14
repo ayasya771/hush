@@ -1,3 +1,5 @@
+import { ScrollView } from "std-widgets.slint";
+
 export struct ShareSourceItem {
     id: int,
     is-window: bool,
@@ -966,6 +968,9 @@ export component AppWindow inherits Window {
     in property <[ShareSourceItem]> share-windows: [];
     in property <int> share-screens-rows: 0;
     in property <int> share-windows-rows: 0;
+    in-out property <bool> license-gate-open: false;
+    in property <string> license-text: "";
+    in property <string> app-version: "";
 
     callback theme-toggled(bool);
     callback name-edited(string);
@@ -982,6 +987,7 @@ export component AppWindow inherits Window {
     callback select-share-source(int, bool, bool);
     callback close-share-picker();
     callback end-call();
+    callback license-accepted();
 
     if root.screen-mode == 0 : Rectangle {
         width: 100%;
@@ -1178,12 +1184,82 @@ export component AppWindow inherits Window {
 
             Text {
                 width: 100%;
-                text: "NO ACCOUNTS  ·  NO LOGS";
+                text: "NO ACCOUNTS  ·  NO LOGS  ·  v" + root.app-version;
                 font-family: "Consolas";
                 color: Theme.text-muted;
                 font-size: 10.5px;
                 font-weight: 500;
                 horizontal-alignment: center;
+            }
+        }
+    }
+
+    if root.license-gate-open : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.scrim;
+
+        Rectangle {
+            width: min(680px, parent.width - 32px);
+            height: min(520px, parent.height - 32px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 16px;
+            background: Theme.card;
+            border-width: 1px;
+            border-color: Theme.card-border;
+
+            VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+
+                Text {
+                    text: "PERSONAL-USE LICENSE  ·  v" + root.app-version;
+                    font-family: "Consolas";
+                    font-size: 11.5px;
+                    font-weight: 700;
+                    color: Theme.text-primary;
+                }
+
+                license-scroll := ScrollView {
+                    vertical-stretch: 1;
+
+                    VerticalLayout {
+                        spacing: 2px;
+
+                        Text {
+                            width: license-scroll.width;
+                            text: root.license-text;
+                            wrap: TextWrap.word-wrap;
+                            font-size: 10.5px;
+                            color: Theme.text-secondary;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    width: 100%;
+                    height: 42px;
+                    border-radius: 9px;
+                    background: accept-hit.has-hover ? Theme.btn-primary-hover : Theme.btn-primary-bg;
+
+                    animate background { duration: 120ms; easing: ease-out; }
+
+                    Text {
+                        text: "I Accept";
+                        color: Theme.btn-primary-fg;
+                        font-size: 14px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    accept-hit := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        clicked => { root.license-accepted(); }
+                    }
+                }
             }
         }
     }

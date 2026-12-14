@@ -14,6 +14,9 @@ members = [
 version = "2.0.0-alpha.1"
 edition = "2024"
 rust-version = "1.95"
+license = "LicenseRef-Hush-Personal-Use"
+repository = "https://github.com/ayasya771/hush"
+publish = false
 
 [workspace.dependencies]
 arboard = "3"

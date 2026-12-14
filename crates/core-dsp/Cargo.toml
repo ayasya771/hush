@@ -3,6 +3,10 @@ name = "core-dsp"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+description = "Voice activity, noise, and level processing for hush"
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
 
 [dependencies]
 nnnoiseless.workspace = true

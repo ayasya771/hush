@@ -37,7 +37,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -52,6 +52,9 @@ const JOIN_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(8);
 const RELAY_EXPIRED_LAN_GRACE: Duration = Duration::from_millis(450);
 const SCREEN_TILE_PEER_ID: i32 = -1;
 const DEFAULT_RELAY_ADDR: &str = "127.0.0.1:3478";
+const LICENSE_VERSION: &str = "2026-12-14";
+const LICENSE_TEXT: &str = include_str!("../../../LICENSE");
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 static DIRECT_CONTROL_MESSAGE_ID: AtomicU32 = AtomicU32::new(1);
 
 fn resolve_relay_addr() -> SocketAddr {
@@ -66,21 +69,16 @@ struct LocalProfile {
     name: String,
     device_key: [u8; 32],
     dark_mode: bool,
+    license_accepted: bool,
 }
 
-fn generate_device_key() -> [u8; 32] {
+fn fresh_device_key() -> [u8; 32] {
     let mut key = [0u8; 32];
     getrandom::fill(&mut key).expect("os csprng failure");
     key
 }
 
-fn profile_file_path() -> PathBuf {
-    let suffix = std::env::args()
-        .nth(1)
-        .filter(|s| !s.trim().is_empty())
-        .map(|s| format!("profile_{}.txt", s.trim()))
-        .unwrap_or_else(|| "profile.txt".to_string());
-
+fn profile_root() -> PathBuf {
     let base = if cfg!(target_os = "windows") {
         std::env::var_os("APPDATA")
             .map(PathBuf::from)
@@ -95,16 +93,76 @@ fn profile_file_path() -> PathBuf {
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
             .unwrap_or_else(|| PathBuf::from("."))
     };
-    let dir = base.join("p2p-call-v2");
-    let _ = fs::create_dir_all(&dir);
-    dir.join(suffix)
+    base.join("p2p-call-v2")
 }
 
-fn save_local_profile(profile: &LocalProfile) {
-    let sanitized_name = profile.name.replace(['\r', '\n'], " ");
-    let theme_str = if profile.dark_mode { "dark" } else { "light" };
-    let content = format!("name={sanitized_name}\ntheme={theme_str}\n");
-    let _ = fs::write(profile_file_path(), content);
+fn profile_file_path(selection: Option<&str>) -> PathBuf {
+    let slug: String = selection
+        .unwrap_or_default()
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '_')
+        .take(48)
+        .collect();
+    let root = profile_root();
+    if slug.is_empty() {
+        root.join("profile.txt")
+    } else {
+        root.join(format!("profile_{slug}.txt"))
+    }
+}
+
+fn selected_profile_path() -> PathBuf {
+    let selection = std::env::args()
+        .skip(1)
+        .find(|value| !value.starts_with('-') && !value.trim().is_empty());
+    profile_file_path(selection.as_deref())
+}
+
+fn hex_key(key: &[u8; 32]) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(64);
+    for byte in key {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+fn unhex_key(value: &str) -> Option<[u8; 32]> {
+    if value.len() != 64 || !value.is_ascii() {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (index, slot) in out.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&value[index * 2..index * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+fn profile_body(profile: &LocalProfile) -> String {
+    format!(
+        "name={}\ntheme={}\ndevice={}\nlicense={}\n",
+        profile.name.replace(['\r', '\n'], " "),
+        if profile.dark_mode { "dark" } else { "light" },
+        hex_key(&profile.device_key),
+        if profile.license_accepted {
+            LICENSE_VERSION
+        } else {
+            ""
+        },
+    )
+}
+
+fn save_profile(path: &Path, profile: &LocalProfile) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let temporary = path.with_extension(format!("tmp{}", random_u32()));
+    let result =
+        fs::write(&temporary, profile_body(profile)).and_then(|()| fs::rename(&temporary, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
 }
 
 fn sync_pin_boxes(ui: &AppWindow, code: &str) {
@@ -134,29 +192,30 @@ fn is_default_placeholder_name(s: &str) -> bool {
     false
 }
 
-fn load_or_init_local_profile() -> LocalProfile {
-    let mut name = String::new();
-    let mut dark_mode = false;
-
-    if let Ok(raw) = fs::read_to_string(profile_file_path()) {
-        for line in raw.lines() {
-            if let Some(v) = line.strip_prefix("name=") {
-                let trimmed = v.trim();
-                if !is_default_placeholder_name(trimmed) {
-                    name = trimmed.chars().take(32).collect();
-                }
-            } else if let Some(v) = line.strip_prefix("theme=") {
-                dark_mode = v.trim().eq_ignore_ascii_case("dark");
+fn load_profile(path: &Path) -> LocalProfile {
+    let raw = fs::read_to_string(path).unwrap_or_default();
+    let mut profile = LocalProfile {
+        name: String::new(),
+        device_key: [0u8; 32],
+        dark_mode: false,
+        license_accepted: false,
+    };
+    let mut device = None;
+    for line in raw.lines() {
+        if let Some(value) = line.strip_prefix("name=") {
+            let value = value.trim();
+            if !is_default_placeholder_name(value) {
+                profile.name = value.chars().take(32).collect();
             }
+        } else if let Some(value) = line.strip_prefix("theme=") {
+            profile.dark_mode = value.trim().eq_ignore_ascii_case("dark");
+        } else if let Some(value) = line.strip_prefix("device=") {
+            device = unhex_key(value.trim());
+        } else if let Some(value) = line.strip_prefix("license=") {
+            profile.license_accepted = value.trim() == LICENSE_VERSION;
         }
     }
-
-    let profile = LocalProfile {
-        name,
-        device_key: generate_device_key(),
-        dark_mode,
-    };
-    save_local_profile(&profile);
+    profile.device_key = device.unwrap_or_else(fresh_device_key);
     profile
 }
 
@@ -1426,16 +1485,59 @@ fn reset_ui_to_lobby(
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    let flags: Vec<String> = std::env::args().skip(1).collect();
+    if flags
+        .iter()
+        .any(|value| value == "--version" || value == "-V")
+    {
+        println!("hush {APP_VERSION} protocol {PROTOCOL_VERSION}");
+        return Ok(());
+    }
+    if flags.iter().any(|value| value == "--help" || value == "-h") {
+        println!("hush {APP_VERSION}");
+        println!("usage: hush [profile-name]");
+        println!("  --version   show version");
+        println!("  --help      show this text");
+        println!("env P2P_RELAY   relay address, default {DEFAULT_RELAY_ADDR}");
+        return Ok(());
+    }
     let ui = AppWindow::new()?;
-    let profile = Rc::new(RefCell::new(load_or_init_local_profile()));
+    let profile_path = selected_profile_path();
+    let profile = Rc::new(RefCell::new(load_profile(&profile_path)));
+    let _ = save_profile(&profile_path, &profile.borrow());
     ui.set_local_name(profile.borrow().name.clone().into());
+    ui.set_app_version(APP_VERSION.into());
+    ui.set_license_text(LICENSE_TEXT.into());
+    ui.set_license_gate_open(!profile.borrow().license_accepted);
     ui.global::<Theme>().set_dark(profile.borrow().dark_mode);
     {
+        let ui_weak = ui.as_weak();
         let profile_ref = Rc::clone(&profile);
+        let path = profile_path.clone();
         ui.on_theme_toggled(move |is_dark| {
             let mut p = profile_ref.borrow_mut();
             p.dark_mode = is_dark;
-            save_local_profile(&p);
+            let failed = save_profile(&path, &p).is_err();
+            drop(p);
+            if failed && let Some(ui) = ui_weak.upgrade() {
+                ui.set_status_is_error(true);
+                ui.set_status_banner("Unable to save preferences".into());
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let profile_ref = Rc::clone(&profile);
+        let path = profile_path.clone();
+        ui.on_license_accepted(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            {
+                let mut p = profile_ref.borrow_mut();
+                p.license_accepted = true;
+                let _ = save_profile(&path, &p);
+            }
+            ui.set_license_gate_open(false);
         });
     }
 
@@ -1450,19 +1552,26 @@ fn main() -> Result<(), slint::PlatformError> {
     let screen_sharing = Arc::new(AtomicBool::new(false));
 
     {
+        let ui_weak = ui.as_weak();
         let profile_ref = Rc::clone(&profile);
         let runtime_ref = Rc::clone(&runtime);
         let mic_flag = Arc::clone(&mic_muted);
         let cam_flag = Arc::clone(&camera_enabled);
         let scr_flag = Arc::clone(&screen_sharing);
+        let path = profile_path.clone();
         ui.on_name_edited(move |val| {
+            let Some(ui) = ui_weak.upgrade() else { return };
             let cleaned: String = val.as_str().chars().take(32).collect();
-            let (name_now, dev_key) = {
+            let (name_now, dev_key, failed) = {
                 let mut p = profile_ref.borrow_mut();
                 p.name = cleaned.trim().to_string();
-                save_local_profile(&p);
-                (p.name.clone(), p.device_key)
+                let failed = save_profile(&path, &p).is_err();
+                (p.name.clone(), p.device_key, failed)
             };
+            if failed {
+                ui.set_status_is_error(true);
+                ui.set_status_banner("Unable to save preferences".into());
+            }
             if let Some(rt) = runtime_ref.borrow_mut().as_mut() {
                 let (cam_live, scr_live) = local_media_flags(
                     rt,
@@ -1494,6 +1603,9 @@ fn main() -> Result<(), slint::PlatformError> {
 
         ui.on_create_meeting(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
+            if ui.get_license_gate_open() {
+                return;
+            }
             let relay_addr = resolve_relay_addr();
             let Ok(socket) = bind_udp_for_target(relay_addr, 0) else {
                 ui.set_status_is_error(true);
@@ -1698,6 +1810,9 @@ fn main() -> Result<(), slint::PlatformError> {
 
         ui.on_join_pin_edited(move |raw| {
             let Some(ui) = ui_weak.upgrade() else { return };
+            if ui.get_license_gate_open() {
+                return;
+            }
             let filtered: String = raw
                 .as_str()
                 .bytes()
@@ -3734,5 +3849,74 @@ mod tests {
         let host_key = host.finish(&seal, &mut rng).expect("confirm");
         assert!(guest_key.constant_time_eq(&host_key));
         assert!(open_key_package(&host_key, &SLOT, 22, &sealed).is_ok());
+    }
+
+    fn scratch_profile() -> PathBuf {
+        let mut key = [0u8; 8];
+        getrandom::fill(&mut key).expect("os csprng failure");
+        let mut text = String::with_capacity(16);
+        for byte in key {
+            text.push_str(&format!("{byte:02x}"));
+        }
+        std::env::temp_dir().join(format!("hush-profile-{text}.txt"))
+    }
+
+    #[test]
+    fn the_device_identity_survives_a_restart() {
+        let path = scratch_profile();
+        let first = load_profile(&path);
+        save_profile(&path, &first).expect("save");
+        let second = load_profile(&path);
+        assert_eq!(first.device_key, second.device_key);
+        assert_ne!(first.device_key, [0u8; 32]);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_preference_record_keeps_the_license_state() {
+        let path = scratch_profile();
+        let mut profile = load_profile(&path);
+        profile.name = "hush tester".into();
+        profile.dark_mode = true;
+        profile.license_accepted = true;
+        save_profile(&path, &profile).expect("save");
+        let restored = load_profile(&path);
+        assert_eq!(restored.name, "hush tester");
+        assert!(restored.dark_mode);
+        assert!(restored.license_accepted);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_malformed_identity_is_replaced_rather_than_kept() {
+        let path = scratch_profile();
+        fs::write(&path, "name=someone\ndevice=not-hex\nlicense=2026-12-14\n").expect("write");
+        let profile = load_profile(&path);
+        assert_ne!(profile.device_key, [0u8; 32]);
+        assert!(profile.license_accepted);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_profile_name_cannot_escape_the_profile_folder() {
+        let escaped = profile_file_path(Some("../../etc/passwd"));
+        assert!(escaped.starts_with(profile_root()));
+        assert!(!escaped.to_string_lossy().contains(".."));
+        assert!(profile_file_path(None).ends_with("profile.txt"));
+        assert!(profile_file_path(Some("team")).ends_with("profile_team.txt"));
+    }
+
+    #[test]
+    fn the_identity_text_round_trips() {
+        let key = [0x5au8; 32];
+        assert_eq!(unhex_key(&hex_key(&key)), Some(key));
+        assert_eq!(unhex_key("zz"), None);
+        assert_eq!(unhex_key("5a"), None);
+    }
+
+    #[test]
+    fn the_license_text_is_embedded_for_the_acceptance_gate() {
+        assert!(LICENSE_TEXT.contains("Personal-Use Proprietary License"));
+        assert!(LICENSE_TEXT.contains("Individual User"));
     }
 }

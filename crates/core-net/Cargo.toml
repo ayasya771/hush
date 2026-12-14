@@ -3,6 +3,10 @@ name = "core-net"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+description = "Transport framing, chunking, cookies, and network simulation for hush"
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
 
 [dependencies]
 core-crypto = { path = "../core-crypto" }

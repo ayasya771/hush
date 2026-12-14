@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 const MEMBER_ALIVE_WINDOW: Duration = Duration::from_secs(12);
 const ROOM_IDLE_TTL: Duration = Duration::from_secs(18);
+const MAX_LIVE_SLOTS: usize = 4_096;
+const RELAY_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 struct MemberEntry {
     addr: SocketAddr,
@@ -21,11 +23,18 @@ struct MemberEntry {
 struct SlotEntry {
     host_addr: SocketAddr,
     registrants: HashMap<u16, (SocketAddr, Instant)>,
-    pending_joiners: HashMap<u16, (SocketAddr, SocketAddr, bool)>,
+    pending_joiners: HashMap<u16, PendingJoiner>,
     room_id: u32,
     guard: AttemptGuard,
     last_refreshed: Instant,
     version: u8,
+}
+
+struct PendingJoiner {
+    joiner_addr: SocketAddr,
+    broker_addr: SocketAddr,
+    broker_answered: bool,
+    seen_at: Instant,
 }
 
 struct RoomState {
@@ -95,10 +104,46 @@ fn slot_is_alive(entry: &SlotEntry, room: Option<&RoomState>, now: Instant) -> b
 }
 
 fn main() -> std::io::Result<()> {
-    let bind_addr = std::env::args()
-        .nth(1)
+    let flags: Vec<String> = std::env::args().skip(1).collect();
+    if flags
+        .iter()
+        .any(|value| value == "--version" || value == "-V")
+    {
+        println!("hush-relay {RELAY_VERSION} protocol {PROTOCOL_VERSION}");
+        return Ok(());
+    }
+    if flags.iter().any(|value| value == "--help" || value == "-h") {
+        println!("hush-relay {RELAY_VERSION}");
+        println!("usage: hush-relay [bind-address]");
+        println!("  --version   show version");
+        println!("  --help      show this text");
+        println!("env HUSH_RELAY_JOIN_BURST       join requests per burst");
+        println!("env HUSH_RELAY_JOIN_REFILL_MS   join refill period");
+        println!("env HUSH_RELAY_SLOT_BURST       new slot requests per burst");
+        println!("env HUSH_RELAY_SLOT_REFILL_MS   slot refill period");
+        println!("env HUSH_RELAY_MAX_LIVE_SLOTS   live slots per source");
+        println!("env HUSH_RELAY_MAX_SLOTS       live slots overall");
+        return Ok(());
+    }
+    let bind_addr = flags
+        .iter()
+        .find(|value| !value.starts_with('-'))
+        .cloned()
+        .or_else(|| std::env::var("HUSH_RELAY_BIND").ok())
         .unwrap_or_else(|| "0.0.0.0:3478".to_string());
     let socket = bind_relay_udp(&bind_addr).map_err(|e| std::io::Error::other(e.to_string()))?;
+    let slot_cap = std::env::var("HUSH_RELAY_MAX_SLOTS")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|&value| value > 0)
+        .unwrap_or(MAX_LIVE_SLOTS);
+    eprintln!(
+        "hush-relay {RELAY_VERSION} protocol {PROTOCOL_VERSION} listening on {}",
+        socket
+            .local_addr()
+            .map(|addr| addr.to_string())
+            .unwrap_or(bind_addr)
+    );
 
     let mut slots: HashMap<[u8; 8], SlotEntry> = HashMap::new();
     let mut rooms: HashMap<u32, RoomState> = HashMap::new();
@@ -126,6 +171,7 @@ fn main() -> std::io::Result<()> {
                         &mut guards,
                         &canonical,
                         now,
+                        slot_cap,
                     );
                 }
             } else if len >= MICRO_SFU_HEADER_LEN
@@ -158,6 +204,8 @@ fn main() -> std::io::Result<()> {
             for slot in slots.values_mut() {
                 slot.registrants
                     .retain(|_, &mut (_, seen)| now.duration_since(seen) < ROOM_IDLE_TTL);
+                slot.pending_joiners
+                    .retain(|_, pending| now.duration_since(pending.seen_at) < ROOM_IDLE_TTL);
             }
             slots.retain(|_, s| {
                 let room_alive = rooms
@@ -261,6 +309,7 @@ fn handle_control(
     guards: &mut SourceGuards,
     raw: &[u8],
     now: Instant,
+    slot_cap: usize,
 ) {
     match sig {
         ControlSignal::RegisterSlot {
@@ -284,6 +333,9 @@ fn handle_control(
                 let _ = socket.send_to(&taken, src);
                 return;
             } else {
+                if slots.len() >= slot_cap {
+                    return;
+                }
                 if !guards.allow_new_slot(src, now) {
                     return;
                 }
@@ -340,14 +392,26 @@ fn handle_control(
                     let _ = socket.send_to(&locked, src);
                     return;
                 }
-                if let Some(&(_, broker_addr, true)) = entry.pending_joiners.get(&sender_id) {
-                    entry
-                        .pending_joiners
-                        .insert(sender_id, (src, broker_addr, true));
+                if let Some(pending) = entry.pending_joiners.get(&sender_id)
+                    && pending.broker_answered
+                {
+                    let broker_addr = pending.broker_addr;
+                    entry.pending_joiners.insert(
+                        sender_id,
+                        PendingJoiner {
+                            joiner_addr: src,
+                            broker_addr,
+                            broker_answered: true,
+                            seen_at: now,
+                        },
+                    );
                     let _ = socket.send_to(raw, broker_addr);
                     return;
                 }
-                let prev_broker = entry.pending_joiners.get(&sender_id).map(|&(_, b, _)| b);
+                let prev_broker = entry
+                    .pending_joiners
+                    .get(&sender_id)
+                    .map(|pending| pending.broker_addr);
                 let Some(broker_addr) =
                     pick_alive_broker(entry, rooms.get(&entry.room_id), src, prev_broker, now)
                 else {
@@ -357,9 +421,15 @@ fn handle_control(
                     return;
                 };
 
-                entry
-                    .pending_joiners
-                    .insert(sender_id, (src, broker_addr, false));
+                entry.pending_joiners.insert(
+                    sender_id,
+                    PendingJoiner {
+                        joiner_addr: src,
+                        broker_addr,
+                        broker_answered: false,
+                        seen_at: now,
+                    },
+                );
                 let _ = socket.send_to(raw, broker_addr);
             } else {
                 let expired = ControlSignal::SlotExpired { slot_id }.encode();
@@ -371,21 +441,21 @@ fn handle_control(
         } => {
             if let Some(entry) = slots.get_mut(&slot_id)
                 && let Some(pending) = entry.pending_joiners.get_mut(&sender_id)
-                && src == pending.1
+                && src == pending.broker_addr
             {
-                pending.2 = true;
-                let _ = socket.send_to(raw, pending.0);
+                pending.broker_answered = true;
+                let _ = socket.send_to(raw, pending.joiner_addr);
             }
         }
         ControlSignal::KeyConfirm {
             slot_id, sender_id, ..
         } => {
             if let Some(entry) = slots.get(&slot_id)
-                && let Some(&(joiner_addr, broker_addr, true)) =
-                    entry.pending_joiners.get(&sender_id)
-                && src == joiner_addr
+                && let Some(pending) = entry.pending_joiners.get(&sender_id)
+                && pending.broker_answered
+                && src == pending.joiner_addr
             {
-                let _ = socket.send_to(raw, broker_addr);
+                let _ = socket.send_to(raw, pending.broker_addr);
             }
         }
         ControlSignal::HostConfirm {
@@ -396,10 +466,11 @@ fn handle_control(
         } => {
             if let Some(entry) = slots.get_mut(&slot_id)
                 && entry.room_id == room_id
-                && let Some(&(joiner_addr, broker_addr, true)) =
-                    entry.pending_joiners.get(&target_sender_id)
-                && src == broker_addr
+                && let Some(pending) = entry.pending_joiners.get(&target_sender_id)
+                && pending.broker_answered
+                && src == pending.broker_addr
             {
+                let joiner_addr = pending.joiner_addr;
                 entry.pending_joiners.remove(&target_sender_id);
                 entry.guard = AttemptGuard::new();
                 let room = rooms.entry(room_id).or_insert_with(|| RoomState {
@@ -419,10 +490,11 @@ fn handle_control(
         }
         ControlSignal::AuthFailed { slot_id, sender_id } => {
             if let Some(entry) = slots.get_mut(&slot_id)
-                && let Some(&(joiner_addr, broker_addr, true)) =
-                    entry.pending_joiners.get(&sender_id)
-                && src == broker_addr
+                && let Some(pending) = entry.pending_joiners.get(&sender_id)
+                && pending.broker_answered
+                && src == pending.broker_addr
             {
+                let joiner_addr = pending.joiner_addr;
                 entry.pending_joiners.remove(&sender_id);
                 if entry.guard.record_failure().is_err() {
                     let locked = ControlSignal::SlotLocked { slot_id }.encode();
@@ -434,9 +506,10 @@ fn handle_control(
             slot_id, sender_id, ..
         } => {
             if let Some(entry) = slots.get_mut(&slot_id)
-                && let Some(&(joiner_addr, broker_addr, _)) = entry.pending_joiners.get(&sender_id)
-                && src == broker_addr
+                && let Some(pending) = entry.pending_joiners.get(&sender_id)
+                && src == pending.broker_addr
             {
+                let joiner_addr = pending.joiner_addr;
                 entry.pending_joiners.remove(&sender_id);
                 let _ = socket.send_to(raw, joiner_addr);
             }
@@ -466,14 +539,26 @@ fn handle_control(
                 let _ = socket.send_to(&locked, src);
                 return;
             }
-            if let Some(&(_, broker_addr, true)) = entry.pending_joiners.get(&sender_id) {
-                entry
-                    .pending_joiners
-                    .insert(sender_id, (src, broker_addr, true));
+            if let Some(pending) = entry.pending_joiners.get(&sender_id)
+                && pending.broker_answered
+            {
+                let broker_addr = pending.broker_addr;
+                entry.pending_joiners.insert(
+                    sender_id,
+                    PendingJoiner {
+                        joiner_addr: src,
+                        broker_addr,
+                        broker_answered: true,
+                        seen_at: now,
+                    },
+                );
                 let _ = socket.send_to(raw, broker_addr);
                 return;
             }
-            let prev_broker = entry.pending_joiners.get(&sender_id).map(|&(_, b, _)| b);
+            let prev_broker = entry
+                .pending_joiners
+                .get(&sender_id)
+                .map(|pending| pending.broker_addr);
             let Some(broker_addr) =
                 pick_alive_broker(entry, rooms.get(&entry.room_id), src, prev_broker, now)
             else {
@@ -482,9 +567,15 @@ fn handle_control(
                 slots.remove(&slot_id);
                 return;
             };
-            entry
-                .pending_joiners
-                .insert(sender_id, (src, broker_addr, false));
+            entry.pending_joiners.insert(
+                sender_id,
+                PendingJoiner {
+                    joiner_addr: src,
+                    broker_addr,
+                    broker_answered: false,
+                    seen_at: now,
+                },
+            );
             let _ = socket.send_to(raw, broker_addr);
         }
         ControlSignal::PakeResp {
@@ -494,10 +585,10 @@ fn handle_control(
         } => {
             if let Some(entry) = slots.get_mut(&slot_id)
                 && let Some(pending) = entry.pending_joiners.get_mut(&target_sender_id)
-                && src == pending.1
+                && src == pending.broker_addr
             {
-                pending.2 = true;
-                let _ = socket.send_to(raw, pending.0);
+                pending.broker_answered = true;
+                let _ = socket.send_to(raw, pending.joiner_addr);
             }
         }
         ControlSignal::Welcome {
@@ -508,10 +599,11 @@ fn handle_control(
         } => {
             if let Some(entry) = slots.get_mut(&slot_id)
                 && entry.room_id == room_id
-                && let Some(&(joiner_addr, broker_addr, true)) =
-                    entry.pending_joiners.get(&target_sender_id)
-                && src == broker_addr
+                && let Some(pending) = entry.pending_joiners.get(&target_sender_id)
+                && pending.broker_answered
+                && src == pending.broker_addr
             {
+                let joiner_addr = pending.joiner_addr;
                 entry.pending_joiners.remove(&target_sender_id);
                 entry.guard = AttemptGuard::new();
                 let room = rooms.entry(room_id).or_insert_with(|| RoomState {
@@ -536,11 +628,11 @@ fn handle_control(
             slot_id, sender_id, ..
         } => {
             if let Some(entry) = slots.get_mut(&slot_id)
-                && let Some(&(joiner_addr, broker_addr, true)) =
-                    entry.pending_joiners.get(&sender_id)
-                && src == joiner_addr
+                && let Some(pending) = entry.pending_joiners.get(&sender_id)
+                && pending.broker_answered
+                && src == pending.joiner_addr
             {
-                let _ = socket.send_to(raw, broker_addr);
+                let _ = socket.send_to(raw, pending.broker_addr);
             }
         }
         ControlSignal::Commit {
@@ -654,6 +746,7 @@ mod tests {
                 &mut guards,
                 &raw,
                 now,
+                MAX_LIVE_SLOTS,
             );
         }
 
@@ -677,6 +770,7 @@ mod tests {
             &mut guards,
             &raw,
             now,
+            MAX_LIVE_SLOTS,
         );
         let (n, _) = peer.recv_from(&mut buf).unwrap();
         assert_eq!(&buf[..n], raw.as_slice());

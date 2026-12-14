@@ -1,0 +1,113 @@
+# Operating a hush relay
+
+The relay brokers encrypted meeting frames. It never holds call keys and
+cannot read media or control payload plaintext.
+
+## Exposure
+
+The relay speaks UDP. Publish exactly one port:
+
+| Port | Protocol | Purpose |
+| --- | --- | --- |
+| 3478 | UDP | Meeting frames and cookie challenges |
+
+Clients also discover peers on the local network over multicast UDP 239.255.42.99.
+That traffic stays on the local segment and must not be forwarded.
+
+Do not expose the relay through a TCP to UDP tunnel. Frame ordering and
+address validation depend on the datagram path.
+
+## Running
+
+```
+hush-relay 0.0.0.0:3478
+```
+
+The process prints one startup line with its version, protocol version, and the
+bound address. It then runs until it receives a termination signal. There is
+no state to flush, so a restart is safe.
+
+Run it under a supervisor with automatic restart:
+
+```
+[Unit]
+Description=hush relay
+After=network-online.target
+
+[Service]
+ExecStart=/opt/hush/hush-relay 0.0.0.0:3478
+Restart=always
+RestartSec=2
+User=hush
+Group=hush
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target
+```
+
+## Sizing
+
+Each live slot holds a host address, registrants, and pending joiners. The
+relay keeps at most 4096 live slots and at most 256 slots per source address.
+A slot expires when its room goes idle.
+
+The relay keeps no transcripts. Memory use is dominated by the reassembly
+buffers, which are capped at 64 pending messages and 4 per source, each at
+most 16 chunks.
+
+## Configuration
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `HUSH_RELAY_BIND` | `0.0.0.0:3478` | Listen address |
+| `HUSH_RELAY_JOIN_BURST` | 30 | Join requests per burst |
+| `HUSH_RELAY_JOIN_REFILL_MS` | 2000 | Join burst refill period |
+| `HUSH_RELAY_SLOT_BURST` | 20 | Slot registrations per burst |
+| `HUSH_RELAY_SLOT_REFILL_MS` | 3000 | Slot burst refill period |
+| `HUSH_RELAY_MAX_LIVE_SLOTS` | 256 | Live slots per source |
+| `HUSH_RELAY_MAX_SLOTS` | 4096 | Live slots overall |
+
+Raising a burst value weakens the anti-amplification guard. Keep the default
+unless a measured load test requires more.
+
+## Monitoring
+
+The relay logs one line at startup and stays quiet afterwards. Use process
+metrics rather than log scraping:
+
+- UDP datagrams received and sent per second
+- Active sockets and active slots
+- Process resident memory
+- Packet drops at the host firewall
+
+A sudden rise in slots without a matching rise in client traffic usually means
+a client is looping on registration.
+
+## Upgrades
+
+1. Build the new relay and confirm `hush-relay --version`.
+2. Replace the running binary during a restart.
+3. Confirm the startup line reports the expected version.
+
+A relay and a client must agree on protocol version 3. A relay of a different
+protocol version answers a mismatched peer with `UpdateNeeded` instead of
+joining it, so mixed versions fail closed.
+
+## Client configuration
+
+Point clients at the relay with `P2P_RELAY`:
+
+```
+P2P_RELAY=relay.example.net:3478 hush
+```
+
+The client ignores an unparsable value and falls back to the loopback
+default.
