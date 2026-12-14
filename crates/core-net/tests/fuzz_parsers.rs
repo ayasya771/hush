@@ -1,6 +1,6 @@
 use core_crypto::{
-    CONFIRM_MAC_LEN, MICRO_SFU_HEADER_LEN, MediaCipher, MicroSfuHeader, SPAKE2_SHARE_LEN,
-    SessionKey, Spake2Handshake, Spake2Role, WRAPPED_KEY_LEN, unwrap_room_key, wrap_room_key,
+    EpochMediaCipher, MICRO_SFU_HEADER_LEN, MicroSfuHeader, SessionKey, open_pake_payload,
+    seal_pake_payload,
 };
 use core_net::chunk::{
     COOKIE_LEN, Chunk, MAX_DATAGRAM_BYTES, MAX_MESSAGE_BYTES, Reassembler, Route, split_message,
@@ -140,11 +140,11 @@ fn mutate(rng: &mut Rng, mut bytes: Vec<u8>) -> Vec<u8> {
     bytes
 }
 
-fn media_cipher() -> MediaCipher {
-    MediaCipher::new(&SessionKey::from_bytes([7u8; 32]))
+fn media_cipher() -> EpochMediaCipher {
+    EpochMediaCipher::new(7, 0, [(7, SessionKey::from_bytes([7u8; 32]))])
 }
 
-fn check_every_parser(bytes: &[u8], cipher: &MediaCipher) {
+fn check_every_parser(bytes: &[u8], cipher: &EpochMediaCipher) {
     if let Ok(signal) = ControlSignal::decode(bytes) {
         assert_eq!(ControlSignal::decode(&signal.encode()).ok(), Some(signal));
     }
@@ -159,9 +159,18 @@ fn check_every_parser(bytes: &[u8], cipher: &MediaCipher) {
     if let Ok(header) = MicroSfuHeader::from_bytes(bytes) {
         assert_eq!(header.to_bytes()[..], bytes[..MICRO_SFU_HEADER_LEN]);
     }
-    if let Ok((header, plain)) = cipher.open_packet(bytes) {
+    if let Ok((header, plain)) = cipher.open(bytes) {
         assert_eq!(
-            cipher.seal_packet(header, &plain).ok().as_deref(),
+            cipher
+                .seal(
+                    header.room_id,
+                    header.stream_tier,
+                    header.media_kind,
+                    header.seq_num,
+                    &plain,
+                )
+                .ok()
+                .as_deref(),
             Some(bytes)
         );
     }
@@ -373,54 +382,33 @@ fn the_link_monitor_takes_any_sequence_numbers() {
 }
 
 #[test]
-fn the_code_handshake_turns_away_random_shares_confirmations_and_wrapped_keys() {
-    let mut rng = Rng::new(0x5ba1_e5ba_1e5b_a1e5);
-    let mut edge_shares = vec![
-        [0u8; SPAKE2_SHARE_LEN],
-        [0xffu8; SPAKE2_SHARE_LEN],
-        [0x04u8; SPAKE2_SHARE_LEN],
-    ];
-    for prefix in [0x02u8, 0x03] {
-        let mut share = [0u8; SPAKE2_SHARE_LEN];
-        share[0] = prefix;
-        edge_shares.push(share);
-        let mut share = [0xffu8; SPAKE2_SHARE_LEN];
-        share[0] = prefix;
-        edge_shares.push(share);
-    }
-    for round in 0..24 {
-        let role = if round % 2 == 0 {
-            Spake2Role::Host
-        } else {
-            Spake2Role::Joiner
-        };
-        let (mut handshake, _) =
-            Spake2Handshake::start_with_secret(role, b"fuzz-meeting-code").expect("start");
-        let share = match edge_shares.get(round) {
-            Some(share) => *share,
-            None => {
-                let mut share: [u8; SPAKE2_SHARE_LEN] = rng.fill();
-                share[0] = 0x02 | (rng.byte() & 1);
-                share
-            }
-        };
-        if handshake.process_peer_share(&share).is_ok() {
-            let mac: [u8; CONFIRM_MAC_LEN] = rng.fill();
-            assert!(handshake.verify_peer_confirmation(&mac).is_err());
-        }
-        let key = SessionKey::from_bytes(rng.fill());
-        let wrapped: [u8; WRAPPED_KEY_LEN] = rng.fill();
-        assert!(unwrap_room_key(&key, &wrapped, rng.next() as u32, rng.next()).is_err());
-    }
+fn the_v3_payload_seal_rejects_every_mutation_and_wrong_binding() {
     let key = SessionKey::from_bytes([9u8; 32]);
-    let room_key = SessionKey::from_bytes([5u8; 32]);
-    let wrapped = wrap_room_key(&key, &room_key, 42, 7).expect("wrap");
-    assert!(unwrap_room_key(&key, &wrapped, 42, 7).is_ok());
-    for bit in 0..WRAPPED_KEY_LEN * 8 {
-        let mut damaged = wrapped;
+    let slot = [0x51; 8];
+    let sender_id = 22;
+    let dir = 1;
+    let sealed = seal_pake_payload(&key, &slot, sender_id, dir, b"welcome").expect("seal");
+    assert_eq!(
+        open_pake_payload(&key, &slot, sender_id, dir, &sealed).expect("open"),
+        b"welcome"
+    );
+    for bit in 0..sealed.len() * 8 {
+        let mut damaged = sealed.clone();
         damaged[bit / 8] ^= 1 << (bit % 8);
-        assert!(unwrap_room_key(&key, &damaged, 42, 7).is_err());
+        assert!(open_pake_payload(&key, &slot, sender_id, dir, &damaged).is_err());
     }
-    assert!(unwrap_room_key(&key, &wrapped, 43, 7).is_err());
-    assert!(unwrap_room_key(&key, &wrapped, 42, 8).is_err());
+    let wrong_slot = [0x52; 8];
+    assert!(open_pake_payload(&key, &wrong_slot, sender_id, dir, &sealed).is_err());
+    assert!(open_pake_payload(&key, &slot, sender_id + 1, dir, &sealed).is_err());
+    assert!(open_pake_payload(&key, &slot, sender_id, dir + 1, &sealed).is_err());
+    assert!(
+        open_pake_payload(
+            &SessionKey::from_bytes([3u8; 32]),
+            &slot,
+            sender_id,
+            dir,
+            &sealed
+        )
+        .is_err()
+    );
 }

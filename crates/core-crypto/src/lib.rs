@@ -501,7 +501,10 @@ mod tests {
         guard.check().unwrap();
         guard.record_failure().unwrap();
         guard.record_failure().unwrap();
-        assert!(matches!(guard.record_failure(), Err(CryptoError::SlotLocked)));
+        assert!(matches!(
+            guard.record_failure(),
+            Err(CryptoError::SlotLocked)
+        ));
         assert!(matches!(guard.check(), Err(CryptoError::SlotLocked)));
     }
 
@@ -528,4 +531,3 @@ mod tests {
         assert_ne!(first.1, second.1);
     }
 }
-
