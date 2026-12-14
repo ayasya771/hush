@@ -124,3 +124,10 @@ Set `HUSH_NET_SIM` on the client to simulate a degraded network:
 | `strong3g` | Strong 3G |
 
 The value is ignored when it is not one of these names.
+
+## Phone builds
+
+The Android package asks the operating system for camera and microphone
+access when it starts and again when a call begins. A user who refuses keeps
+the call but sees a notice that the camera or microphone is blocked. The app
+never captures without the operating system's permission.

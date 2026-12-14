@@ -49,3 +49,6 @@ device identity.
   access to that directory can read it.
 - Timing side channels in the password-authenticated exchange are measured by
   the dudect suite and are not proven absent.
+- On a phone, the operating system asks the user for camera and microphone
+  access. The app asks again while a call is being started and tells the user
+  when access is refused.
