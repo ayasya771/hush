@@ -1462,7 +1462,7 @@ impl MeetingSession {
 
     pub fn on_direct_punch_confirmed(&mut self) {
         if self.participant_count <= 2 {
-        self.transport_path = TransportPath::DirectPeer;
+            self.transport_path = TransportPath::DirectPeer;
         }
     }
 

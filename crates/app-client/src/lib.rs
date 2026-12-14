@@ -114,7 +114,7 @@ fn resolve_relay_addr() -> Result<SocketAddr, String> {
             } else {
                 trimmed
                     .parse::<SocketAddr>()
-                .map_err(|_| format!("HUSH_RELAY_ADDR address is not valid: {trimmed}"))
+                    .map_err(|_| format!("HUSH_RELAY_ADDR address is not valid: {trimmed}"))
             }
         }
         Err(_) => Ok(default),

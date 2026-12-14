@@ -30,9 +30,9 @@ const RATCHET_KNOWN_ANSWERS: [([u8; 32], [&str; 5]); 2] = [
     ),
 ];
 const MUTUAL_PIN_SESSION_KEY: [u8; 32] = [0x17; 32];
-const MUTUAL_PIN_FIRST_EPOCHS: [&str; 4] = ["?$?PW3", "b+gv]X", "%sF:Gw", ")]j#rG"];
-const MUTUAL_PIN_EPOCH_999: &str = "FkkfGj";
-const MUTUAL_PIN_DIGEST: &str = "0ebb6f9b9fc88ee53509422d6e1a783efefdf8a6ab098c64cfa32b27ce4da732221a31fb81d8eb7057c6c7203760e537";
+const MUTUAL_PIN_FIRST_EPOCHS: [&str; 4] = ["&Ws9m6", "Q}k:Zp", "m];aF6", "9*J;$D"];
+const MUTUAL_PIN_EPOCH_999: &str = "nNNHZA";
+const MUTUAL_PIN_DIGEST: &str = "05c4d3b06f21e6ee7c51045379e57a744bdca9da030d4bb1c49b6d9023716028a7fa738834582872aa61958fa76a7c6c";
 
 const AREA_BYTES: usize = 256 * 1024;
 const PADDING_BYTES: usize = 32 * 1024;

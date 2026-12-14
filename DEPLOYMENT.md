@@ -111,3 +111,16 @@ HUSH_RELAY_ADDR=relay.example.net:3478 hush
 
 The client rejects an unparsable value and reports it in the status banner
 instead of silently falling back to the loopback default.
+
+## Testing on a slow link
+
+Set `HUSH_NET_SIM` on the client to simulate a degraded network:
+
+| Value | Simulated link |
+| --- | --- |
+| `gprs2g` | GPRS 2G |
+| `edge275g` | EDGE 2G |
+| `weak3g` | Weak 3G |
+| `strong3g` | Strong 3G |
+
+The value is ignored when it is not one of these names.

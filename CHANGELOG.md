@@ -25,6 +25,9 @@ Protocol version 3.
   policy, plus a tag driven release pipeline with checksums.
 - Operator documentation for relay exposure, sizing, configuration, and
   upgrades.
+- Three Windows installers, one per processor family, and an Android package.
+- A mobile permission request that asks the operating system for camera and
+  microphone access while the application is in use.
 
 ### Changed
 
@@ -37,6 +40,12 @@ Protocol version 3.
   of ignoring it.
 - The client hides its console window when it owns the console, and keeps the
   window when it was started from a terminal.
+- The client no longer opens a console window when it is started from the
+  desktop.
+- The profile folder is named `hush` instead of the old project name.
+- The agreement text is shown without hash markers and in a bold face.
+- The relay address variable is `HUSH_RELAY_ADDR` and the network simulator
+  variable is `HUSH_NET_SIM`.
 
 ### Removed
 
