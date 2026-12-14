@@ -86,24 +86,13 @@ fn emit(lines: &[&str]) {
 }
 
 #[cfg(windows)]
-fn hide_own_console() {
+fn detach_console() {
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
-        fn GetConsoleWindow() -> *mut core::ffi::c_void;
+        fn FreeConsole() -> i32;
     }
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn ShowWindow(window: *mut core::ffi::c_void, command: i32) -> i32;
-    }
-    let mut ids = [0u32; 8];
     unsafe {
-        if GetConsoleProcessList(ids.as_mut_ptr(), ids.len() as u32) == 1 {
-            let window = GetConsoleWindow();
-            if !window.is_null() {
-                ShowWindow(window, 0);
-            }
-        }
+        FreeConsole();
     }
 }
 
@@ -1548,7 +1537,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     let ui = AppWindow::new()?;
     #[cfg(windows)]
-    hide_own_console();
+    detach_console();
     let profile_path = selected_profile_path();
     let profile = Rc::new(RefCell::new(load_profile(&profile_path)));
     let _ = save_profile(&profile_path, &profile.borrow());
