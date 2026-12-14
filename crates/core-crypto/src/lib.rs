@@ -433,3 +433,99 @@ pub fn derive_second_pin(live_key: &SessionKey, epoch: u64) -> Result<PinCode, C
     Ok(PinCode(out))
 }
 
+#[derive(Default)]
+pub struct AttemptGuard {
+    failures: u8,
+}
+
+impl AttemptGuard {
+    pub fn new() -> Self {
+        Self { failures: 0 }
+    }
+
+    pub fn check(&self) -> Result<(), CryptoError> {
+        if self.failures >= MAX_AUTH_ATTEMPTS {
+            Err(CryptoError::SlotLocked)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn record_failure(&mut self) -> Result<(), CryptoError> {
+        self.failures = self.failures.saturating_add(1);
+        self.check()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MicroSfuHeader {
+    pub room_id: u32,
+    pub sender_id: u16,
+    pub stream_tier: u8,
+    pub media_kind: u8,
+    pub seq_num: u32,
+}
+
+impl MicroSfuHeader {
+    pub fn to_bytes(self) -> [u8; MICRO_SFU_HEADER_LEN] {
+        let mut out = [0u8; MICRO_SFU_HEADER_LEN];
+        out[0..4].copy_from_slice(&self.room_id.to_be_bytes());
+        out[4..6].copy_from_slice(&self.sender_id.to_be_bytes());
+        out[6] = self.stream_tier;
+        out[7] = self.media_kind;
+        out[8..12].copy_from_slice(&self.seq_num.to_be_bytes());
+        out
+    }
+
+    pub fn from_bytes(buf: &[u8]) -> Result<Self, CryptoError> {
+        if buf.len() < MICRO_SFU_HEADER_LEN {
+            return Err(CryptoError::InvalidHeader);
+        }
+        Ok(Self {
+            room_id: u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]),
+            sender_id: u16::from_be_bytes([buf[4], buf[5]]),
+            stream_tier: buf[6],
+            media_kind: buf[7],
+            seq_num: u32::from_be_bytes([buf[8], buf[9], buf[10], buf[11]]),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_guard_locks_after_three_failures() {
+        let mut guard = AttemptGuard::new();
+        guard.check().unwrap();
+        guard.record_failure().unwrap();
+        guard.record_failure().unwrap();
+        assert!(matches!(guard.record_failure(), Err(CryptoError::SlotLocked)));
+        assert!(matches!(guard.check(), Err(CryptoError::SlotLocked)));
+    }
+
+    #[test]
+    fn the_relay_prefix_round_trips_and_rejects_short_frames() {
+        let header = MicroSfuHeader {
+            room_id: 42,
+            sender_id: 7,
+            stream_tier: 2,
+            media_kind: 1,
+            seq_num: 99,
+        };
+        let encoded = header.to_bytes();
+        assert_eq!(MicroSfuHeader::from_bytes(&encoded).unwrap(), header);
+        assert!(MicroSfuHeader::from_bytes(&encoded[..MICRO_SFU_HEADER_LEN - 1]).is_err());
+    }
+
+    #[test]
+    fn organizer_secrets_are_device_bound() {
+        let pin = PinCode::parse("Ab3!kZ").unwrap();
+        let first = derive_organizer_rejoin(&[7u8; 32], &pin);
+        let second = derive_organizer_rejoin(&[9u8; 32], &pin);
+        assert_ne!(first.0, second.0);
+        assert_ne!(first.1, second.1);
+    }
+}
+

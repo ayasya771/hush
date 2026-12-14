@@ -1596,7 +1596,13 @@ mod tests {
             .initiate(init_pin.as_str().as_bytes(), &context, b"", &mut rng)
             .unwrap();
         let answer = host_meeting
-            .respond(init_pin.as_str().as_bytes(), &context, b"", &offer, &mut rng)
+            .respond(
+                init_pin.as_str().as_bytes(),
+                &context,
+                b"",
+                &offer,
+                &mut rng,
+            )
             .unwrap();
         let (peer_key, seal) = peer_meeting
             .finish(init_pin.as_str().as_bytes(), &context, &answer, &mut rng)
