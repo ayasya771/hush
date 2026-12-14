@@ -40,7 +40,7 @@ pub enum NetError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransportPath {
     HolePunching,
-    DirectP2p,
+    DirectPeer,
     TurnRelay,
     BlindMicroSfu,
 }
@@ -444,7 +444,7 @@ impl NetProfile {
     }
 
     pub fn from_env() -> Option<Self> {
-        std::env::var("P2P_NET_SIM")
+        std::env::var("HUSH_NET_SIM")
             .ok()
             .and_then(|s| Self::from_name(&s))
     }
@@ -1462,7 +1462,7 @@ impl MeetingSession {
 
     pub fn on_direct_punch_confirmed(&mut self) {
         if self.participant_count <= 2 {
-            self.transport_path = TransportPath::DirectP2p;
+        self.transport_path = TransportPath::DirectPeer;
         }
     }
 

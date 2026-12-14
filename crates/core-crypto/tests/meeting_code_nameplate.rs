@@ -15,7 +15,7 @@ fn code_bytes(pin: &PinCode) -> [u8; PIN_LEN] {
 
 fn old_slot_id(code: &[u8]) -> [u8; 8] {
     let digest = Sha384::new()
-        .chain_update(b"p2pcall-slot-routing-p384")
+        .chain_update(b"hush-slot-routing-p384")
         .chain_update(code)
         .finalize();
     let mut slot = [0u8; 8];

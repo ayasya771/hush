@@ -149,7 +149,7 @@ fn hmac_sha384(key: &[u8], parts: &[&[u8]]) -> [u8; CONFIRM_MAC_LEN] {
 
 pub fn compute_slot_id(pin: &PinCode) -> [u8; 8] {
     let mut hasher = Sha384::new();
-    hasher.update(b"p2pcall-slot-nameplate-p384");
+    hasher.update(b"hush-slot-nameplate-p384");
     hasher.update(&pin.as_str().as_bytes()[..PIN_NAMEPLATE_LEN]);
     let digest = hasher.finalize();
     let mut slot = [0u8; 8];
@@ -164,7 +164,7 @@ pub fn derive_organizer_rejoin(
     let slot_mac = hmac_sha384(
         device_key,
         &[
-            b"p2pcall-org-rejoin-slot-p384",
+            b"hush-org-rejoin-slot-p384",
             initial_pin.as_str().as_bytes(),
         ],
     );
@@ -174,7 +174,7 @@ pub fn derive_organizer_rejoin(
     let secret = hmac_sha384(
         device_key,
         &[
-            b"p2pcall-org-rejoin-secret-p384",
+            b"hush-org-rejoin-secret-p384",
             initial_pin.as_str().as_bytes(),
         ],
     );
@@ -184,7 +184,7 @@ pub fn derive_organizer_rejoin(
 pub fn derive_room_peer_tag(device_key: &[u8; 32], room_id: u32) -> [u8; 8] {
     let mac = hmac_sha384(
         device_key,
-        &[b"p2pcall-room-peer-tag-p384", &room_id.to_be_bytes()],
+        &[b"hush-room-peer-tag-p384", &room_id.to_be_bytes()],
     );
     let mut tag = [0u8; 8];
     tag.copy_from_slice(&mac[..8]);
@@ -210,7 +210,7 @@ pub fn derive_security_code_from_material(
 
 pub fn derive_security_code(live_key: &SessionKey) -> (String, String) {
     derive_security_code_from_material(
-        b"p2pcall-security-code-p384-salt",
+        b"hush-security-code-p384-salt",
         b"e2ee-p384-verification-fingerprint",
         live_key.as_bytes(),
     )
@@ -417,7 +417,7 @@ pub fn open_pake_payload(
 }
 
 pub fn derive_second_pin(live_key: &SessionKey, epoch: u64) -> Result<PinCode, CryptoError> {
-    let hk = Hkdf::<Sha384>::new(Some(b"p2pcall-mutual-pin-p384-salt"), live_key.as_bytes());
+    let hk = Hkdf::<Sha384>::new(Some(b"hush-mutual-pin-p384-salt"), live_key.as_bytes());
     let mut info = Vec::with_capacity(23);
     info.extend_from_slice(b"mutual-pin-p384");
     info.extend_from_slice(&epoch.to_be_bytes());
