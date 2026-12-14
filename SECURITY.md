@@ -52,3 +52,14 @@ device identity.
 - On a phone, the operating system asks the user for camera and microphone
   access. The app asks again while a call is being started and tells the user
   when access is refused.
+
+## Signing material and local files
+
+The repository holds no keys. The Android signing key, the keystore file, the
+machine's Android settings, the build output folder, and the per-device
+profile file all stay outside the repository and are listed in the ignore
+file. The release workflow reads the signing key from the repository's secret
+settings, so a new key never has to be written into a shared file.
+
+Every push is scanned for leaked keys, tokens, and passwords. A finding fails
+the build.
