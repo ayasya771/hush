@@ -1,6 +1,11 @@
+use core_crypto::cpace_oquake::{
+    cpace_oquake_answer, cpace_oquake_confirm, cpace_oquake_offer, cpace_oquake_seal,
+};
+use core_crypto::oquake::DST_CPACEOQUAKE_P384_1024;
+use core_crypto::pq_mlkem1024::OsEntropy;
 use core_crypto::{
-    MAX_AUTH_ATTEMPTS, ORG_REJOIN_SECRET_LEN, PinCode, SessionKey, Spake2Handshake, Spake2Role,
-    compute_slot_id, derive_second_pin,
+    MAX_AUTH_ATTEMPTS, ORG_REJOIN_SECRET_LEN, PinCode, SessionKey, compute_slot_id,
+    derive_second_pin,
 };
 use core_net::chunk::CHUNK_FRAME_TYPE;
 use core_net::cookie::{COOKIE_CHALLENGE_TYPE, COOKIE_REQUEST_TYPE};
@@ -242,6 +247,8 @@ fn parallel_guesses(check_before_verify: bool) -> (usize, bool) {
     let mut host = waiting_host(now);
     let slot = host.initial_slot_id().expect("a code");
     let mut in_flight = Vec::new();
+    let context = core_group::v3::bind_public_context(core_net::PROTOCOL_VERSION, &slot, 2, 1);
+    let mut rng = OsEntropy;
     for index in 0..12 {
         let guess = if index == 7 {
             PinCode::parse(CODE).expect("code")
@@ -249,22 +256,39 @@ fn parallel_guesses(check_before_verify: bool) -> (usize, bool) {
             wrong_guess()
         };
         assert!(host.accepts_code_attempt(&slot));
-        let (mut joiner, joiner_share) =
-            Spake2Handshake::start(Spake2Role::Joiner, &guess).expect("joiner");
-        let (mut hosted, host_share) =
-            Spake2Handshake::start(Spake2Role::Host, &code).expect("host");
-        hosted.process_peer_share(&joiner_share).expect("host side");
-        let joiner_mac = joiner.process_peer_share(&host_share).expect("joiner side");
-        in_flight.push((hosted, joiner_mac));
+        let (offer, offer_msg) =
+            cpace_oquake_offer(guess.as_str().as_bytes(), &context, b"", &mut rng).expect("offer");
+        let (answer, answer_msg) = cpace_oquake_answer(
+            &DST_CPACEOQUAKE_P384_1024,
+            code.as_str().as_bytes(),
+            &context,
+            b"",
+            &offer_msg,
+            &mut rng,
+        )
+        .expect("answer");
+        let (guest_key, seal_msg, _) = cpace_oquake_seal(
+            &DST_CPACEOQUAKE_P384_1024,
+            guess.as_str().as_bytes(),
+            &context,
+            &offer,
+            &answer_msg,
+            &mut rng,
+        )
+        .expect("seal");
+        let (host_key, _) =
+            cpace_oquake_confirm(&DST_CPACEOQUAKE_P384_1024, &answer, &seal_msg, &mut rng)
+                .expect("confirm");
+        in_flight.push((guest_key, host_key));
     }
 
     let mut verified = 0;
-    for (mut hosted, joiner_mac) in in_flight {
+    for (guest_key, host_key) in in_flight {
         if check_before_verify && !host.accepts_code_attempt(&slot) {
             continue;
         }
         verified += 1;
-        if hosted.verify_peer_confirmation(&joiner_mac).is_ok() {
+        if guest_key.constant_time_eq(&host_key) {
             return (verified, true);
         }
         if host.record_wrong_code(slot) == WrongCode::ReplaceCode {

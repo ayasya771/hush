@@ -1,12 +1,16 @@
-use core_crypto::{
-    MediaCipher, MicroSfuHeader, PinCode, SessionKey, Spake2Handshake, Spake2Role, compute_slot_id,
-    unwrap_room_key, wrap_room_key,
+use core_crypto::cpace_oquake::{
+    CpaceOquakeAnswer, cpace_oquake_answer, cpace_oquake_confirm, cpace_oquake_offer,
+    cpace_oquake_seal,
 };
+use core_crypto::oquake::{DST_CPACEOQUAKE_P384_1024, bind_public_context};
+use core_crypto::pq_mlkem1024::OsEntropy;
+use core_crypto::{EpochMediaCipher, PinCode, SessionKey, compute_slot_id};
 use core_dsp::{AudioCodecProfile, SAMPLE_RATE_HZ};
 use core_media::{
     OpusVoiceDecoder, OpusVoiceEncoder, VOICE_BUNDLE_TIER, VOICE_FRAME_SAMPLES, VoicePacketBundler,
     VoicePacketUnpacker,
 };
+use core_net::chunk::{Chunk, Reassembler, Route, split_message, wire_time};
 use core_net::{
     ControlSignal, GccRateController, NetProfile, NetworkImpairment, PROTOCOL_VERSION, QualityTier,
     RxLinkMonitor,
@@ -29,6 +33,29 @@ fn synth_speech_20ms(frame_idx: usize) -> [f32; VOICE_FRAME_SAMPLES] {
     pcm
 }
 
+fn enqueue_v3_frame(
+    net: &mut NetworkImpairment,
+    frame: &[u8],
+    slot_id: [u8; 8],
+    message_id: u32,
+    dst: SocketAddr,
+    now: Instant,
+    profile: NetProfile,
+) {
+    let route = Route {
+        slot_id,
+        sender_id: 1,
+        kind: frame[4],
+    };
+    let datagrams = split_message(route, message_id, None, frame).expect("v3 chunks");
+    let mut send_at = now;
+    for datagram in datagrams {
+        let next = send_at + wire_time(datagram.len(), profile.bitrate_bps());
+        net.enqueue(datagram, dst, send_at);
+        send_at = next;
+    }
+}
+
 #[test]
 fn proof_p384_handshake_survives_2g_gprs_and_edge() {
     let addr_a: SocketAddr = "10.0.0.1:4001".parse().unwrap();
@@ -37,88 +64,117 @@ fn proof_p384_handshake_survives_2g_gprs_and_edge() {
     for profile in [NetProfile::Edge275G, NetProfile::Gprs2G] {
         let pin = PinCode::generate().unwrap();
         let slot_id = compute_slot_id(&pin);
+        let mut public_context =
+            bind_public_context(&slot_id, &2u16.to_be_bytes(), &1u16.to_be_bytes());
+        public_context.push(PROTOCOL_VERSION);
+        let prs = pin.as_str().as_bytes();
         let mut net_a_to_b = NetworkImpairment::new(profile, 0xCAFE_1234);
         let mut net_b_to_a = NetworkImpairment::new(profile, 0xBEEF_5678);
+        let mut host_reassembly = Reassembler::default();
+        let mut joiner_reassembly = Reassembler::default();
+        let mut rng = OsEntropy;
 
-        let (mut joiner_hs, j_share) = Spake2Handshake::start(Spake2Role::Joiner, &pin).unwrap();
-        let join_pkt = ControlSignal::JoinSlot {
+        let (joiner_state, offer) =
+            cpace_oquake_offer(prs, &public_context, b"", &mut rng).unwrap();
+        let join_pkt = ControlSignal::PakeInit {
             slot_id,
+            room_id: 77,
             sender_id: 2,
-            spake2_share: j_share,
-            version: PROTOCOL_VERSION,
+            target_sender_id: 1,
+            payload: offer,
         }
         .encode();
 
-        let mut host_hs: Option<Spake2Handshake> = None;
-        let mut host_mac = [0u8; 48];
+        let mut host_state: Option<CpaceOquakeAnswer> = None;
         let mut host_reply_pkt: Option<Vec<u8>> = None;
-        let mut host_key: Option<SessionKey> = None;
-        let mut joiner_key: Option<SessionKey> = None;
-        let mut joiner_confirm_pkt: Option<Vec<u8>> = None;
+        let mut host_key = None;
+        let mut joiner_key = None;
+        let mut joiner_finish_pkt: Option<Vec<u8>> = None;
 
         let t0 = Instant::now();
         let mut last_join_tx = t0 - Duration::from_secs(10);
-        let mut last_confirm_tx = t0 - Duration::from_secs(10);
+        let mut last_finish_tx = t0 - Duration::from_secs(10);
         let mut finished_ms = 0u128;
 
-        for step in 0..800 {
+        for step in 0..2400 {
             let now = t0 + Duration::from_millis(step * 10);
 
-            if joiner_confirm_pkt.is_none()
+            if joiner_finish_pkt.is_none()
                 && now.duration_since(last_join_tx) >= Duration::from_millis(1_500)
             {
-                net_a_to_b.enqueue(join_pkt.clone(), addr_b, now);
+                enqueue_v3_frame(&mut net_a_to_b, &join_pkt, slot_id, 1, addr_b, now, profile);
                 last_join_tx = now;
             }
-            if let Some(ref kc) = joiner_confirm_pkt
-                && joiner_key.is_none()
-                && now.duration_since(last_confirm_tx) >= Duration::from_millis(1_500)
+            if let Some(ref finish) = joiner_finish_pkt
+                && finished_ms == 0
+                && now.duration_since(last_finish_tx) >= Duration::from_millis(1_500)
             {
-                net_a_to_b.enqueue(kc.clone(), addr_b, now);
-                last_confirm_tx = now;
+                enqueue_v3_frame(&mut net_a_to_b, finish, slot_id, 3, addr_b, now, profile);
+                last_finish_tx = now;
             }
 
             for (_, raw) in net_a_to_b.pop_ready(now) {
-                match ControlSignal::decode(&raw).unwrap() {
-                    ControlSignal::JoinSlot { spake2_share, .. } => {
+                let Ok(chunk) = Chunk::decode(&raw) else {
+                    continue;
+                };
+                let Some(message) = host_reassembly.accept(addr_a, chunk, now) else {
+                    continue;
+                };
+                match ControlSignal::decode(&message).unwrap() {
+                    ControlSignal::PakeInit { payload, .. } => {
                         if let Some(ref reply) = host_reply_pkt {
-                            net_b_to_a.enqueue(reply.clone(), addr_a, now);
-                        } else {
-                            let (mut hs, h_share) =
-                                Spake2Handshake::start(Spake2Role::Host, &pin).unwrap();
-                            host_mac = hs.process_peer_share(&spake2_share).unwrap();
-                            let reply = ControlSignal::Spake2Reply {
+                            enqueue_v3_frame(
+                                &mut net_b_to_a,
+                                reply,
                                 slot_id,
-                                sender_id: 2,
-                                spake2_share: h_share,
+                                2,
+                                addr_a,
+                                now,
+                                profile,
+                            );
+                        } else {
+                            let (state, answer) = cpace_oquake_answer(
+                                &DST_CPACEOQUAKE_P384_1024,
+                                prs,
+                                &public_context,
+                                b"",
+                                &payload,
+                                &mut rng,
+                            )
+                            .unwrap();
+                            let reply = ControlSignal::PakeResp {
+                                slot_id,
+                                room_id: 77,
+                                sender_id: 1,
+                                target_sender_id: 2,
+                                payload: answer,
                             }
                             .encode();
-                            host_hs = Some(hs);
+                            host_state = Some(state);
                             host_reply_pkt = Some(reply.clone());
-                            net_b_to_a.enqueue(reply, addr_a, now);
+                            enqueue_v3_frame(
+                                &mut net_b_to_a,
+                                &reply,
+                                slot_id,
+                                2,
+                                addr_a,
+                                now,
+                                profile,
+                            );
                         }
                     }
-                    ControlSignal::KeyConfirm { mac, .. } => {
+                    ControlSignal::PakeFin { payload, .. } => {
                         if host_key.is_none()
-                            && let Some(ref mut hs) = host_hs
-                            && let Ok(k) = hs.verify_peer_confirmation(&mac)
+                            && let Some(state) = host_state.as_ref()
+                            && let Ok((key, _)) = cpace_oquake_confirm(
+                                &DST_CPACEOQUAKE_P384_1024,
+                                state,
+                                &payload,
+                                &mut rng,
+                            )
                         {
-                            host_key = Some(k);
-                        }
-                        if let Some(ref k) = host_key {
-                            let wrapped = wrap_room_key(k, k, 77, 0).unwrap();
-                            let hc = ControlSignal::HostConfirm {
-                                slot_id,
-                                target_sender_id: 2,
-                                host_sender_id: 1,
-                                room_id: 77,
-                                epoch: 0,
-                                participant_count: 2,
-                                host_mac,
-                                wrapped_room_key: wrapped,
-                            }
-                            .encode();
-                            net_b_to_a.enqueue(hc, addr_a, now);
+                            host_key = Some(key);
+                            finished_ms = now.duration_since(t0).as_millis();
                         }
                     }
                     _ => {}
@@ -126,32 +182,37 @@ fn proof_p384_handshake_survives_2g_gprs_and_edge() {
             }
 
             for (_, raw) in net_b_to_a.pop_ready(now) {
-                match ControlSignal::decode(&raw).unwrap() {
-                    ControlSignal::Spake2Reply { spake2_share, .. } => {
-                        if joiner_confirm_pkt.is_none() {
-                            let j_mac = joiner_hs.process_peer_share(&spake2_share).unwrap();
-                            let kc = ControlSignal::KeyConfirm {
-                                slot_id,
-                                sender_id: 2,
-                                mac: j_mac,
-                            }
-                            .encode();
-                            joiner_confirm_pkt = Some(kc.clone());
-                            net_a_to_b.enqueue(kc, addr_b, now);
-                            last_confirm_tx = now;
-                        }
+                let Ok(chunk) = Chunk::decode(&raw) else {
+                    continue;
+                };
+                let Some(message) = joiner_reassembly.accept(addr_b, chunk, now) else {
+                    continue;
+                };
+                if let ControlSignal::PakeResp { payload, .. } =
+                    ControlSignal::decode(&message).unwrap()
+                    && joiner_finish_pkt.is_none()
+                {
+                    let (key, finish, _) = cpace_oquake_seal(
+                        &DST_CPACEOQUAKE_P384_1024,
+                        prs,
+                        &public_context,
+                        &joiner_state,
+                        &payload,
+                        &mut rng,
+                    )
+                    .unwrap();
+                    joiner_key = Some(key);
+                    let finish = ControlSignal::PakeFin {
+                        slot_id,
+                        room_id: 77,
+                        sender_id: 2,
+                        target_sender_id: 1,
+                        payload: finish,
                     }
-                    ControlSignal::HostConfirm {
-                        host_mac: hm,
-                        wrapped_room_key,
-                        ..
-                    } => {
-                        let k = joiner_hs.verify_peer_confirmation(&hm).unwrap();
-                        let rk = unwrap_room_key(&k, &wrapped_room_key, 77, 0).unwrap();
-                        joiner_key = Some(rk);
-                        finished_ms = now.duration_since(t0).as_millis();
-                    }
-                    _ => {}
+                    .encode();
+                    joiner_finish_pkt = Some(finish.clone());
+                    enqueue_v3_frame(&mut net_a_to_b, &finish, slot_id, 3, addr_b, now, profile);
+                    last_finish_tx = now;
                 }
             }
 
@@ -162,12 +223,12 @@ fn proof_p384_handshake_survives_2g_gprs_and_edge() {
 
         assert!(
             host_key.is_some() && joiner_key.is_some(),
-            "P-384 handshake failed on {:?}",
+            "CPaceOQUAKE handshake failed on {:?}",
             profile
         );
         assert!(host_key.unwrap().constant_time_eq(&joiner_key.unwrap()));
         println!(
-            "[PROOF] P-384 SPAKE2 handshake on {} succeeded in {} ms (dropped_loss={})",
+            "[PROOF] CPaceOQUAKE P-384 handshake on {} succeeded in {} ms (dropped_loss={})",
             profile.label(),
             finished_ms,
             net_a_to_b.packets_dropped_loss + net_b_to_a.packets_dropped_loss
@@ -194,7 +255,7 @@ fn run_voice_sim(
     use_bundler: bool,
 ) -> VoiceSimResult {
     let key = SessionKey::from_bytes([0x42u8; 32]);
-    let cipher = MediaCipher::new(&key);
+    let cipher = EpochMediaCipher::new(1, 0, [(1, key)]);
     let mut enc = OpusVoiceEncoder::new(audio_prof.bitrate_bps as i32).unwrap();
     enc.apply_profile(audio_prof);
     let mut bundler = VoicePacketBundler::new();
@@ -237,14 +298,7 @@ fn run_voice_sim(
         if let Some(payload) = maybe_pkt {
             seq += 1;
             let tier = if use_bundler { VOICE_BUNDLE_TIER } else { 3 };
-            let hdr = MicroSfuHeader {
-                room_id: 1,
-                sender_id: 1,
-                stream_tier: tier,
-                media_kind: 0,
-                seq_num: seq,
-            };
-            let sealed = cipher.seal_packet(hdr, &payload).unwrap();
+            let sealed = cipher.seal(1, tier, 0, seq, &payload).unwrap();
             let wire_len = (sealed.len() + 28) as u64;
             if talking {
                 active_wire_bytes += wire_len;
@@ -253,7 +307,7 @@ fn run_voice_sim(
         }
 
         for (_, pkt) in net.pop_ready(now) {
-            if let Ok((hdr, plain)) = cipher.open_packet(&pkt) {
+            if let Ok((hdr, plain)) = cipher.open(&pkt) {
                 unpacker.push_packet(hdr.stream_tier, &plain);
                 let _ = unpacker.drain_playable(&mut dec, 4);
             }
@@ -262,7 +316,7 @@ fn run_voice_sim(
 
     let drain_end = t0 + Duration::from_millis((total_frames as u64) * 20 + 1_200);
     for (_, pkt) in net.pop_ready(drain_end) {
-        if let Ok((hdr, plain)) = cipher.open_packet(&pkt) {
+        if let Ok((hdr, plain)) = cipher.open(&pkt) {
             unpacker.push_packet(hdr.stream_tier, &plain);
             let _ = unpacker.drain_playable(&mut dec, 0);
         }

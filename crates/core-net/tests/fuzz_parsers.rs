@@ -231,17 +231,14 @@ fn damaged_frames_decode_only_to_their_canonical_form() {
                 datagrams.swap_remove(0)
             }
             _ => {
-                let header = MicroSfuHeader {
-                    room_id: rng.next() as u32,
-                    sender_id: rng.next() as u16,
-                    stream_tier: rng.byte(),
-                    media_kind: rng.byte() % 9,
-                    seq_num: rng.next() as u32,
-                };
+                let room_id = rng.next() as u32;
+                let stream_tier = rng.byte();
+                let media_kind = rng.byte() % 9;
+                let seq_num = rng.next() as u32;
                 let payload_len = rng.below(200);
                 let payload = rng.bytes(payload_len);
                 cipher
-                    .seal_packet(header, &payload)
+                    .seal(room_id, stream_tier, media_kind, seq_num, &payload)
                     .expect("a media packet seals")
             }
         };
