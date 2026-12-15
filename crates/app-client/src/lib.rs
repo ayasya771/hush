@@ -1,5 +1,7 @@
 slint::include_modules!();
 
+mod update;
+
 use core_crypto::cpace_oquake::{
     CpaceOquakeAnswer, CpaceOquakeOffer, cpace_oquake_answer, cpace_oquake_confirm,
     cpace_oquake_offer, cpace_oquake_seal,
@@ -33,7 +35,7 @@ use core_net::{
 };
 use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
@@ -62,6 +64,7 @@ static MEDIA_PERMISSION_NOTIFY: OnceLock<Box<dyn Fn(bool, bool) + Send + Sync>> 
 static MEDIA_PERMISSION_REQUEST: OnceLock<fn()> = OnceLock::new();
 static CLIPBOARD_WRITER: OnceLock<fn(&str)> = OnceLock::new();
 static CLIPBOARD_CLEARER: OnceLock<fn(&[String])> = OnceLock::new();
+static PROFILE_ROOT_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
 
 pub fn set_media_permission_state(camera: bool, microphone: bool) {
     let state = u32::from(camera) | (u32::from(microphone) << 1);
@@ -95,6 +98,10 @@ pub fn set_clipboard_writer(writer: fn(&str)) {
 
 pub fn set_clipboard_clearer(clearer: fn(&[String])) {
     let _ = CLIPBOARD_CLEARER.set(clearer);
+}
+
+pub fn set_profile_root(path: PathBuf) {
+    let _ = PROFILE_ROOT_OVERRIDE.set(path);
 }
 
 fn agreement_text() -> String {
@@ -166,6 +173,9 @@ fn fresh_device_key() -> [u8; 32] {
 }
 
 fn profile_root() -> PathBuf {
+    if let Some(root) = PROFILE_ROOT_OVERRIDE.get() {
+        return root.join("hush");
+    }
     let base = if cfg!(target_os = "windows") {
         std::env::var_os("APPDATA")
             .map(PathBuf::from)
@@ -487,6 +497,8 @@ struct ActiveRuntime {
     last_ui_sync: Instant,
     ui_dirty: bool,
     copied_codes: Vec<String>,
+    playout_queue: VecDeque<[f32; VOICE_FRAME_SAMPLES]>,
+    playout_next: Instant,
 }
 
 fn enqueue_meeting_media(
@@ -535,6 +547,32 @@ fn random_u32() -> u32 {
     let mut b = [0u8; 4];
     getrandom::fill(&mut b).expect("os csprng failure");
     u32::from_be_bytes(b)
+}
+
+static UPDATE_WINDOW: OnceLock<slint::Weak<AppWindow>> = OnceLock::new();
+
+pub fn publish_update(version: String, url: String) {
+    update::set_pending(version.clone(), url);
+    let Some(weak) = UPDATE_WINDOW.get() else {
+        return;
+    };
+    let weak = weak.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = weak.upgrade() {
+            ui.set_update_available(true);
+            ui.set_update_label(format!("Update to {version}").into());
+        }
+    });
+}
+
+fn set_update_label(weak: &slint::Weak<AppWindow>, label: &str) {
+    let weak = weak.clone();
+    let label = label.to_string();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = weak.upgrade() {
+            ui.set_update_label(label.into());
+        }
+    });
 }
 
 fn random_u16() -> u16 {
@@ -1605,6 +1643,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
         return Ok(());
     }
     let ui = AppWindow::new()?;
+    #[cfg(not(target_os = "android"))]
+    ui.window().set_maximized(true);
     #[cfg(windows)]
     detach_console();
     let profile_path = selected_profile_path();
@@ -1663,6 +1703,42 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 let _ = save_profile(&path, &p);
             }
             ui.set_license_gate_open(false);
+        });
+    }
+
+    let _ = UPDATE_WINDOW.set(ui.as_weak());
+    update::install_platform();
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_update_requested(move || {
+            let ui_weak = ui_weak.clone();
+            std::thread::spawn(move || {
+                let Some((_, url)) = update::pending() else {
+                    return;
+                };
+                set_update_label(&ui_weak, "Downloading");
+                let dest = update::download_path();
+                if !update::download(&url, &dest) {
+                    set_update_label(&ui_weak, "Update failed");
+                    return;
+                }
+                set_update_label(&ui_weak, "Installing");
+                if update::install(&dest) {
+                    #[cfg(target_os = "windows")]
+                    let _ = slint::invoke_from_event_loop(move || std::process::exit(0));
+                }
+            });
+        });
+    }
+    {
+        std::thread::spawn(|| {
+            let Some((version, url)) = update::check_release() else {
+                return;
+            };
+            if !update::is_newer(&version, APP_VERSION) {
+                return;
+            }
+            publish_update(version, url);
         });
     }
 
@@ -1889,6 +1965,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 remote_screen_last_frame: HashMap::new(),
                 remote_last_pli: HashMap::new(),
                 pli_seq: 0,
+                playout_queue: VecDeque::new(),
+                playout_next: now,
                 remote_muted: HashMap::new(),
                 remote_names: HashMap::new(),
                 remote_tags: HashMap::new(),
@@ -2112,6 +2190,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 remote_screen_last_frame: HashMap::new(),
                 remote_last_pli: HashMap::new(),
                 pli_seq: 0,
+                playout_queue: VecDeque::new(),
+                playout_next: now,
                 remote_muted: HashMap::new(),
                 remote_names: HashMap::new(),
                 remote_tags: HashMap::new(),
@@ -2753,9 +2833,27 @@ pub fn run() -> Result<(), slint::PlatformError> {
                                 rt.ui_dirty = true;
                             }
                             let reasm = rt.cam_reassemblers.entry(hdr.sender_id).or_default();
-                            if let Ok(Some(au)) = reasm.push_chunk(&plain, now) {
-                                rt.cam_decode_worker
-                                    .submit(hdr.sender_id, hdr.stream_tier, au);
+                            if let Ok(Some((frame_id, au))) = reasm.push_chunk(&plain, now) {
+                                let gap = rt.cam_decode_worker.submit(
+                                    hdr.sender_id,
+                                    hdr.stream_tier,
+                                    frame_id,
+                                    au,
+                                );
+                                if gap {
+                                    let can_send = rt
+                                        .remote_last_pli
+                                        .get(&(hdr.sender_id, 1))
+                                        .map(|&t| {
+                                            now.duration_since(t) >= Duration::from_millis(300)
+                                        })
+                                        .unwrap_or(true);
+                                    if can_send {
+                                        rt.remote_last_pli.insert((hdr.sender_id, 1), now);
+                                        rt.pli_seq = rt.pli_seq.wrapping_add(1);
+                                        let _ = rt.enqueue_sealed_media(8, 0, rt.pli_seq, &[1]);
+                                    }
+                                }
                             }
                         }
                     } else if hdr.media_kind == 7 {
@@ -2771,9 +2869,27 @@ pub fn run() -> Result<(), slint::PlatformError> {
                                 rt.ui_dirty = true;
                             }
                             let reasm = rt.screen_reassemblers.entry(hdr.sender_id).or_default();
-                            if let Ok(Some(au)) = reasm.push_chunk(&plain, now) {
-                                rt.screen_decode_worker
-                                    .submit(hdr.sender_id, hdr.stream_tier, au);
+                            if let Ok(Some((frame_id, au))) = reasm.push_chunk(&plain, now) {
+                                let gap = rt.screen_decode_worker.submit(
+                                    hdr.sender_id,
+                                    hdr.stream_tier,
+                                    frame_id,
+                                    au,
+                                );
+                                if gap {
+                                    let can_send = rt
+                                        .remote_last_pli
+                                        .get(&(hdr.sender_id, 7))
+                                        .map(|&t| {
+                                            now.duration_since(t) >= Duration::from_millis(600)
+                                        })
+                                        .unwrap_or(true);
+                                    if can_send {
+                                        rt.remote_last_pli.insert((hdr.sender_id, 7), now);
+                                        rt.pli_seq = rt.pli_seq.wrapping_add(1);
+                                        let _ = rt.enqueue_sealed_media(8, 0, rt.pli_seq, &[7]);
+                                    }
+                                }
                             }
                         }
                     } else if hdr.media_kind == 8 {
@@ -2909,8 +3025,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
                         *s = s.clamp(-0.98, 0.98);
                     }
                     rt.opus_enc.feed_render_20ms(&mixed);
-                    if let Some(ref mut audio) = rt.audio {
-                        audio.push_playback(&mixed);
+                    rt.playout_queue.push_back(mixed);
+                    while rt.playout_queue.len() > 12 {
+                        rt.playout_queue.pop_front();
                     }
                 }
 
@@ -3151,6 +3268,21 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 }
 
                 let prev_local_speaking = ui.get_local_speaking();
+                if let Some(ref mut audio) = rt.audio {
+                    let mut budget = 12;
+                    while rt.playout_next <= now && budget > 0 {
+                        let frame = rt
+                            .playout_queue
+                            .pop_front()
+                            .unwrap_or([0.0f32; VOICE_FRAME_SAMPLES]);
+                        audio.push_playback(&frame);
+                        rt.playout_next += Duration::from_millis(20);
+                        budget -= 1;
+                    }
+                    if budget == 0 && rt.playout_next <= now {
+                        rt.playout_next = now + Duration::from_millis(20);
+                    }
+                }
                 if let Some(ref mut audio) = rt.audio {
                     while let Some(pcm) = audio.pop_20ms_capture() {
                         if let Ok((encoded, _rms, speaking)) = rt.opus_enc.process_and_encode(&pcm)

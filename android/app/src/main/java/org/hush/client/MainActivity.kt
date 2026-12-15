@@ -16,6 +16,7 @@ class MainActivity : NativeActivity() {
     private external fun nativePermissions(camera: Boolean, microphone: Boolean)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        System.loadLibrary("hush_android")
         super.onCreate(savedInstanceState)
         reportPermissions()
         requestMediaPermissions()
@@ -36,6 +37,9 @@ class MainActivity : NativeActivity() {
     fun clearClipboardIfMatches(values: String) {
         val manager = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         val clip = manager.primaryClip ?: return
+        if (clip.itemCount == 0) {
+            return
+        }
         val text = clip.getItemAt(0).text?.toString() ?: return
         if (values.split('\n').contains(text)) {
             manager.setPrimaryClip(ClipData.newPlainText("", ""))
@@ -69,7 +73,7 @@ class MainActivity : NativeActivity() {
     }
 
     private fun showBlockedDialog() {
-        if (isFinishing) {
+        if (isFinishing || isDestroyed) {
             return
         }
         AlertDialog.Builder(this)
@@ -88,6 +92,8 @@ class MainActivity : NativeActivity() {
             )
         )
     }
+
+    external fun installApk(path: String)
 
     companion object {
         private const val REQUEST_CODE = 7101

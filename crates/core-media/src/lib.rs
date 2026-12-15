@@ -730,7 +730,9 @@ impl OutputResampler {
         let prime = self.prime_frames.load(Ordering::Relaxed).clamp(1, 7);
         let max_frames = (prime * 3).clamp(4, 18);
         while rx.occupied_len() > VOICE_FRAME_SAMPLES * max_frames {
-            let _ = rx.try_pop();
+            for _ in 0..VOICE_FRAME_SAMPLES {
+                let _ = rx.try_pop();
+            }
         }
         if !self.primed {
             if rx.occupied_len() < VOICE_FRAME_SAMPLES * prime {
@@ -786,7 +788,7 @@ pub struct LockFreeAudioEngine {
 impl LockFreeAudioEngine {
     pub fn start(muted: Arc<AtomicBool>) -> Self {
         let host = cpal::default_host();
-        let (mut mic_tx, mic_rx) = HeapRb::<f32>::new(VOICE_FRAME_SAMPLES * 8).split();
+        let (mut mic_tx, mic_rx) = HeapRb::<f32>::new(VOICE_FRAME_SAMPLES * 24).split();
         let (spk_tx, mut spk_rx) = HeapRb::<f32>::new(VOICE_FRAME_SAMPLES * 24).split();
         let prime_frames = Arc::new(AtomicUsize::new(1));
 
@@ -976,8 +978,10 @@ impl LockFreeAudioEngine {
 
     pub fn pop_20ms_capture(&mut self) -> Option<[f32; VOICE_FRAME_SAMPLES]> {
         let rx = self.mic_rx.as_mut()?;
-        while rx.occupied_len() > VOICE_FRAME_SAMPLES * 3 {
-            let _ = rx.try_pop();
+        while rx.occupied_len() > VOICE_FRAME_SAMPLES * 6 {
+            for _ in 0..VOICE_FRAME_SAMPLES {
+                let _ = rx.try_pop();
+            }
         }
         if rx.occupied_len() < VOICE_FRAME_SAMPLES {
             return None;
@@ -1778,10 +1782,8 @@ impl H264VideoEncoder {
     }
 
     pub fn force_keyframe(&mut self) {
-        if let Ok(fresh) = build_h264_encoder(self.profile) {
-            self.enc = fresh;
-            self.frames_encoded = 0;
-        }
+        self.enc.request_keyframe();
+        self.frames_encoded = 0;
     }
 
     pub fn encode_frame(&mut self, frame: YuvI420Frame) -> Vec<u8> {
@@ -1814,6 +1816,10 @@ fn build_h264_encoder(profile: VideoProfile) -> Result<H264Encoder, MediaError> 
     };
     cfg.bitrate = profile.bitrate_bps as _;
     cfg.framerate = profile.fps as f32;
+    cfg.lookahead = 0;
+    cfg.scenecut = 0;
+    cfg.bframes = 0;
+    cfg.num_ref_frames = 1;
     H264Encoder::new(cfg).map_err(|_| MediaError::H264Failure)
 }
 
@@ -2148,6 +2154,7 @@ fn is_h264_keyframe(au: &[u8]) -> bool {
 struct DecodeQueue {
     pending: VecDeque<(u16, u32, u8, Vec<u8>)>,
     peer_gens: HashMap<u16, u32>,
+    last_frame: HashMap<u16, u32>,
     remove_peers: Vec<u16>,
     stop: bool,
 }
@@ -2170,6 +2177,7 @@ impl VideoDecodeWorker {
             Mutex::new(DecodeQueue {
                 pending: VecDeque::with_capacity(8),
                 peer_gens: HashMap::new(),
+                last_frame: HashMap::new(),
                 remove_peers: Vec::new(),
                 stop: false,
             }),
@@ -2251,11 +2259,23 @@ impl VideoDecodeWorker {
         }
     }
 
-    pub fn submit(&self, peer_id: u16, stream_tier: u8, au: Vec<u8>) {
+    pub fn submit(&self, peer_id: u16, stream_tier: u8, frame_id: u32, au: Vec<u8>) -> bool {
         let is_kf = is_h264_keyframe(&au);
         let (lock, cvar) = &*self.queue;
+        let mut gap = false;
         if let Ok(mut guard) = lock.lock() {
             let gen_id = *guard.peer_gens.entry(peer_id).or_insert(0);
+            if !is_kf {
+                if let Some(last) = guard.last_frame.get(&peer_id).copied() {
+                    if frame_id <= last {
+                        if last - frame_id <= 8 {
+                            return false;
+                        }
+                    } else if frame_id > last.saturating_add(1) {
+                        gap = true;
+                    }
+                }
+            }
             if is_kf {
                 guard.pending.retain(|(id, _, _, _)| *id != peer_id);
             } else {
@@ -2278,8 +2298,10 @@ impl VideoDecodeWorker {
                 }
             }
             guard.pending.push_back((peer_id, gen_id, stream_tier, au));
+            guard.last_frame.insert(peer_id, frame_id);
             cvar.notify_one();
         }
+        gap
     }
 
     pub fn remove_peer(&self, peer_id: u16) {
@@ -2292,6 +2314,7 @@ impl VideoDecodeWorker {
                 .unwrap_or(0)
                 .wrapping_add(1);
             guard.peer_gens.insert(peer_id, next);
+            guard.last_frame.remove(&peer_id);
             guard.pending.retain(|(id, _, _, _)| *id != peer_id);
             guard.remove_peers.push(peer_id);
             cvar.notify_one();
@@ -2361,6 +2384,7 @@ struct PartialFrame {
     received: usize,
     chunks: Vec<Option<Vec<u8>>>,
     updated_at: Instant,
+    started_at: Instant,
 }
 
 pub struct FrameReassembler {
@@ -2382,7 +2406,11 @@ impl FrameReassembler {
         }
     }
 
-    pub fn push_chunk(&mut self, pkt: &[u8], now: Instant) -> Result<Option<Vec<u8>>, MediaError> {
+    pub fn push_chunk(
+        &mut self,
+        pkt: &[u8],
+        now: Instant,
+    ) -> Result<Option<(u32, Vec<u8>)>, MediaError> {
         if pkt.len() < VIDEO_CHUNK_HEADER_LEN {
             return Err(MediaError::InvalidVideoChunk);
         }
@@ -2413,6 +2441,7 @@ impl FrameReassembler {
                 received: 0,
                 chunks: vec![None; total_chunks],
                 updated_at: now,
+                started_at: now,
             });
 
         if entry.chunks[chunk_idx].is_none() {
@@ -2428,10 +2457,25 @@ impl FrameReassembler {
             for part in completed.chunks.into_iter().flatten() {
                 full.extend_from_slice(&part);
             }
-            return Ok(Some(full));
+            return Ok(Some((frame_id, full)));
         }
 
         Ok(None)
+    }
+
+    pub fn missing_chunks(&self, now: Instant) -> Vec<(u32, u16, u16)> {
+        let mut out = Vec::new();
+        for (&id, entry) in &self.pending {
+            if now.duration_since(entry.started_at) < Duration::from_millis(120) {
+                continue;
+            }
+            for (idx, chunk) in entry.chunks.iter().enumerate() {
+                if chunk.is_none() {
+                    out.push((id, idx as u16, entry.total_chunks as u16));
+                }
+            }
+        }
+        out
     }
 }
 

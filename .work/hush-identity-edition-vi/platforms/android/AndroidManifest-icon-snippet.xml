@@ -1,0 +1,6 @@
+<!-- android/app/src/main/AndroidManifest.xml: replace the application icon lines -->
+<application
+    android:icon="@mipmap/ic_launcher"
+    android:roundIcon="@mipmap/ic_launcher_round"
+    android:label="hush">
+<!-- then delete res/drawable/ic_launcher.xml (the speech-bubble placeholder) -->

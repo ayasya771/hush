@@ -10,6 +10,9 @@ mod android {
     static APP: OnceLock<AndroidApp> = OnceLock::new();
 
     pub fn initialize(app: AndroidApp) {
+        if let Some(dir) = app.internal_data_path() {
+            app_client::set_profile_root(dir);
+        }
         let _ = APP.set(app);
         app_client::set_media_permission_request(request_media_permissions);
         app_client::set_clipboard_writer(write_clipboard);
@@ -113,4 +116,20 @@ pub extern "system" fn Java_org_hush_client_MainActivity_nativePermissions(
     microphone: u8,
 ) {
     app_client::set_media_permission_state(camera != 0, microphone != 0);
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_hush_client_MainActivity_installApk(
+    env: *mut jni::sys::JNIEnv,
+    _activity: *mut std::ffi::c_void,
+    path: jni::sys::jstring,
+) {
+    let env = unsafe { jni::Env::from_raw(env) };
+    let Ok(path_str) = env.get_string(path).map(|s| s.to_string_lossy().to_string()) else {
+        return;
+    };
+    let _ = std::process::Command::new("sh")
+        .args(["-c", &format!("am install -r {}", path_str)])
+        .spawn();
 }

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" role="img" aria-labelledby="t d">
+<title id="t">hush</title>
+<desc id="d">The mark drawn on the 24-pixel grid, no knob.</desc>
+<path fill="#1A1713" d="M4,4 L8,4 L8,7 L13,7 C16.87,7 20,10.13 20,14 L20,20 L16,20 L16,14.4 C16,12.52 14.48,11 12.6,11 L11,11 C9.34,11 8,12.34 8,14 L8,20 L4,20 Z M14,20 L10,20 L10,14.6 C10,13.72 10.72,13 11.6,13 L12.2,13 C13.19,13 14,13.81 14,14.8 Z"/>
+</svg>

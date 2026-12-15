@@ -42,7 +42,7 @@ export global Theme {
 
     out property <color> text-primary: root.dark ? #F2ECE2 : #231E17;
     out property <color> text-secondary: root.dark ? #ABA093 : #6B6255;
-    out property <color> text-muted: root.dark ? #887E72 : #847A6C;
+    out property <color> text-muted: root.dark ? #928879 : #675E50;
     out property <color> divider: root.dark ? #2E2924 : #E3DDD0;
 
     out property <color> btn-primary-bg: root.dark ? #EFE7DB : #231E17;
@@ -58,7 +58,7 @@ export global Theme {
     out property <color> tile-border: root.dark ? #332E28 : #DCD5C5;
     out property <color> tile-border-hover: root.dark ? #544C43 : #B8AF9D;
     out property <color> tile-active-bg: root.dark ? #1E2921 : #E5ECE5;
-    out property <color> tile-active-border: root.dark ? #4F9A68 : #5E9970;
+    out property <color> tile-active-border: root.dark ? #4F9A68 : #4F8B62;
 
     out property <color> badge-dark-bg: root.dark ? #12100EEB : #2B251EE6;
     out property <color> badge-dark-fg: root.dark ? #F2ECE2 : #FAF8F3;
@@ -81,13 +81,14 @@ export global Theme {
     out property <color> avatar-2: root.dark ? #3A2F25 : #E6D7C6;
     out property <color> avatar-3: root.dark ? #312C38 : #D8D4DF;
 
-    out property <color> speaking: root.dark ? #4ADE80 : #2E7D4F;
+    out property <color> speaking: root.dark ? #4ADE80 : #1F6B3F;
     out property <color> screen-audio: root.dark ? #38BDF8 : #0284C7;
-    out property <color> danger: root.dark ? #C84C3B : #C44B3A;
-    out property <color> danger-hover: root.dark ? #B33E2E : #AC3D2D;
+    out property <color> danger: root.dark ? #C84C3B : #B23B2B;
+    out property <color> danger-hover: root.dark ? #B33E2E : #96301F;
+    out property <color> danger-text: root.dark ? #E0705F : #B23B2B;
     out property <color> muted-soft-bg: root.dark ? #3A2220 : #F3DDD8;
     out property <color> muted-soft-border: root.dark ? #6E3A34 : #E2B3AA;
-    out property <color> muted-soft-fg: root.dark ? #F07C6E : #B84233;
+    out property <color> muted-soft-fg: root.dark ? #F07C6E : #A93A2B;
 
     out property <color> sage-bg: root.dark ? #1D2E23 : #E6F2E9;
     out property <color> sage-hover: root.dark ? #253B2D : #D8EBDD;
@@ -917,8 +918,8 @@ export component AppWindow inherits Window {
     property <length> gap: root.is-mobile ? 8px : 10px;
     property <length> top-h: 34px;
     property <length> dock-btn: root.is-mobile ? 38px : 40px;
-    property <length> top-safe: root.top-h + 22px;
-    property <length> bot-safe: root.dock-btn + 28px;
+    property <length> top-safe: root.safe-area-insets.top + root.top-h + 22px;
+    property <length> bot-safe: root.safe-area-insets.bottom + root.dock-btn + 28px;
     property <string> active-code: root.mutual-pin != "" ? root.mutual-pin : root.initial-pin;
 
     out property <length> stage-width: max(200px, root.width - root.pad * 2);
@@ -971,6 +972,8 @@ export component AppWindow inherits Window {
     in-out property <bool> license-gate-open: false;
     in property <string> license-text: "";
     in property <string> app-version: "";
+    in property <bool> update-available: false;
+    in property <string> update-label: "Update now";
 
     callback theme-toggled(bool);
     callback name-edited(string);
@@ -988,6 +991,7 @@ export component AppWindow inherits Window {
     callback close-share-picker();
     callback end-call();
     callback license-accepted();
+    callback update-requested();
 
     if root.screen-mode == 0 : Rectangle {
         width: 100%;
@@ -996,31 +1000,65 @@ export component AppWindow inherits Window {
 
         animate background { duration: 160ms; easing: ease-out; }
 
-        LobbyThemeToggle {
-            pill-h: root.is-mobile ? 32px : 34px;
-            x: parent.width - self.width - (root.is-mobile ? 14px : 20px);
-            y: root.is-mobile ? 14px : 18px;
-            toggled(is-dark) => { root.theme-toggled(is-dark); }
+        HorizontalLayout {
+            x: parent.width - self.width - root.safe-area-insets.right - (root.is-mobile ? 14px : 20px);
+            y: root.safe-area-insets.top + (root.is-mobile ? 14px : 18px);
+            spacing: 10px;
+
+            Rectangle {
+                visible: root.update-available;
+                width: update-text.preferred-width + 26px;
+                height: root.is-mobile ? 32px : 34px;
+                border-radius: self.height / 2;
+                background: update-hit.has-hover ? Theme.btn-primary-hover : Theme.btn-primary-bg;
+                border-width: 1px;
+                border-color: Theme.btn-primary-fg;
+
+                animate background { duration: 120ms; easing: ease-out; }
+
+                update-text := Text {
+                    text: root.update-label;
+                    color: Theme.btn-primary-fg;
+                    font-size: root.is-mobile ? 11px : 12px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    x: 13px;
+                }
+
+                update-hit := TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    clicked => { root.update-requested(); }
+                }
+            }
+
+            LobbyThemeToggle {
+                pill-h: root.is-mobile ? 32px : 34px;
+                toggled(is-dark) => { root.theme-toggled(is-dark); }
+            }
         }
 
         lobby-wrap := VerticalLayout {
             width: root.home-card-w;
             height: self.preferred-height;
             x: (parent.width - self.width) / 2;
-            y: max(58px, (parent.height - self.height) / 2);
+            y: max(root.safe-area-insets.top + 58px, (parent.height - self.height) / 2);
             spacing: root.is-mobile ? 16px : 20px;
 
             VerticalLayout {
                 width: 100%;
                 spacing: 8px;
 
-                Text {
+                HorizontalLayout {
                     width: 100%;
-                    text: "h u s h";
-                    color: Theme.text-primary;
-                    font-size: root.is-mobile ? 24px : 28px;
-                    font-weight: 700;
-                    horizontal-alignment: center;
+                    alignment: center;
+                    Image {
+                        source: Theme.dark ? @image-url("lobby-signature-dark.svg") : @image-url("lobby-signature-light.svg");
+                        height: root.is-mobile ? 24px : 28px;
+                        width: self.height * 522 / 128;
+                        image-fit: contain;
+                    }
                 }
 
                 Text {
@@ -1522,7 +1560,7 @@ export component AppWindow inherits Window {
 
         HorizontalLayout {
             x: root.pad;
-            y: 11px;
+            y: root.safe-area-insets.top + 11px;
             width: self.preferred-width;
             height: root.top-h;
             spacing: 8px;
@@ -1660,7 +1698,7 @@ export component AppWindow inherits Window {
 
         top-right := HorizontalLayout {
             x: parent.width - self.width - root.pad;
-            y: 11px;
+            y: root.safe-area-insets.top + 11px;
             width: self.preferred-width;
             height: root.top-h;
             spacing: 8px;
@@ -1905,7 +1943,7 @@ export component AppWindow inherits Window {
             width: dock-row.preferred-width + 2px;
             height: root.dock-btn + 14px;
             x: (parent.width - self.width) / 2;
-            y: parent.height - self.height - 12px;
+            y: parent.height - self.height - root.safe-area-insets.bottom - 12px;
             border-radius: 16px;
             background: Theme.pill-bg;
             border-width: 1px;
