@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Join hush Meeting</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: linear-gradient(135deg, #161411 0%, #1F1C18 100%);
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: #F2ECE2;
+            padding: 20px;
+        }
+        .container {
+            background: #1F1C18;
+            border: 1px solid #342F2A;
+            border-radius: 16px;
+            padding: 40px;
+            max-width: 420px;
+            width: 100%;
+            text-align: center;
+            box-shadow: 0 20px 60px rgba(0,0,0,0.5);
+        }
+        .logo {
+            width: 80px;
+            height: 43px;
+            margin: 0 auto 24px;
+            background-image: url('data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNTAiIGhlaWdodD0iMjQiIHZpZXdCb3g9IjAgMCA1MCAyNCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KPHBhdGggZD0iTTQgMThMNCBDNC4zNCAzIDUuMzQgMyA3IDNMMTEgM0MxMi42NiAzIDE0IDQuMzQgMTQgNkwxNCAxOEMxNCAxOS42NiAxMi42NiAyMSAxMSAyMUw3IDIxQzUuMzQgMjEgNCAxOS42NiA0IDE4WiIgc3Ryb2tlPSJ3aGl0ZSIgc3Ryb2tlLXdpZHRoPSIyLjUiLz4KPHBhdGggZD0iTTEyIDFMMTIgNTEyIDUiIHN0cm9rZT0id2hpdGUiIHN0cm9rZS13aWR0aD0iMi41Ii8+Cjwvc3ZnPg==');
+            background-size: contain;
+            background-repeat: no-repeat;
+            background-position: center;
+        }
+        h1 { font-size: 24px; font-weight: 700; margin-bottom: 8px; }
+        .subtitle { color: #ABA093; font-size: 14px; margin-bottom: 32px; }
+        .code-display {
+            font-family: 'Consolas', monospace;
+            font-size: 28px;
+            font-weight: 700;
+            letter-spacing: 4px;
+            color: #F2ECE2;
+            background: #161411;
+            border: 1px solid #342F2A;
+            border-radius: 10px;
+            padding: 16px;
+            margin-bottom: 24px;
+            user-select: all;
+        }
+        .btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            width: 100%;
+            padding: 14px 24px;
+            border-radius: 8px;
+            font-size: 15px;
+            font-weight: 600;
+            text-decoration: none;
+            border: none;
+            cursor: pointer;
+            transition: all 0.15s ease;
+        }
+        .btn-primary {
+            background: #EFE7DB;
+            color: #181512;
+            margin-bottom: 12px;
+        }
+        .btn-primary:hover { background: #E2D8C8; }
+        .btn-secondary {
+            background: transparent;
+            color: #EFE7DB;
+            border: 1px solid #342F2A;
+        }
+        .btn-secondary:hover { background: #161411; border-color: #544C43; }
+        .divider { display: flex; align-items: center; gap: 16px; margin: 24px 0; color: #887E72; font-size: 13px; }
+        .divider::before, .divider::after { content: ''; flex: 1; height: 1px; background: #342F2A; }
+        .platform-links { display: flex; flex-direction: column; gap: 10px; }
+        .platform-btn {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+            padding: 14px;
+            border-radius: 8px;
+            font-size: 14px;
+            font-weight: 500;
+            text-decoration: none;
+            transition: all 0.15s ease;
+        }
+        .platform-btn.windows { background: #0078D4; color: white; }
+        .platform-btn.windows:hover { background: #106EBE; }
+        .platform-btn.android { background: #3DDC84; color: #161411; }
+        .platform-btn.android:hover { background: #2FC472; }
+        .platform-btn.linux { background: #E95420; color: white; }
+        .platform-btn.linux:hover { background: #D04A1C; }
+        .platform-btn.chromeos { background: #4285F4; color: white; }
+        .platform-btn.chromeos:hover { background: #3367D6; }
+        .icon { width: 20px; height: 20px; }
+        .footer { margin-top: 32px; font-size: 12px; color: #887E72; }
+        .footer a { color: #4ADE80; text-decoration: none; }
+        .footer a:hover { text-decoration: underline; }
+        @media (max-width: 480px) {
+            .container { padding: 24px; }
+            .code-display { font-size: 20px; letter-spacing: 2px; }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="logo" aria-label="hush"></div>
+        <h1>Join Meeting</h1>
+        <p class="subtitle">Enter the meeting code to join the encrypted call</p>
+        
+        <div class="code-display" id="codeDisplay">Loading...</div>
+        
+        <a class="btn btn-primary" id="openAppBtn" href="#">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M9 18V5l12-2v13"></path>
+                <circle cx="6" cy="18" r="3"></circle>
+                <circle cx="18" cy="16" r="3"></circle>
+            </svg>
+            Open in hush App
+        </a>
+        
+        <div class="divider">or download for your platform</div>
+        
+        <div class="platform-links">
+            <a class="platform-btn windows" id="windowsBtn" href="#">
+                <svg class="icon" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M17 18V5a2 2 0 0 0-2-2H9a2 2 0 0 0-2 2v13H5v2h14v-2h-2z"></path>
+                    <path d="M7 10h10"></path>
+                    <path d="M7 14h10"></path>
+                    <path d="M7 18h10"></path>
+                </svg>
+                Windows (x64 / ARM64 / x86)
+            </a>
+            <a class="platform-btn android" id="androidBtn" href="#">
+                <svg class="icon" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M7 3H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h4"></path>
+                    <path d="M17 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"></path>
+                    <path d="M5 8v8"></path>
+                    <path d="M19 8v8"></path>
+                </svg>
+                Android (ARM64 / x86_64)
+            </a>
+            <a class="platform-btn linux" id="linuxBtn" href="#">
+                <svg class="icon" viewBox="0 0 24 24" fill="currentColor">
+                    <rect x="2" y="3" width="20" height="14" rx="2"></rect>
+                    <path d="M8 17h8"></path>
+                    <path d="M12 17v4"></path>
+                </svg>
+                Linux (AppImage / Flatpak)
+            </a>
+            <a class="platform-btn chromeos" id="chromeosBtn" href="#">
+                <svg class="icon" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M12 2L2 7l10 5 10-5-10-5z"></path>
+                    <path d="M2 17l10 5 10-5"></path>
+                    <path d="M2 12l10 5 10-5"></path>
+                </svg>
+                Chrome OS (Web Store)
+            </a>
+        </div>
+        
+        <div class="footer">
+            <a href="https://hush.example.com/privacy">Privacy Policy</a> · 
+            <a href="https://hush.example.com/eula">EULA</a> · 
+            <a href="https://github.com/ayasya771/hush">Source</a>
+        </div>
+    </div>
+
+    <script>
+        (function() {
+            const params = new URLSearchParams(window.location.search);
+            const code = params.get('code');
+            const display = document.getElementById('codeDisplay');
+            
+            if (code) {
+                display.textContent = code.match(/.{1,6}/g).join(' ');
+            } else {
+                display.textContent = 'Invalid link';
+            }
+
+            function tryOpenApp(scheme) {
+                const url = scheme + '://join/' + encodeURIComponent(code);
+                const start = Date.now();
+                const iframe = document.createElement('iframe');
+                iframe.style.display = 'none';
+                iframe.src = url;
+                document.body.appendChild(iframe);
+                setTimeout(function() {
+                    if (Date.now() - start < 1500) {
+                        window.location.href = 'https://hush.example.com/download';
+                    }
+                    document.body.removeChild(iframe);
+                }, 1500);
+            }
+
+            document.getElementById('openAppBtn').addEventListener('click', function(e) {
+                e.preventDefault();
+                if (code) {
+                    tryOpenApp('hush');
+                }
+            });
+
+            const platformUrls = {
+                windowsBtn: 'https://github.com/ayasya771/hush/releases/latest/download/hush-setup-x64.exe',
+                androidBtn: 'https://github.com/ayasya771/hush/releases/latest/download/hush-app.apk',
+                linuxBtn: 'https://github.com/ayasya771/hush/releases/latest/download/hush-linux.AppImage',
+                chromeosBtn: 'https://play.google.com/store/apps/details?id=org.hush.client'
+            };
+
+            Object.entries(platformUrls).forEach(function([id, url]) {
+                const btn = document.getElementById(id);
+                if (btn) {
+                    btn.addEventListener('click', function(e) {
+                        e.preventDefault();
+                        window.location.href = url;
+                    });
+                }
+            });
+
+            if (/Android/i.test(navigator.userAgent)) {
+                document.getElementById('androidBtn').style.order = '-1';
+            } else if (/Windows/i.test(navigator.userAgent)) {
+                document.getElementById('windowsBtn').style.order = '-1';
+            } else if (/Linux/i.test(navigator.userAgent) && !/Android/i.test(navigator.userAgent)) {
+                document.getElementById('linuxBtn').style.order = '-1';
+            } else if (/CrOS/i.test(navigator.userAgent)) {
+                document.getElementById('chromeosBtn').style.order = '-1';
+            }
+        })();
+    </script>
+</body>
+</html>

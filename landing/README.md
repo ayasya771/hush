@@ -20,10 +20,10 @@ Then open <http://127.0.0.1:8787/>. There is no build step, framework, analytics
 
 | Section | Job |
 | --- | --- |
-| Hero | Signature, **Private calls. Nothing kept.**, the short subtitle `Encrypted video calls on Windows and Android. One code. No accounts. No history.`, a Windows download chooser link and a direct Android download, and a small release rail. |
+| Hero | Signature, **Private calls. Nothing kept.**, the short subtitle `Encrypted video calls on Windows, Linux, ChromeOS and Android. One code. No accounts. No history.`, a Windows download chooser link, a Linux/ChromeOS link, a direct Android download, and a small release rail. |
 | 01 · The room | Three steps (open hush, share the code, join), the "when everyone leaves" line, a Verify reminder, and a drawn lobby plate. |
 | 02 · What stays in the room | The limit first, four privacy facts with small print on the relay and the local profile, the app-icon plate, and Plain limits with a link to the security policy. |
-| 03 · Download | The four v1.0.0 artifacts with real sizes, licence note, checksums, project link, and Good-to-know notes. |
+| 03 · Download | The v1.0.0 artifacts with real sizes, licence note, checksums, project link, and Good-to-know notes. |
 | Footer | On-seal signature, section links, relay guide, GitHub, licence, security policy, copyright, release line and Back to top. It sits outside `<main>` so it is exposed as a `contentinfo` landmark. |
 
 The page is deliberately short: no feature grid, FAQ, pricing, testimonials, stock photography or
@@ -77,6 +77,9 @@ states and smooth scrolling (all disabled under `prefers-reduced-motion`).
 | `hush-setup-arm64.exe` | 6.3 MB | Windows on ARM |
 | `hush-setup-x86.exe` | 6.3 MB | Older 32-bit Windows |
 | `hush-app.apk` | 36.2 MB | Android 7.0+, arm64-v8a and x86_64; 64-bit only |
+| `hush-1.0.0-linux-x86_64.AppImage` | ~25 MB | Linux x86_64 (Intel/AMD), ChromeOS |
+| `hush-1.0.0-linux-aarch64.AppImage` | ~25 MB | Linux ARM64 (Chromebooks, Pi 4/5) |
+| `hush_1.0.0-1_amd64.deb` | ~25 MB | Debian/Ubuntu/Fedora (installed) |
 
 All links are relative, so the page and `downloads/` must be deployed together (or the hrefs updated).
 `SHA256SUMS.txt` was recomputed from the files and matches all four. Do **not** use
@@ -84,11 +87,11 @@ All links are relative, so the page and `downloads/` must be deployed together (
 and the workflow attaches artifacts to Actions runs only, so the page does not link to a Releases page.
 When a release is published, point the rows at the release assets and update the README/rail if needed.
 Note that the repository's root `.gitignore` excludes `*.exe` and `*.apk`; if you deploy from a git
-checkout, add the four downloads to the deploy bundle explicitly (or host them separately and update the
+checkout, add the downloads to the deploy bundle explicitly (or host them separately and update the
 five download hrefs).
 
 Expectations stated on the page: Windows installers are per-user and unsigned (SmartScreen may warn);
-Android is sideloaded and asks for install and camera/microphone permission; screen sharing is Windows-only;
+Android is sideloaded and asks for install and camera/microphone permission; screen sharing is available on Windows and Linux (Wayland/X11);
 the Android app has no relay setting. These come from the v1.0.0 source and packaging, not device tests.
 
 ## Deploying

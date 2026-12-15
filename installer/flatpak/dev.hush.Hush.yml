@@ -1,0 +1,131 @@
+flatpak-builder --install --user --force-clean build-dir dev.hush.Hush.yml
+# Flatpak manifest for Hush
+# Build with: flatpak-builder --install --user --force-clean build-dir dev.hush.Hush.yml
+
+app-id: dev.hush.Hush
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+command: hush
+finish-args:
+  # Network access for WebRTC
+  - --share=network
+  # Camera access
+  - --device=video
+  # Microphone access
+  - --device=audio
+  # PulseAudio access
+  - --socket=pulseaudio
+  # Wayland/X11 for GUI
+  - --socket=wayland
+  - --socket=x11
+  # Desktop integration
+  - --share=ipc
+  - --socket=system-dbus
+  - --socket=session-dbus
+  # Access to user files for screen sharing
+  - --filesystem=xdg-run/pipewire-0:rw
+  - --filesystem=xdg-run/pipewire-0.lock:rw
+  # GPU acceleration
+  - --device=dri
+  # AppIndicator support
+  - --talk-name=org.kde.StatusNotifierWatcher
+  - --talk-name=org.ayatana.StatusNotifierWatcher
+cleanup:
+  - /include
+  - /lib/pkgconfig
+  - /man
+  - /share/doc
+  - /share/gtk-doc
+  - /share/man
+  - '*.la'
+  - '*.a'
+modules:
+  - name: hush
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 hush /app/bin/hush
+      - install -Dm755 hush-relay /app/bin/hush-relay
+      - install -Dm644 hush.desktop /app/share/applications/hush.desktop
+      - install -Dm644 hush.svg /app/share/icons/hicolor/scalable/apps/hush.svg
+      - install -Dm644 hush.metainfo.xml /app/share/metainfo/dev.hush.Hush.metainfo.xml
+      - install -Dm644 LICENSE /app/share/licenses/hush/LICENSE
+      - install -Dm644 README.md /app/share/doc/hush/README.md
+      - install -Dm644 CHANGELOG.md /app/share/doc/hush/CHANGELOG.md
+    sources:
+      - type: file
+        path: ../../../target/x86_64-unknown-linux-gnu/release/app-client
+        dest-filename: hush
+      - type: file
+        path: ../../../target/x86_64-unknown-linux-gnu/release/core-relay
+        dest-filename: hush-relay
+      - type: file
+        path: ../../../crates/app-client/ui/app.slint
+        # We'll generate the desktop/metainfo files from scripts
+      - type: script
+        dest-filename: hush.desktop
+        commands:
+          - |
+            cat > hush.desktop <<'EOF'
+            [Desktop Entry]
+            Type=Application
+            Name=Hush
+            GenericName=Encrypted Video Calls
+            Comment=Private peer-to-peer video calls with end-to-end encryption
+            Exec=hush
+            Icon=hush
+            Terminal=false
+            Categories=Network;InstantMessaging;VideoConference;
+            Keywords=video;call;encrypted;privacy;p2p;webrtc;
+            StartupNotify=true
+            StartupWMClass=hush
+            EOF
+      - type: script
+        dest-filename: hush.metainfo.xml
+        commands:
+          - |
+            cat > hush.metainfo.xml <<'EOF'
+            <?xml version="1.0" encoding="UTF-8"?>
+            <component type="desktop-application">
+              <id>dev.hush.Hush</id>
+              <name>Hush</name>
+              <summary>Private peer-to-peer video calls</summary>
+              <description>
+                <p>Hush lets you talk to the people you choose, face to face, with nobody else listening in and nothing left behind.</p>
+                <p>There is no account to create. There is no password to remember. There is no call history, no recording, and no profile sitting on a server waiting to be looked at.</p>
+                <ul>
+                  <li>End-to-end encrypted calls</li>
+                  <li>No accounts, no phone numbers, no email required</li>
+                  <li>Nothing stored - when everyone leaves, the call is gone</li>
+                  <li>Open source and free for personal use</li>
+                </ul>
+              </description>
+              <url type="homepage">https://github.com/ayasya771/hush</url>
+              <url type="bugtracker">https://github.com/ayasya771/hush/issues</url>
+              <url type="help">https://github.com/ayasya771/hush#reporting-a-problem</url>
+              <project_license>LicenseRef-Hush-Personal-Use</project_license>
+              <launchable type="desktop-id">hush.desktop</launchable>
+              <provides>
+                <binary>hush</binary>
+                <binary>hush-relay</binary>
+              </provides>
+              <screenshots>
+                <screenshot type="default">
+                  <image>https://raw.githubusercontent.com/ayasya771/hush/main/landing/preview-desktop.png</image>
+                  <caption>Main call window</caption>
+                </screenshot>
+              </screenshots>
+              <releases>
+                <release version="1.0.0" date="2025-12-16"/>
+              </releases>
+            </component>
+            EOF
+      - type: file
+        path: ../../../landing/assets/logo/hush-app-icon.svg
+        dest-filename: hush.svg
+      - type: file
+        path: ../../../LICENSE
+      - type: file
+        path: ../../../README.md
+      - type: file
+        path: ../../../CHANGELOG.md

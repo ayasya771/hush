@@ -21,6 +21,17 @@ RequestExecutionLevel user
 !define MUI_FINISHPAGE_RUN_FUNCTION LaunchApp
 !define MUI_FINISHPAGE_RUN_TEXT "Launch ${APP_NAME}"
 
+!define DARK_HEADER "assets\installer-header-dark.bmp"
+!define LIGHT_HEADER "assets\installer-header.bmp"
+!define DARK_WELCOME "assets\installer-welcome-dark.bmp"
+!define LIGHT_WELCOME "assets\installer-welcome.bmp"
+
+!macro DetectTheme
+  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" "AppsUseLightTheme"
+  StrCmp $0 "1" 0 +2
+  StrCpy $DARK_MODE 1
+!macroend
+
 !ifndef ARCH
   !error ARCH is required
 !endif
@@ -54,6 +65,16 @@ VIAddVersionKey "LegalCopyright" "${APP_PUBLISHER}"
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_UNPAGE_FINISH
 !insertmacro MUI_LANGUAGE "English"
+
+Function .onInit
+  !insertmacro DetectTheme
+  StrCmp $DARK_MODE 1 0 +3
+  !define MUI_HEADERIMAGE_BITMAP "${LIGHT_HEADER}"
+  !define MUI_WELCOMEFINISHPAGE_BITMAP "${LIGHT_WELCOME}"
+  Goto +2
+  !define MUI_HEADERIMAGE_BITMAP "${DARK_HEADER}"
+  !define MUI_WELCOMEFINISHPAGE_BITMAP "${DARK_WELCOME}"
+FunctionEnd
 
 Function LaunchApp
   ExecShell "" "$INSTDIR\${APP_NAME}.exe"

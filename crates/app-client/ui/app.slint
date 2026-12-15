@@ -450,7 +450,7 @@ component VideoTile inherits Rectangle {
         width: parent.width - root.unit * 2;
         height: 100%;
         text: root.screen-label;
-        color: #EFE7DB;
+        color: Theme.text-primary;
         font-size: max(12px, min(22px, root.unit * 1.4));
         font-weight: 600;
         horizontal-alignment: center;
@@ -493,7 +493,7 @@ component VideoTile inherits Rectangle {
                     y: (parent.height - self.height) / 2;
                     viewbox-width: 24;
                     viewbox-height: 24;
-                    stroke: #38BDF8;
+                    stroke: Theme.screen-audio;
                     stroke-width: 2px;
                     fill: transparent;
                     commands: "M 4 9 L 8 9 L 13 5 L 13 19 L 8 15 L 4 15 Z M 16 9 C 17.6 10.6 17.6 13.4 16 15 M 18.8 6.5 C 21.6 9.5 21.6 14.5 18.8 17.5";
@@ -502,7 +502,7 @@ component VideoTile inherits Rectangle {
 
             Text {
                 text: root.is-screen ? root.screen-label : root.resolved-name;
-                color: root.screen-audio-live ? #BAE6FD : ((!root.is-screen && root.is-placeholder && !root.is-local) ? Theme.badge-dark-muted : Theme.badge-dark-fg);
+                    color: root.screen-audio-live ? Theme.screen-audio : ((!root.is-screen && root.is-placeholder && !root.is-local) ? Theme.badge-dark-muted : Theme.badge-dark-fg);
                 font-size: root.is-mini ? 10px : max(11px, min(13px, root.unit * 0.88));
                 font-weight: 500;
                 vertical-alignment: center;
@@ -681,7 +681,7 @@ component VideoTile inherits Rectangle {
         border-radius: 8px;
         background: Theme.badge-dark-bg;
         border-width: 1px;
-        border-color: root.is-zoomed ? Theme.screen-audio : #463E34;
+        border-color: root.is-zoomed ? Theme.screen-audio : Theme.muted-soft-border;
         opacity: (root.is-zoomed || root.tile-hovered) ? 1.0 : 0.82;
 
         animate opacity { duration: 120ms; easing: ease-out; }
@@ -700,7 +700,7 @@ component VideoTile inherits Rectangle {
                 height: 22px;
                 y: (parent.height - self.height) / 2;
                 border-radius: 5px;
-                background: (root.effective-zoom > 1.01 && zoom-out-hit.has-hover) ? #463E34 : transparent;
+                background: (root.effective-zoom > 1.01 && zoom-out-hit.has-hover) ? Theme.muted-soft-bg : transparent;
 
                 Path {
                     width: 13px;
@@ -709,7 +709,7 @@ component VideoTile inherits Rectangle {
                     y: (parent.height - self.height) / 2;
                     viewbox-width: 24;
                     viewbox-height: 24;
-                    stroke: root.effective-zoom > 1.01 ? #FAF8F3 : #8A8074;
+            stroke: root.effective-zoom > 1.01 ? Theme.text-primary : Theme.text-muted;
                     stroke-width: 2px;
                     fill: transparent;
                     commands: "M 5 12 L 19 12";
@@ -730,14 +730,14 @@ component VideoTile inherits Rectangle {
                 height: 22px;
                 y: (parent.height - self.height) / 2;
                 border-radius: 5px;
-                background: (root.is-zoomed && zoom-reset-hit.has-hover) ? #463E34 : transparent;
+            background: (root.is-zoomed && zoom-reset-hit.has-hover) ? Theme.muted-soft-bg : transparent;
 
                 Text {
                     width: 100%;
                     height: 100%;
                     text: "\{round(root.effective-zoom * 100)}%";
                     font-family: "Consolas";
-                    color: root.is-zoomed ? #BAE6FD : #FAF8F3;
+            color: root.is-zoomed ? Theme.screen-audio : Theme.text-primary;
                     font-size: 11px;
                     font-weight: 600;
                     horizontal-alignment: center;
@@ -759,7 +759,7 @@ component VideoTile inherits Rectangle {
                 height: 22px;
                 y: (parent.height - self.height) / 2;
                 border-radius: 5px;
-                background: (root.effective-zoom < 2.99 && zoom-in-hit.has-hover) ? #463E34 : transparent;
+            background: (root.effective-zoom < 2.99 && zoom-in-hit.has-hover) ? Theme.muted-soft-bg : transparent;
 
                 Path {
                     width: 13px;
@@ -768,7 +768,7 @@ component VideoTile inherits Rectangle {
                     y: (parent.height - self.height) / 2;
                     viewbox-width: 24;
                     viewbox-height: 24;
-                    stroke: root.effective-zoom < 2.99 ? #FAF8F3 : #8A8074;
+            stroke: root.effective-zoom < 2.99 ? Theme.text-primary : Theme.text-muted;
                     stroke-width: 2px;
                     fill: transparent;
                     commands: "M 12 5 L 12 19 M 5 12 L 19 12";
@@ -852,18 +852,18 @@ component ShareSourceCard inherits Rectangle {
                 border-radius: 10px;
                 background: Theme.speaking;
 
-                Path {
-                    width: 11px;
-                    height: 11px;
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    viewbox-width: 24;
-                    viewbox-height: 24;
-                    stroke: #FFFFFF;
-                    stroke-width: 2.6px;
-                    fill: transparent;
-                    commands: "M 5 13 L 10 18 L 19 7";
-                }
+                    Path {
+                        width: 11px;
+                        height: 11px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        stroke: Theme.btn-primary-fg;
+                        stroke-width: 2.6px;
+                        fill: transparent;
+                        commands: "M 5 13 L 10 18 L 19 7";
+                    }
             }
         }
 
@@ -921,6 +921,7 @@ export component AppWindow inherits Window {
     property <length> top-safe: root.safe-area-insets.top + root.top-h + 22px;
     property <length> bot-safe: root.safe-area-insets.bottom + root.dock-btn + 28px;
     property <string> active-code: root.mutual-pin != "" ? root.mutual-pin : root.initial-pin;
+    property <string> display-code: root.code-hover || root.pin-len == 6 ? root.active-code : "****";
 
     out property <length> stage-width: max(200px, root.width - root.pad * 2);
     out property <length> stage-height: max(180px, root.height - root.top-safe - root.bot-safe);
@@ -945,6 +946,7 @@ export component AppWindow inherits Window {
     in property <string> status-banner: "";
     in property <bool> status-is-error: false;
     in property <bool> mic-muted: false;
+    in-out property <bool> code-hover: false;
     in property <bool> camera-enabled: false;
     in property <bool> screen-sharing: false;
     in property <bool> local-speaking: false;
@@ -974,6 +976,7 @@ export component AppWindow inherits Window {
     in property <string> app-version: "";
     in property <bool> update-available: false;
     in property <string> update-label: "Update now";
+    in property <string> share-url: "";
 
     callback theme-toggled(bool);
     callback name-edited(string);
@@ -981,6 +984,7 @@ export component AppWindow inherits Window {
     callback join-pin-edited(string);
     callback copy-active-code();
     callback confirm-security-match();
+    callback share-active-code();
     callback cycle-view-mode();
     callback pin-participant(int);
     callback toggle-mic();
@@ -1594,7 +1598,7 @@ export component AppWindow inherits Window {
                     }
 
                     Text {
-                        text: root.active-code;
+                        text: root.display-code;
                         font-family: "Consolas";
                         color: Theme.text-primary;
                         font-size: 13px;
@@ -1641,6 +1645,59 @@ export component AppWindow inherits Window {
                             width: 100%;
                             height: 100%;
                             clicked => { root.copy-active-code(); }
+                        }
+                    }
+
+                    Rectangle {
+                        width: 24px;
+                        height: 24px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 6px;
+                        background: code-hover.has-hover ? Theme.pill-btn-hover : transparent;
+
+                        animate background { duration: 100ms; easing: ease-out; }
+
+                        Path {
+                            width: 14px;
+                            height: 14px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            stroke: Theme.text-secondary;
+                            stroke-width: 1.8px;
+                            fill: transparent;
+                            commands: "M 12 1 L 12 5 M 19 12 L 15 12 M 5 12 L 9 12 M 12 19 L 12 23";
+                        }
+
+                        code-hover := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                        }
+                    }
+                    Rectangle {
+                        width: 24px;
+                        height: 24px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 6px;
+                        background: share-code.has-hover ? Theme.pill-btn-hover : transparent;
+                        animate background { duration: 100ms; easing: ease-out; }
+                        Path {
+                            width: 14px;
+                            height: 14px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            stroke: Theme.text-secondary;
+                            stroke-width: 1.8px;
+                            fill: transparent;
+                            commands: "M 4 18 L 4 6 C 4 4.34 5.34 3 7 3 L 17 3 C 18.66 3 20 4.34 20 6 L 20 18 C 20 19.66 18.66 21 17 21 L 7 21 C 5.34 21 4 19.66 4 18 Z M 12 1 L 12 5 M 19 12 L 15 12 M 5 12 L 9 12";
+                        }
+                        share-code := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            clicked => { root.share-active-code(); }
                         }
                     }
                 }
@@ -2106,7 +2163,7 @@ export component AppWindow inherits Window {
                         y: (parent.height - self.height) / 2;
                         viewbox-width: 24;
                         viewbox-height: 24;
-                        fill: #FFFFFF;
+                        fill: Theme.danger-text;
                         commands: "M 3 14 C 6.5 10.2 17.5 10.2 21 14 L 22 15.2 L 19 18 L 16.2 15.5 L 16 13.5 C 13.5 12.7 10.5 12.7 8 13.5 L 7.8 15.5 L 5 18 L 2 15.2 Z";
                     }
 
@@ -2370,7 +2427,7 @@ export component AppWindow inherits Window {
                                         x: ((root.share-picker-tab == 0 && root.share-screen-audio) || (root.share-picker-tab == 1 && root.share-window-audio)) ? 15px : 2px;
                                         y: 2px;
                                         border-radius: 6.5px;
-                                        background: #FFFFFF;
+                                        background: Theme.btn-primary-fg;
 
                                         animate x { duration: 120ms; easing: ease-out; }
                                     }

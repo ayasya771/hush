@@ -1157,6 +1157,7 @@ dependencies = [
 name = "core-net"
 version = "1.0.0"
 dependencies = [
+ "chacha20poly1305 0.10.1",
  "core-crypto",
  "core-group",
  "getrandom 0.3.4",

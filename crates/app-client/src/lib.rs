@@ -1,6 +1,9 @@
 slint::include_modules!();
 
 mod update;
+mod share;
+mod protection;
+mod cleanup;
 
 use core_crypto::cpace_oquake::{
     CpaceOquakeAnswer, CpaceOquakeOffer, cpace_oquake_answer, cpace_oquake_confirm,
@@ -50,8 +53,11 @@ use zeroize::{Zeroize, Zeroizing};
 const LOCAL_SPEAK_HOLD: Duration = Duration::from_millis(260);
 const REMOTE_SPEAK_HOLD: Duration = Duration::from_millis(280);
 const SCREEN_AUDIO_HOLD: Duration = Duration::from_millis(320);
+#[allow(dead_code)]
 const JOIN_RETRY_AFTER: Duration = Duration::from_millis(1_500);
 const JOIN_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(8);
+const MAX_CALLBACK_ATTEMPTS: u32 = 3;
+const CALLBACK_RETRY_AFTER: Duration = Duration::from_secs(5);
 const RELAY_EXPIRED_LAN_GRACE: Duration = Duration::from_millis(450);
 const SCREEN_TILE_PEER_ID: i32 = -1;
 const DEFAULT_RELAY_ADDR: &str = "127.0.0.1:3478";
@@ -425,6 +431,8 @@ struct ActiveRuntime {
     join_started_at: Option<Instant>,
     relay_expired_at: Option<Instant>,
     join_retried: bool,
+    callback_attempts: u32,
+    last_callback_at: Option<Instant>,
     audio: Option<LockFreeAudioEngine>,
     opus_enc: OpusVoiceEncoder,
     voice_bundler: VoicePacketBundler,
@@ -1675,6 +1683,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
         }));
     }
     ui.global::<Theme>().set_dark(profile.borrow().dark_mode);
+    share::install_sharer();
+    protection::install_protector();
+    let _ = protection::enable_protection();
     {
         let ui_weak = ui.as_weak();
         let profile_ref = Rc::clone(&profile);
@@ -1703,6 +1714,21 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 let _ = save_profile(&path, &p);
             }
             ui.set_license_gate_open(false);
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_share_active_code(move || {
+            let ui_weak = ui_weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    let code = if !ui.get_mutual_pin().is_empty() { ui.get_mutual_pin() } else { ui.get_initial_pin() };
+                    let url = share::generate_share_url(&code);
+                    ui.set_share_url(url.clone().into());
+                    let _ = share::share("hush meeting", &format!("Join my hush meeting: {}", url));
+                }
+            });
         });
     }
 
@@ -1927,6 +1953,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 join_started_at: None,
                 relay_expired_at: None,
                 join_retried: false,
+                callback_attempts: 0,
+                last_callback_at: None,
                 audio: Some(LockFreeAudioEngine::start(Arc::clone(&mic_flag))),
                 opus_enc,
                 voice_bundler: VoicePacketBundler::new(),
@@ -2152,6 +2180,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 join_started_at: Some(now),
                 relay_expired_at: None,
                 join_retried: false,
+                callback_attempts: 0,
+                last_callback_at: None,
                 audio: None,
                 opus_enc,
                 voice_bundler: VoicePacketBundler::new(),
@@ -2620,18 +2650,28 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 && rt.pending_guest_pake.is_some()
             {
                 let elapsed = now.duration_since(started);
-                if elapsed >= JOIN_HANDSHAKE_TIMEOUT {
-                    if !try_organizer_rejoin_fallback(rt, now) {
-                        abort_message = Some("Meeting ended".to_string());
-                    }
-                } else if !rt.join_retried
-                    && !rt.joiner_awaiting_host_confirm
-                    && elapsed >= JOIN_RETRY_AFTER
-                {
+                let callback_due = rt.last_callback_at.is_none_or(|last| now.duration_since(last) >= CALLBACK_RETRY_AFTER);
+
+                // Call back after a missed call: re-send the join up to
+                // MAX_CALLBACK_ATTEMPTS times so a briefly unreachable host can
+                // still pick up. The client has no persistent call history, so this
+                // only covers the live, in-progress join attempt.
+                if rt.callback_attempts < MAX_CALLBACK_ATTEMPTS && callback_due {
                     if let Some(ref raw) = rt.pending_join_raw {
                         send_join_everywhere(&rt.socket, &rt.relay_link, raw);
                     }
-                    rt.join_retried = true;
+                    rt.last_callback_at = Some(now);
+                    rt.callback_attempts += 1;
+                }
+
+                // Once every callback has been sent and the handshake has timed out,
+                // try the organizer rejoin slot once; if the host never answers, the
+                // call was missed and there is nothing left to retry.
+                if elapsed >= JOIN_HANDSHAKE_TIMEOUT
+                    && rt.callback_attempts >= MAX_CALLBACK_ATTEMPTS
+                    && !try_organizer_rejoin_fallback(rt, now)
+                {
+                    abort_message = Some("Call was missed".to_string());
                 }
             }
 
@@ -3470,6 +3510,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
             cam_flag.store(false, Ordering::Relaxed);
             *runtime_ref.borrow_mut() = None;
             reset_ui_to_lobby(&ui, &grid_ref, &deck_ref, &msg, true);
+            cleanup::cleanup_after_meeting(&profile_path);
+            cleanup::cleanup_temp_files();
         }
     });
 

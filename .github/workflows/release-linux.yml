@@ -1,0 +1,320 @@
+name: release-linux
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux-packages:
+    name: linux packages (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            target: x86_64-unknown-linux-gnu
+            deb_arch: amd64
+            rpm_arch: x86_64
+            appimage_arch: x86_64
+            artifact_name: hush-linux-x86_64
+            dist_dir: dist/linux
+          - arch: aarch64
+            target: aarch64-unknown-linux-gnu
+            deb_arch: arm64
+            rpm_arch: aarch64
+            appimage_arch: aarch64
+            artifact_name: hush-linux-arm64
+            dist_dir: dist/linux-arm64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            appstream-util \
+            desktop-file-utils \
+            dpkg \
+            rpm \
+            fuse \
+            libfuse2 \
+            wget \
+            file
+      - name: install appimagetool (x86_64)
+        if: matrix.arch == 'x86_64'
+        run: |
+          wget -q https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool-x86_64.AppImage
+          sudo mv appimagetool-x86_64.AppImage /usr/local/bin/appimagetool
+      - name: install appimagetool (aarch64)
+        if: matrix.arch == 'aarch64'
+        run: |
+          wget -q https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-aarch64.AppImage
+          chmod +x appimagetool-aarch64.AppImage
+          sudo mv appimagetool-aarch64.AppImage /usr/local/bin/appimagetool
+      - name: install qemu-user-static (for aarch64)
+        if: matrix.arch == 'aarch64'
+        run: sudo apt-get install -y qemu-user-static
+      - name: version check
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          version=$(sed -n 's/^version = "(.*)"/\1/p' Cargo.toml | head -n 1)
+          if [ "${tag#v}" != "${version}" ]; then
+            echo "tag ${tag} does not match version ${version}"
+            exit 1
+          fi
+      - name: build binaries
+        run: cargo build --release --locked -p app-client -p core-relay --target ${{ matrix.target }}
+      - name: prepare payload
+        run: |
+          mkdir -p payload/usr/bin
+          mkdir -p payload/usr/share/applications
+          mkdir -p payload/usr/share/icons/hicolor/scalable/apps
+          mkdir -p payload/usr/share/doc/hush
+          mkdir -p payload/usr/share/metainfo
+          cp target/${{ matrix.target }}/release/app-client payload/usr/bin/hush
+          cp target/${{ matrix.target }}/release/core-relay payload/usr/bin/hush-relay
+          chmod +x payload/usr/bin/hush payload/usr/bin/hush-relay
+          cp LICENSE payload/usr/share/doc/hush/
+          cp README.md payload/usr/share/doc/hush/ 2>/dev/null || true
+          cp CHANGELOG.md payload/usr/share/doc/hush/ 2>/dev/null || true
+      - name: create desktop entry
+        run: |
+          cat > payload/usr/share/applications/hush.desktop <<'HEREDOC_EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=Hush
+          GenericName=Encrypted Video Calls
+          Comment=Private peer-to-peer video calls with end-to-end encryption
+          Exec=hush
+          Icon=hush
+          Terminal=false
+          Categories=Network;InstantMessaging;VideoConference;
+          Keywords=video;call;encrypted;privacy;p2p;webrtc;
+          StartupNotify=true
+          StartupWMClass=hush
+          HEREDOC_EOF
+      - name: create icon
+        run: |
+          cp landing/assets/logo/hush-app-icon.svg payload/usr/share/icons/hicolor/scalable/apps/hush.svg
+      - name: create metainfo
+        run: |
+          cat > payload/usr/share/metainfo/hush.metainfo.xml <<'HEREDOC_EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <component type="desktop-application">
+            <id>dev.hush.Hush</id>
+            <name>Hush</name>
+            <summary>Private peer-to-peer video calls</summary>
+            <description>
+              <p>Hush lets you talk to the people you choose, face to face, with nobody else listening in and nothing left behind.</p>
+              <p>There is no account to create. There is no password to remember. There is no call history, no recording, and no profile sitting on a server waiting to be looked at.</p>
+              <ul>
+                <li>End-to-end encrypted calls</li>
+                <li>No accounts, no phone numbers, no email required</li>
+                <li>Nothing stored - when everyone leaves, the call is gone</li>
+                <li>Open source and free for personal use</li>
+              </ul>
+            </description>
+            <url type="homepage">https://github.com/ayasya771/hush</url>
+            <url type="bugtracker">https://github.com/ayasya771/hush/issues</url>
+            <url type="help">https://github.com/ayasya771/hush#reporting-a-problem</url>
+            <project_license>LicenseRef-Hush-Personal-Use</project_license>
+            <launchable type="desktop-id">hush.desktop</launchable>
+            <provides>
+              <binary>hush</binary>
+              <binary>hush-relay</binary>
+            </provides>
+            <screenshots>
+              <screenshot type="default">
+                <image>https://raw.githubusercontent.com/ayasya771/hush/main/landing/preview-desktop.png</image>
+                <caption>Main call window</caption>
+              </screenshot>
+            </screenshots>
+            <releases>
+              <release version="${VERSION}" date="$(date +%Y-%m-%d)"/>
+            </releases>
+          </component>
+          HEREDOC_EOF
+      - name: create tar.gz
+        run: |
+          mkdir -p ${{ matrix.dist_dir }}
+          TAR_NAME="hush-${VERSION}-linux-${{ matrix.arch }}"
+          mkdir -p "$TAR_NAME"
+          cp -r payload/* "$TAR_NAME/"
+          cat > "$TAR_NAME/hush" <<'HEREDOC_EOF'
+          #!/usr/bin/env bash
+          DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+          export LD_LIBRARY_PATH="$DIR/lib:$LD_LIBRARY_PATH"
+          exec "$DIR/usr/bin/hush" "$@"
+          HEREDOC_EOF
+          chmod +x "$TAR_NAME/hush"
+          cat > "$TAR_NAME/hush-relay" <<'HEREDOC_EOF'
+          #!/usr/bin/env bash
+          DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+          export LD_LIBRARY_PATH="$DIR/lib:$LD_LIBRARY_PATH"
+          exec "$DIR/usr/bin/hush-relay" "$@"
+          HEREDOC_EOF
+          chmod +x "$TAR_NAME/hush-relay"
+          cp LICENSE "$TAR_NAME/"
+          cp README.md "$TAR_NAME/" 2>/dev/null || true
+          tar -czf "${{ matrix.dist_dir }}/$TAR_NAME.tar.gz" "$TAR_NAME"
+      - name: create AppImage
+        run: |
+          APPDIR="AppDir"
+          mkdir -p "$APPDIR/usr/bin"
+          mkdir -p "$APPDIR/usr/share/applications"
+          mkdir -p "$APPDIR/usr/share/icons/hicolor/scalable/apps"
+          mkdir -p "$APPDIR/usr/share/metainfo"
+          cp -r payload/* "$APPDIR/"
+          cat > "$APPDIR/AppRun" <<'HEREDOC_EOF'
+          #!/usr/bin/env bash
+          HERE="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+          export LD_LIBRARY_PATH="$HERE/usr/lib:$HERE/lib:$LD_LIBRARY_PATH"
+          export PATH="$HERE/usr/bin:$PATH"
+          exec "$HERE/usr/bin/hush" "$@"
+          HEREDOC_EOF
+          chmod +x "$APPDIR/AppRun"
+          cp "$APPDIR/usr/share/applications/hush.desktop" "$APPDIR/"
+          cp "$APPDIR/usr/share/icons/hicolor/scalable/apps/hush.svg" "$APPDIR/hush.svg"
+          ARCH=${{ matrix.appimage_arch }} appimagetool "$APPDIR" "${{ matrix.dist_dir }}/hush-${VERSION}-${{ matrix.arch }}.AppImage"
+      - name: create .deb
+        run: |
+          DEB_DIR="deb"
+          mkdir -p "$DEB_DIR/DEBIAN"
+          mkdir -p "$DEB_DIR/usr/bin"
+          mkdir -p "$DEB_DIR/usr/share/applications"
+          mkdir -p "$DEB_DIR/usr/share/icons/hicolor/scalable/apps"
+          mkdir -p "$DEB_DIR/usr/share/doc/hush"
+          mkdir -p "$DEB_DIR/usr/share/metainfo"
+          cp -r payload/* "$DEB_DIR/"
+          INSTALLED_SIZE=$(du -sk "$DEB_DIR" | cut -f1)
+          cat > "$DEB_DIR/DEBIAN/control" <<'HEREDOC_EOF'
+          Package: hush
+          Version: ${VERSION}
+          Architecture: ${{ matrix.deb_arch }}
+          Maintainer: Hush Developers <dev@hush.example>
+          Installed-Size: $INSTALLED_SIZE
+          Section: net
+          Priority: optional
+          Homepage: https://github.com/ayasya771/hush
+          Description: Private peer-to-peer video calls
+           Hush lets you talk to the people you choose, face to face, with nobody else
+           listening in and nothing left behind. No accounts, no phone numbers, no email
+           required. End-to-end encrypted. Nothing stored.
+          Depends: libc6 (>= 2.31), libglib2.0-0 (>= 2.64), libgtk-3-0 (>= 3.24), libwebkit2gtk-4.0-37 (>= 2.32), libayatana-appindicator3-1 (>= 0.5), libgdk-pixbuf-2.0-0 (>= 2.40), libasound2 (>= 1.2), libpulse0 (>= 14), libv4l-0 (>= 1.20), libudev1 (>= 245)
+          Recommends: gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav
+          HEREDOC_EOF
+          cat > "$DEB_DIR/DEBIAN/postinst" <<'HEREDOC_EOF'
+          #!/bin/bash
+          set -e
+          update-desktop-database /usr/share/applications 2>/dev/null || true
+          update-mime-database /usr/share/mime 2>/dev/null || true
+          gtk-update-icon-cache -f /usr/share/icons/hicolor 2>/dev/null || true
+          HEREDOC_EOF
+          chmod +x "$DEB_DIR/DEBIAN/postinst"
+          cat > "$DEB_DIR/DEBIAN/prerm" <<'HEREDOC_EOF'
+          #!/bin/bash
+          set -e
+          update-desktop-database /usr/share/applications 2>/dev/null || true
+          gtk-update-icon-cache -f /usr/share/icons/hicolor 2>/dev/null || true
+          HEREDOC_EOF
+          chmod +x "$DEB_DIR/DEBIAN/prerm"
+          dpkg-deb --build "$DEB_DIR" "${{ matrix.dist_dir }}/hush_${VERSION}-1_${{ matrix.deb_arch }}.deb"
+      - name: create .rpm
+        run: |
+          RPM_ROOT="rpmbuild"
+          mkdir -p "$RPM_ROOT"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
+          TAR_NAME="hush-${VERSION}-linux-${{ matrix.arch }}"
+          tar -czf "$RPM_ROOT/SOURCES/hush-${VERSION}.tar.gz" "$TAR_NAME"
+          cat > "$RPM_ROOT/SPECS/hush.spec" <<'HEREDOC_EOF'
+          Name:           hush
+          Version:        ${VERSION}
+          Release:        1%{?dist}
+          Summary:        Private peer-to-peer video calls
+          License:        LicenseRef-Hush-Personal-Use
+          URL:            https://github.com/ayasya771/hush
+          Source0:        %{name}-%{version}.tar.gz
+
+          BuildArch:      ${{ matrix.rpm_arch }}
+          Requires:       glibc >= 2.31, glib2 >= 2.64, gtk3 >= 3.24, webkit2gtk3 >= 2.32, libayatana-appindicator-gtk3 >= 0.5, gdk-pixbuf2 >= 2.40, alsa-lib >= 1.2, pulseaudio-libs >= 14, libv4l >= 1.20, systemd-libs >= 245
+          Recommends:     gstreamer1-plugins-base, gstreamer1-plugins-good, gstreamer1-plugins-bad-free, gstreamer1-libav
+
+          %description
+          Hush lets you talk to the people you choose, face to face, with nobody else
+          listening in and nothing left behind. There is no account to create. There is
+          no password to remember. There is no call history, no recording, and no profile
+          sitting on a server waiting to be looked at.
+
+          %prep
+          %setup -q -n %{name}-%{version}-linux-${{ matrix.arch }}
+
+          %build
+          # Nothing to build, binaries are pre-compiled
+
+          %install
+          rm -rf %{buildroot}
+          mkdir -p %{buildroot}/usr/bin
+          mkdir -p %{buildroot}/usr/share/applications
+          mkdir -p %{buildroot}/usr/share/icons/hicolor/scalable/apps
+          mkdir -p %{buildroot}/usr/share/doc/%{name}
+          mkdir -p %{buildroot}/usr/share/metainfo
+
+          cp usr/bin/* %{buildroot}/usr/bin/
+          cp usr/share/applications/* %{buildroot}/usr/share/applications/
+          cp usr/share/icons/hicolor/scalable/apps/* %{buildroot}/usr/share/icons/hicolor/scalable/apps/ 2>/dev/null || true
+          cp usr/share/doc/%{name}/* %{buildroot}/usr/share/doc/%{name}/ 2>/dev/null || true
+          cp usr/share/metainfo/* %{buildroot}/usr/share/metainfo/ 2>/dev/null || true
+
+          %post
+          update-desktop-database &>/dev/null || true
+          gtk-update-icon-cache -f /usr/share/icons/hicolor &>/dev/null || true
+
+          %postun
+          update-desktop-database &>/dev/null || true
+          gtk-update-icon-cache -f /usr/share/icons/hicolor &>/dev/null || true
+
+          %files
+          %license LICENSE
+          %doc README.md CHANGELOG.md
+          %{_bindir}/hush
+          %{_bindir}/hush-relay
+          %{_datadir}/applications/hush.desktop
+          %{_datadir}/icons/hicolor/scalable/apps/hush.svg
+          %{_datadir}/doc/%{name}/
+          %{_datadir}/metainfo/hush.metainfo.xml
+
+          %changelog
+          * $(date +"%a %b %d %Y") Hush Developers <dev@hush.example> - ${VERSION}-1
+          - Initial release
+          HEREDOC_EOF
+          rpmbuild --define "_topdir $RPM_ROOT" -bb "$RPM_ROOT/SPECS/hush.spec"
+          cp "$RPM_ROOT/RPMS/${{ matrix.rpm_arch }}/hush-${VERSION}-1"*.rpm ${{ matrix.dist_dir }}/
+      - name: generate checksums
+        run: |
+          cd ${{ matrix.dist_dir }}
+          sha256sum * > SHA256SUMS
+      - name: upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.dist_dir }}/*
+          if-no-files-found: error
+      - name: upload to release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v1
+        with:
+          files: ${{ matrix.dist_dir }}/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

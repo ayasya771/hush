@@ -3,7 +3,7 @@ mod limits;
 use core_crypto::{AttemptGuard, MICRO_SFU_HEADER_LEN, MicroSfuHeader};
 use core_net::chunk::{CHUNK_FRAME_TYPE, Chunk, Reassembler};
 use core_net::cookie::{COOKIE_FRAME_LEN, COOKIE_REQUEST_TYPE, CookieFrame, CookieJar};
-use core_net::relay_link::RELAY_COOKIE_SCOPE;
+use core_net::relay_link::{RELAY_COOKIE_SCOPE, relay_open, relay_seal};
 use core_net::{CONTROL_MAGIC, ControlSignal, PROTOCOL_VERSION, bind_relay_udp};
 use limits::{Limits, SourceGuards};
 use std::collections::HashMap;
@@ -14,6 +14,37 @@ const MEMBER_ALIVE_WINDOW: Duration = Duration::from_secs(12);
 const ROOM_IDLE_TTL: Duration = Duration::from_secs(18);
 const MAX_LIVE_SLOTS: usize = 4_096;
 const RELAY_VERSION: &str = env!("CARGO_PKG_VERSION");
+const RELAY_KEY_LEN: usize = 32;
+
+fn read_relay_key() -> Option<[u8; RELAY_KEY_LEN]> {
+    match std::env::var("HUSH_RELAY_KEY") {
+        Ok(value) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() { return None; }
+            let mut key = [0u8; RELAY_KEY_LEN];
+            let mut written = 0usize;
+            for chunk in trimmed.as_bytes().chunks(2) {
+                if written >= RELAY_KEY_LEN { break; }
+                let high = hex_nibble(chunk[0])?;
+                let low = hex_nibble(chunk[1])?;
+                key[written] = (high << 4) | low;
+                written += 1;
+            }
+            (written == RELAY_KEY_LEN).then_some(key)
+        }
+        Err(_) => None,
+    }
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
 
 struct MemberEntry {
     addr: SocketAddr,
@@ -149,21 +180,44 @@ fn main() -> std::io::Result<()> {
     let mut rooms: HashMap<u32, RoomState> = HashMap::new();
     let mut guards = SourceGuards::new(Limits::from_env());
     let jar = CookieJar::new(Instant::now()).map_err(|e| std::io::Error::other(e.to_string()))?;
+    let relay_key = read_relay_key();
+
+    if let Some(key) = &relay_key {
+        eprintln!(
+            "hush-relay authenticated key: {}",
+            key.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        );
+    }
+
     let mut reassembler = Reassembler::default();
     let mut buf = [0u8; 2048];
     let mut last_gc = Instant::now();
 
     loop {
         if let Ok((len, src)) = socket.recv_from(&mut buf) {
-            let packet = &buf[..len];
             let now = Instant::now();
+            let packet = if let Some(key) = &relay_key {
+                match relay_open(key, &buf[..len]) {
+                    Some(inner) => {
+                        let n = inner.len().min(buf.len());
+                        buf[..n].copy_from_slice(&inner[..n]);
+                        Some(&buf[..n])
+                    }
+                    None => None,
+                }
+            } else {
+                Some(&buf[..len])
+            };
+            let Some(packet) = packet else { continue };
+            let len = packet.len();
             if len >= 5 && packet[0..4] == CONTROL_MAGIC {
-                if let Some(message) = admit(&socket, &jar, &mut reassembler, src, packet, now)
+                if let Some(message) = admit(&socket, &relay_key, &jar, &mut reassembler, src, packet, now)
                     && let Ok(sig) = ControlSignal::decode(&message)
                 {
                     let canonical = sig.encode();
                     handle_control(
                         &socket,
+                        &relay_key,
                         src,
                         sig,
                         &mut slots,
@@ -226,7 +280,7 @@ fn main() -> std::io::Result<()> {
 }
 
 fn admit(
-    socket: &UdpSocket,
+    socket: &UdpSocket,    key: &Option<[u8; 32]>,
     jar: &CookieJar,
     reassembler: &mut Reassembler,
     src: SocketAddr,
@@ -245,6 +299,7 @@ fn admit(
             if packet.len() >= COOKIE_FRAME_LEN {
                 send_challenge(
                     socket,
+                    key,
                     jar,
                     src,
                     chunk.route.slot_id,
@@ -256,7 +311,7 @@ fn admit(
         }
         COOKIE_REQUEST_TYPE => {
             if let Ok(CookieFrame::Request { slot_id, sender_id }) = CookieFrame::decode(packet) {
-                send_challenge(socket, jar, src, slot_id, sender_id, now);
+                send_challenge(socket, key, jar, src, slot_id, sender_id, now);
             }
             None
         }
@@ -282,8 +337,22 @@ fn admit(
     }
 }
 
+fn send_authenticated(
+    socket: &UdpSocket,
+    key: &Option<[u8; 32]>,
+    dst: SocketAddr,
+    bytes: &[u8],
+) {
+    let payload = match key {
+        Some(key) => relay_seal(key, bytes),
+        None => bytes.to_vec(),
+    };
+    let _ = socket.send_to(&payload, dst);
+}
+
 fn send_challenge(
     socket: &UdpSocket,
+    key: &Option<[u8; 32]>,
     jar: &CookieJar,
     src: SocketAddr,
     slot_id: [u8; 8],
@@ -296,12 +365,14 @@ fn send_challenge(
         cookie: jar.issue(src, &RELAY_COOKIE_SCOPE, now),
     }
     .encode();
-    let _ = socket.send_to(&challenge, src);
+    send_authenticated(socket, key, src, &challenge);
 }
+
 
 #[allow(clippy::too_many_arguments)]
 fn handle_control(
     socket: &UdpSocket,
+    key: &Option<[u8; 32]>,
     src: SocketAddr,
     sig: ControlSignal,
     slots: &mut HashMap<[u8; 8], SlotEntry>,
@@ -330,7 +401,7 @@ fn handle_control(
                 .is_some_and(|existing| slot_is_alive(existing, rooms.get(&existing.room_id), now))
             {
                 let taken = ControlSignal::SlotTaken { slot_id }.encode();
-                let _ = socket.send_to(&taken, src);
+                let _ = send_authenticated(socket, key, src, &taken);
                 return;
             } else {
                 if slots.len() >= slot_cap {
@@ -384,12 +455,12 @@ fn handle_control(
                         version: entry.version,
                     }
                     .encode();
-                    let _ = socket.send_to(&update, src);
+                    let _ = send_authenticated(socket, key, src, &update);
                     return;
                 }
                 if entry.guard.check().is_err() {
                     let locked = ControlSignal::SlotLocked { slot_id }.encode();
-                    let _ = socket.send_to(&locked, src);
+                    let _ = send_authenticated(socket, key, src, &locked);
                     return;
                 }
                 if let Some(pending) = entry.pending_joiners.get(&sender_id)
@@ -405,7 +476,7 @@ fn handle_control(
                             seen_at: now,
                         },
                     );
-                    let _ = socket.send_to(raw, broker_addr);
+                    let _ = send_authenticated(socket, key, broker_addr, raw);
                     return;
                 }
                 let prev_broker = entry
@@ -416,7 +487,7 @@ fn handle_control(
                     pick_alive_broker(entry, rooms.get(&entry.room_id), src, prev_broker, now)
                 else {
                     let expired = ControlSignal::SlotExpired { slot_id }.encode();
-                    let _ = socket.send_to(&expired, src);
+                    let _ = send_authenticated(socket, key, src, &expired);
                     slots.remove(&slot_id);
                     return;
                 };
@@ -430,10 +501,10 @@ fn handle_control(
                         seen_at: now,
                     },
                 );
-                let _ = socket.send_to(raw, broker_addr);
+                let _ = send_authenticated(socket, key, broker_addr, raw);
             } else {
                 let expired = ControlSignal::SlotExpired { slot_id }.encode();
-                let _ = socket.send_to(&expired, src);
+                let _ = send_authenticated(socket, key, src, &expired);
             }
         }
         ControlSignal::Spake2Reply {
@@ -444,7 +515,7 @@ fn handle_control(
                 && src == pending.broker_addr
             {
                 pending.broker_answered = true;
-                let _ = socket.send_to(raw, pending.joiner_addr);
+                let _ = send_authenticated(socket, key, pending.joiner_addr, raw);
             }
         }
         ControlSignal::KeyConfirm {
@@ -455,7 +526,7 @@ fn handle_control(
                 && pending.broker_answered
                 && src == pending.joiner_addr
             {
-                let _ = socket.send_to(raw, pending.broker_addr);
+                let _ = send_authenticated(socket, key, pending.broker_addr, raw);
             }
         }
         ControlSignal::HostConfirm {
@@ -485,7 +556,7 @@ fn handle_control(
                     },
                 );
                 room.last_active = now;
-                let _ = socket.send_to(raw, joiner_addr);
+                let _ = send_authenticated(socket, key, joiner_addr, raw);
             }
         }
         ControlSignal::AuthFailed { slot_id, sender_id } => {
@@ -498,7 +569,7 @@ fn handle_control(
                 entry.pending_joiners.remove(&sender_id);
                 if entry.guard.record_failure().is_err() {
                     let locked = ControlSignal::SlotLocked { slot_id }.encode();
-                    let _ = socket.send_to(&locked, joiner_addr);
+                    let _ = send_authenticated(socket, key, joiner_addr, &locked);
                 }
             }
         }
@@ -511,7 +582,7 @@ fn handle_control(
             {
                 let joiner_addr = pending.joiner_addr;
                 entry.pending_joiners.remove(&sender_id);
-                let _ = socket.send_to(raw, joiner_addr);
+                let _ = send_authenticated(socket, key, joiner_addr, raw);
             }
         }
         ControlSignal::BurnSlot { slot_id } => {
@@ -536,7 +607,7 @@ fn handle_control(
             };
             if entry.guard.check().is_err() {
                 let locked = ControlSignal::SlotLocked { slot_id }.encode();
-                let _ = socket.send_to(&locked, src);
+                let _ = send_authenticated(socket, key, src, &locked);
                 return;
             }
             if let Some(pending) = entry.pending_joiners.get(&sender_id)
@@ -552,7 +623,7 @@ fn handle_control(
                         seen_at: now,
                     },
                 );
-                let _ = socket.send_to(raw, broker_addr);
+                let _ = send_authenticated(socket, key, broker_addr, raw);
                 return;
             }
             let prev_broker = entry
@@ -563,7 +634,7 @@ fn handle_control(
                 pick_alive_broker(entry, rooms.get(&entry.room_id), src, prev_broker, now)
             else {
                 let expired = ControlSignal::SlotExpired { slot_id }.encode();
-                let _ = socket.send_to(&expired, src);
+                let _ = send_authenticated(socket, key, src, &expired);
                 slots.remove(&slot_id);
                 return;
             };
@@ -576,7 +647,7 @@ fn handle_control(
                     seen_at: now,
                 },
             );
-            let _ = socket.send_to(raw, broker_addr);
+            let _ = send_authenticated(socket, key, broker_addr, raw);
         }
         ControlSignal::PakeResp {
             slot_id,
@@ -588,7 +659,7 @@ fn handle_control(
                 && src == pending.broker_addr
             {
                 pending.broker_answered = true;
-                let _ = socket.send_to(raw, pending.joiner_addr);
+                let _ = send_authenticated(socket, key, pending.joiner_addr, raw);
             }
         }
         ControlSignal::Welcome {
@@ -618,7 +689,7 @@ fn handle_control(
                     },
                 );
                 room.last_active = now;
-                let _ = socket.send_to(raw, joiner_addr);
+                let _ = send_authenticated(socket, key, joiner_addr, raw);
             }
         }
         ControlSignal::PakeFin {
@@ -632,7 +703,7 @@ fn handle_control(
                 && pending.broker_answered
                 && src == pending.joiner_addr
             {
-                let _ = socket.send_to(raw, pending.broker_addr);
+                let _ = send_authenticated(socket, key, pending.broker_addr, raw);
             }
         }
         ControlSignal::Commit {
@@ -648,7 +719,7 @@ fn handle_control(
                     if member_id != sender_id
                         && now.duration_since(member.last_seen) < Duration::from_secs(15)
                     {
-                        let _ = socket.send_to(raw, member.addr);
+                        let _ = send_authenticated(socket, key, member.addr, raw);
                     }
                 }
             }
@@ -665,7 +736,7 @@ fn handle_control(
                     if member_id != sender_id
                         && now.duration_since(member.last_seen) < Duration::from_secs(15)
                     {
-                        let _ = socket.send_to(raw, member.addr);
+                        let _ = send_authenticated(socket, key, member.addr, raw);
                     }
                 }
             }
@@ -739,7 +810,9 @@ mod tests {
             let raw = sig.encode();
             handle_control(
                 &relay,
+                &None,
                 outsider_addr,
+                &None,
                 sig,
                 &mut slots,
                 &mut rooms,
@@ -763,7 +836,9 @@ mod tests {
         let raw = valid.encode();
         handle_control(
             &relay,
+                &None,
             host_addr,
+                &None,
             valid,
             &mut slots,
             &mut rooms,
@@ -775,4 +850,4 @@ mod tests {
         let (n, _) = peer.recv_from(&mut buf).unwrap();
         assert_eq!(&buf[..n], raw.as_slice());
     }
-}
+}
