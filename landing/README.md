@@ -3,6 +3,8 @@
 A static, zero-build landing page for hush, set in the Edition VI identity system
 (*The door, with the Seal for its knob*): warm paper, ink, one seal-green knob, Bodoni Moda,
 Manrope and IBM Plex Mono. The page is flat by design — no shadows, glows, glass or gradients.
+Light is the default; a sun/moon toggle in the top-right corner switches to the night ground and
+remembers that choice on the next visit.
 
 ![hush landing page — desktop preview](preview-desktop.png)
 
@@ -20,15 +22,16 @@ Then open <http://127.0.0.1:8787/>. There is no build step, framework, analytics
 
 | Section | Job |
 | --- | --- |
-| Hero | Signature, **Private calls. Nothing kept.**, the short subtitle `Encrypted video calls on Windows, Linux, ChromeOS and Android. One code. No accounts. No history.`, a Windows download chooser link, a Linux/ChromeOS link, a direct Android download, and a small release rail. |
+| Hero | Signature, **Private calls. Nothing kept.**, the short subtitle `Private video calls without the clutter. No accounts, no chat, no feed. Just you and your loved ones.`, one centred **Download** button that jumps to the download section, and a small release rail. |
 | 01 · The room | Three steps (open hush, share the code, join), the "when everyone leaves" line, a Verify reminder, and a drawn lobby plate. |
 | 02 · What stays in the room | The limit first, four privacy facts with small print on the relay and the local profile, the app-icon plate, and Plain limits with a link to the security policy. |
 | 03 · Download | The v1.0.0 artifacts with real sizes, licence note, checksums, project link, and Good-to-know notes. |
 | Footer | On-seal signature, section links, relay guide, GitHub, licence, security policy, copyright, release line and Back to top. It sits outside `<main>` so it is exposed as a `contentinfo` landmark. |
 
 The page is deliberately short: no feature grid, FAQ, pricing, testimonials, stock photography or
-invented social proof. The only interaction beyond links is the restrained scroll reveal, hover/focus
-states and smooth scrolling (all disabled under `prefers-reduced-motion`).
+invented social proof. Its interactions are the light/dark toggle, a scroll-triggered fade for section
+heads, steps, facts, download rows and footer blocks, hover/focus states and smooth scrolling (motion
+is disabled under `prefers-reduced-motion`).
 
 ## Files
 
@@ -36,9 +39,9 @@ states and smooth scrolling (all disabled under `prefers-reduced-motion`).
 | --- | --- |
 | `index.html` | Semantic page; all copy and metadata. |
 | `styles.css` | Design tokens, layout, responsive rules, motion. |
-| `main.js` | IntersectionObserver reveal only; content is visible without JavaScript. |
+| `main.js` | Light/dark toggle (light default, choice saved only on click) and the IntersectionObserver fade for content blocks. With JavaScript off or reduced motion on, all content is visible. |
 | `site.webmanifest` | App name, colours and local icon paths. |
-| `assets/logo/` | The five logo files used: signature small, medium and large, signature on seal, and the app icon. All are the supplied kit SVGs, unmodified. |
+| `assets/logo/` | The five kit SVGs used as the source for the inline logo sprite: signature small, medium and large, signature on seal, and the app icon. |
 | `assets/fonts/` | WOFF2 subsets: Bodoni Moda roman + italic, Manrope, IBM Plex Mono 400/500, plus the three SIL OFL licence files. |
 | `assets/favicon/` | Favicon, Apple touch icon and manifest icons from the kit. |
 | `assets/og-image.png` | 1200 × 630 social card, built from the page's own type and palette. |
@@ -59,8 +62,9 @@ states and smooth scrolling (all disabled under `prefers-reduced-motion`).
   `index.html` and is covered by the same SIL OFL licence.
 - **Logo usage.** Header: small signature at 28 px. Hero: large signature from 900 px wide, medium
   below it. Lobby plate: small signature. Footer: signature on seal. Plate: primary seal-green app
-  icon. Clear space and "one door per lockup" rules are kept; no logo is recoloured, outlined or
-  shadowed.
+  icon. Clear space and "one door per lockup" rules are kept. The wordmarks are inline SVGs whose ink
+  and seal-knob fills follow the active theme; the app icon keeps its seal-green tile and paper mark
+  so it stays legible on both grounds. No logo is outlined, shadowed or stretched.
 - **What is drawn vs. captured.** The lobby plate (Fig. 01) and door plate (Fig. 02) are HTML/CSS
   illustrations built from the current app's palette and labels, not screenshots. The lobby's footer
   reads `NO ACCOUNTS · NO HISTORY · V1.0.0`; the shipped app's footer says `NO LOGS`, which is
@@ -69,7 +73,7 @@ states and smooth scrolling (all disabled under `prefers-reduced-motion`).
 
 ## Downloads
 
-`landing/downloads/` contains exact copies of the local v1.0.0 builds:
+`landing/downloads/` is where the page's v1.0.0 artifacts live:
 
 | File | Size | Notes |
 | --- | --- | --- |
@@ -82,13 +86,15 @@ states and smooth scrolling (all disabled under `prefers-reduced-motion`).
 | `hush_1.0.0-1_amd64.deb` | ~25 MB | Debian/Ubuntu/Fedora (installed) |
 
 All links are relative, so the page and `downloads/` must be deployed together (or the hrefs updated).
-`SHA256SUMS.txt` was recomputed from the files and matches all four. Do **not** use
+`SHA256SUMS.txt` was recomputed from the files present and matches the three Windows installers and
+the Android APK. The Linux/ChromeOS rows point at files produced by `scripts/build-linux-package.sh`;
+copy those artifacts into `downloads/` and add their hashes before publishing. Do **not** use
 `dist/android/hush-app.apk.sha256`: it is stale. The repository currently has no GitHub Release or tag
 and the workflow attaches artifacts to Actions runs only, so the page does not link to a Releases page.
 When a release is published, point the rows at the release assets and update the README/rail if needed.
 Note that the repository's root `.gitignore` excludes `*.exe` and `*.apk`; if you deploy from a git
 checkout, add the downloads to the deploy bundle explicitly (or host them separately and update the
-five download hrefs).
+seven download hrefs).
 
 Expectations stated on the page: Windows installers are per-user and unsigned (SmartScreen may warn);
 Android is sideloaded and asks for install and camera/microphone permission; screen sharing is available on Windows and Linux (Wayland/X11);
@@ -103,7 +109,7 @@ or serve it from a subpath. Before sharing publicly:
    and add `og:url` / a canonical link once the final domain is known.
 2. Keep `downloads/` alongside the page and serve the installers/APK with `Content-Disposition:
    attachment` if the host does not honour the `download` attribute.
-3. If releases move to GitHub Releases or another host, update the hero and row hrefs and the copy about
+3. If releases move to GitHub Releases or another host, update the download-row hrefs and the copy about
    hosting. Do not claim a release exists until assets are attached.
 4. Re-run the checks below after any copy or layout change.
 
@@ -127,17 +133,24 @@ The social card's source is not shipped; it was rendered at 1200 × 630 from the
 
 ## Checks run
 
-- **Layout:** 1920, 1440, 1200, 1025, 1024, 900, 768, 719, 560, 390, 360 and 320 px — no horizontal
-  overflow; screenshots reviewed at desktop, tablet, 390 px, 320 px and 1920 px.
-- **Accessibility:** axe-core (WCAG 2.0/2.1/2.2 A/AA + best practice) — zero violations at all widths;
-  keyboard tab order, visible focus rings on every ground, skip link, semantic landmarks/headings,
+- **Layout:** 1920, 1440, 1200, 1024, 900, 768, 719, 560, 390, 360 and 320 px in both themes — no
+  horizontal overflow; nav stays centred, the theme toggle stays on the right edge, and only one hero
+  logo is rendered. Screenshots reviewed at desktop, mobile 390 px and 320 px.
+- **Motion:** all 29 reveal targets start hidden below the fold and reach `is-in` after scrolling;
+  hero blocks use the initial rise; reduced motion shows everything immediately.
+- **Theme:** light is the default even when the OS prefers dark. Clicking the toggle flips theme,
+  `aria-label`, `aria-pressed` and `theme-color`; an explicit dark choice survives reload and clearing
+  it returns to light.
+- **Accessibility:** prior axe-core audit (WCAG 2.0/2.1/2.2 A/AA + best practice) reported zero
+  violations at all widths; re-run it after future copy or layout edits. Keyboard tab order, visible
+  focus rings on every ground, skip link, semantic landmarks/headings,
   contentinfo footer landmark, 40 px footer-link hit areas, decorative art hidden from the accessibility
   tree, alt text for the signature, reduced-motion path. Verification numbers and caveats use readable
   body sizes; mono is reserved for labels and data.
-- **Behaviour:** no-JS (all content visible), reduced motion (no reveal/animation), file:// preview
-  (fonts + figures load, no console errors), local download links (200, byte sizes match), SHA-256
-  checksums, internal anchors, external links (GitHub repo, licence, relay guide in
-  `DEPLOYMENT.md`, security policy).
+- **Behaviour:** no-JS (all content visible because JS adds the reveal classes), reduced motion,
+  file:// preview, the hero Download button lands on `#download` at the 24 px scroll offset, Windows
+  and Android download links return 200, SHA-256 checksums, internal anchors and
+  external links (GitHub repo, licence, relay guide in `DEPLOYMENT.md`, security policy).
 - **Assets:** all local images and fonts load; fonts are small (about 85 KB total); no external requests.
 
 ## Credits

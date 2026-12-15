@@ -21,17 +21,6 @@ RequestExecutionLevel user
 !define MUI_FINISHPAGE_RUN_FUNCTION LaunchApp
 !define MUI_FINISHPAGE_RUN_TEXT "Launch ${APP_NAME}"
 
-!define DARK_HEADER "assets\installer-header-dark.bmp"
-!define LIGHT_HEADER "assets\installer-header.bmp"
-!define DARK_WELCOME "assets\installer-welcome-dark.bmp"
-!define LIGHT_WELCOME "assets\installer-welcome.bmp"
-
-!macro DetectTheme
-  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" "AppsUseLightTheme"
-  StrCmp $0 "1" 0 +2
-  StrCpy $DARK_MODE 1
-!macroend
-
 !ifndef ARCH
   !error ARCH is required
 !endif
@@ -67,13 +56,18 @@ VIAddVersionKey "LegalCopyright" "${APP_PUBLISHER}"
 !insertmacro MUI_LANGUAGE "English"
 
 Function .onInit
-  !insertmacro DetectTheme
-  StrCmp $DARK_MODE 1 0 +3
-  !define MUI_HEADERIMAGE_BITMAP "${LIGHT_HEADER}"
-  !define MUI_WELCOMEFINISHPAGE_BITMAP "${LIGHT_WELCOME}"
+  InitPluginsDir
+  File /oname=$PLUGINSDIR\installer-header.bmp "assets\installer-header.bmp"
+  File /oname=$PLUGINSDIR\installer-header-dark.bmp "assets\installer-header-dark.bmp"
+  File /oname=$PLUGINSDIR\installer-welcome.bmp "assets\installer-welcome.bmp"
+  File /oname=$PLUGINSDIR\installer-welcome-dark.bmp "assets\installer-welcome-dark.bmp"
+  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" "AppsUseLightTheme"
+  StrCmp $0 "1" 0 +2
+  SetBrandingImage /RESIZETOFIT "$PLUGINSDIR\installer-header-dark.bmp"
+  SetBrandingImage /RESIZETOFIT "$PLUGINSDIR\installer-welcome-dark.bmp"
   Goto +2
-  !define MUI_HEADERIMAGE_BITMAP "${DARK_HEADER}"
-  !define MUI_WELCOMEFINISHPAGE_BITMAP "${DARK_WELCOME}"
+  SetBrandingImage /RESIZETOFIT "$PLUGINSDIR\installer-header.bmp"
+  SetBrandingImage /RESIZETOFIT "$PLUGINSDIR\installer-welcome.bmp"
 FunctionEnd
 
 Function LaunchApp
@@ -96,8 +90,8 @@ Section "hush" SecCore
   WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "${APP_PUBLISHER}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\hush.ico"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" "$\"$INSTDIR\Uninstall hush.exe$\""
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "QuietUninstallString" "$\"$INSTDIR\Uninstall hush.exe$\" /S"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" "$"$"INSTDIR\Uninstall hush.exe$"$""
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "QuietUninstallString" "$"$"INSTDIR\Uninstall hush.exe$"$" /S"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "NoModify" "1"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "NoRepair" "1"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "HushArchitecture" "${ARCH}"

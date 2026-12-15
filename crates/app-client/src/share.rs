@@ -1,4 +1,4 @@
-use std::sync::{OnceLock, Mutex};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const SHARE_ROTATE_INTERVAL: Duration = Duration::from_secs(300);
@@ -30,7 +30,11 @@ pub fn generate_share_url(code: &str) -> String {
 
 #[allow(dead_code)]
 pub fn get_current_share_url() -> Option<String> {
-    CURRENT_SHARE_URL.lock().unwrap().as_ref().map(|(u, _)| u.clone())
+    CURRENT_SHARE_URL
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|(u, _)| u.clone())
 }
 
 #[allow(dead_code)]
@@ -43,24 +47,84 @@ pub fn rotate_share_url(code: &str) -> String {
 
 #[cfg(target_os = "android")]
 fn android_share(title: &str, text: &str) -> bool {
-    use jni::JavaVM;
     use android_activity::AndroidApp;
-    let Some(app) = AndroidApp::get_instance() else { return false };
+    use jni::JavaVM;
+    let Some(app) = AndroidApp::get_instance() else {
+        return false;
+    };
     let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr() as _) };
-    let Ok(mut env) = vm.attach_current_thread() else { return false };
+    let Ok(mut env) = vm.attach_current_thread() else {
+        return false;
+    };
     let activity = app.activity_as_ptr();
-    let title_j = match env.new_string(title) { Ok(s) => s, Err(_) => return false };
-    let text_j = match env.new_string(text) { Ok(s) => s, Err(_) => return false };
-    let intent_class = match env.find_class("android/content/Intent") { Ok(c) => c, Err(_) => return false };
-    let send_action = match env.get_static_field(intent_class, "ACTION_SEND", "Ljava/lang/String;") { Ok(f) => f.l().ok(), Err(_) => return false }.flatten();
+    let title_j = match env.new_string(title) {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    let text_j = match env.new_string(text) {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    let intent_class = match env.find_class("android/content/Intent") {
+        Ok(c) => c,
+        Err(_) => return false,
+    };
+    let send_action = match env.get_static_field(intent_class, "ACTION_SEND", "Ljava/lang/String;")
+    {
+        Ok(f) => f.l().ok(),
+        Err(_) => return false,
+    }
+    .flatten();
     let send_action = send_action?;
-    let intent = match env.new_object("android/content/Intent", "(Ljava/lang/String;)V", &[(&send_action).into()]) { Ok(o) => o, Err(_) => return false };
-    let _ = env.call_method(&intent, "setType", "(Ljava/lang/String;)Landroid/content/Intent;", &[(&env.new_string("text/plain").ok()?).into()]);
-    let _ = env.call_method(&intent, "putExtra", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;", &[(&env.new_string("android.intent.extra.SUBJECT").ok()?).into(), (&title_j).into()]);
-    let _ = env.call_method(&intent, "putExtra", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;", &[(&env.new_string("android.intent.extra.TEXT").ok()?).into(), (&text_j).into()]);
-    let chooser = match env.call_static_method("android/content/Intent", "createChooser", "(Landroid/content/Intent;Ljava/lang/CharSequence;)Landroid/content/Intent;", &[(&intent).into(), (&title_j).into()]) { Ok(c) => c.l().ok(), Err(_) => return false }.flatten();
+    let intent = match env.new_object(
+        "android/content/Intent",
+        "(Ljava/lang/String;)V",
+        &[(&send_action).into()],
+    ) {
+        Ok(o) => o,
+        Err(_) => return false,
+    };
+    let _ = env.call_method(
+        &intent,
+        "setType",
+        "(Ljava/lang/String;)Landroid/content/Intent;",
+        &[(&env.new_string("text/plain").ok()?).into()],
+    );
+    let _ = env.call_method(
+        &intent,
+        "putExtra",
+        "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
+        &[
+            (&env.new_string("android.intent.extra.SUBJECT").ok()?).into(),
+            (&title_j).into(),
+        ],
+    );
+    let _ = env.call_method(
+        &intent,
+        "putExtra",
+        "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
+        &[
+            (&env.new_string("android.intent.extra.TEXT").ok()?).into(),
+            (&text_j).into(),
+        ],
+    );
+    let chooser = match env.call_static_method(
+        "android/content/Intent",
+        "createChooser",
+        "(Landroid/content/Intent;Ljava/lang/CharSequence;)Landroid/content/Intent;",
+        &[(&intent).into(), (&title_j).into()],
+    ) {
+        Ok(c) => c.l().ok(),
+        Err(_) => return false,
+    }
+    .flatten();
     let chooser = chooser?;
-    let _ = env.call_method(activity, "startActivity", "(Landroid/content/Intent;)V", &[(&chooser).into()]);
+    let _ = env.call_method(
+        activity,
+        "startActivity",
+        "(Landroid/content/Intent;)V",
+        &[(&chooser).into()],
+    );
     true
 }
 
@@ -80,26 +144,44 @@ fn windows_share(title: &str, text: &str) -> bool {
         title.replace("'", "''"),
         text.replace("'", "''")
     );
-    Command::new("powershell").args(["-NoProfile", "-Command", &script]).status().is_ok_and(|s| s.success())
+    Command::new("powershell")
+        .args(["-NoProfile", "-Command", &script])
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 #[cfg(all(target_os = "linux", not(target_os = "android")))]
 fn linux_share(title: &str, text: &str) -> bool {
     use std::process::Command;
-    let combined = format!("{}
+    let combined = format!(
+        "{}
 
-{}", title, text);
-    Command::new("sh").args(["-c", &format!("echo {} | xclip -selection clipboard", combined)]).status().is_ok_and(|s| s.success())
+{}",
+        title, text
+    );
+    Command::new("sh")
+        .args([
+            "-c",
+            &format!("echo {} | xclip -selection clipboard", combined),
+        ])
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 #[cfg(target_os = "android")]
-pub fn install_sharer() { set_sharer(android_share); }
+pub fn install_sharer() {
+    set_sharer(android_share);
+}
 
 #[cfg(target_os = "windows")]
-pub fn install_sharer() { set_sharer(windows_share); }
+pub fn install_sharer() {
+    set_sharer(windows_share);
+}
 
 #[cfg(all(target_os = "linux", not(target_os = "android")))]
-pub fn install_sharer() { set_sharer(linux_share); }
+pub fn install_sharer() {
+    set_sharer(linux_share);
+}
 
 #[cfg(not(any(target_os = "android", target_os = "windows", target_os = "linux")))]
 pub fn install_sharer() {}

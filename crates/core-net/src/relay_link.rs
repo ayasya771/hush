@@ -5,6 +5,7 @@ use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use crate::chunk::{COOKIE_LEN, Route, split_message};
 use crate::cookie::CookieFrame;
 use crate::{ControlSignal, NetError};
+use getrandom;
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -14,6 +15,7 @@ pub const RELAY_RESEND_WINDOW: Duration = Duration::from_secs(10);
 pub const RELAY_RECENT_MESSAGES: usize = 16;
 pub const RELAY_COOKIE_SCOPE: [u8; 8] = [0u8; 8];
 
+/// Length of the ChaCha20-Poly1305 nonce prepended to a sealed relay envelope.
 pub const RELAY_NONCE_LEN: usize = 12;
 
 struct Sent {
@@ -164,6 +166,7 @@ impl RelayLink {
         self.recent.retain(|sent| now.saturating_duration_since(sent.sent_at) <= RELAY_RESEND_WINDOW);
     }
 }
+
 pub fn relay_seal(key: &[u8; 32], plaintext: &[u8]) -> Vec<u8> {
     let mut nonce = [0u8; RELAY_NONCE_LEN];
     getrandom::fill(&mut nonce).expect("relay envelope nonce");
@@ -182,4 +185,87 @@ pub fn relay_open(key: &[u8; 32], envelope: &[u8]) -> Option<Vec<u8>> {
     ChaCha20Poly1305::new(Key::from_slice(key))
         .decrypt(Nonce::from_slice(nonce), Payload { msg: ciphertext, aad: &[] })
         .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_key() -> [u8; 32] {
+        [0x42u8; 32]
+    }
+
+    fn wrong_key() -> [u8; 32] {
+        [0x7fu8; 32]
+    }
+
+    #[test]
+    fn seal_and_open_round_trip_with_same_key() {
+        let key = test_key();
+        let plaintext = b"authenticated relay control frame";
+        let sealed = relay_seal(&key, plaintext);
+        assert!(sealed.len() > plaintext.len(), "sealed envelope includes nonce");
+        let opened = relay_open(&key, &sealed).expect("sealed envelope opens with same key");
+        assert_eq!(&opened, plaintext);
+    }
+
+    #[test]
+    fn wrong_key_cannot_open_sealed_envelope() {
+        let key = test_key();
+        let bad = wrong_key();
+        let plaintext = b"secret control data";
+        let sealed = relay_seal(&key, plaintext);
+        assert!(relay_open(&bad, &sealed).is_none(), "wrong key must not open");
+    }
+
+    #[test]
+    fn truncated_envelope_is_rejected() {
+        let key = test_key();
+        let sealed = relay_seal(&key, b"data");
+        let truncated = &sealed[..sealed.len() - 1];
+        assert!(relay_open(&key, truncated).is_none(), "truncated envelope is rejected");
+    }
+
+    #[test]
+    fn empty_payload_seals_and_opens() {
+        let key = test_key();
+        let sealed = relay_seal(&key, &[]);
+        let opened = relay_open(&key, &sealed).expect("empty payload opens");
+        assert_eq!(&opened, &[]);
+    }
+
+    #[test]
+    fn legacy_link_passes_data_through_unsealed() {
+        let link = RelayLink::new("127.0.0.1:3478".parse().unwrap(), 1);
+        assert_eq!(link.key(), None);
+        let data = b"plaintext control frame";
+        assert_eq!(link.open_inbound(data).as_deref(), Ok(data));
+    }
+
+    #[test]
+    fn authenticated_link_seals_outbound_datagrams() {
+        let key = test_key();
+        let mut link = RelayLink::new_with_key("127.0.0.1:3478".parse().unwrap(), 1, key);
+        assert_eq!(link.key(), Some(key));
+        let signal = ControlSignal::BurnSlot { slot_id: [0x11; 8] };
+        let datagrams = link.datagrams(&signal, Instant::now()).expect("datagrams produced");
+        assert!(!datagrams.is_empty());
+        for dg in &datagrams {
+            let opened = link.open_inbound(dg).expect("outbound datagram opens with link key");
+            assert!(opened.len() > 0, "opened datagram non-empty");
+        }
+    }
+
+    #[test]
+    fn legacy_datagrams_pass_through_unchanged() {
+        let mut link = RelayLink::new("127.0.0.1:3478".parse().unwrap(), 1);
+        assert_eq!(link.key(), None);
+        let signal = ControlSignal::BurnSlot { slot_id: [0x22; 8] };
+        let datagrams = link.datagrams(&signal, Instant::now()).expect("datagrams produced");
+        assert_eq!(datagrams.len(), 1);
+        assert_eq!(&datagrams[0][..4], &crate::CONTROL_MAGIC);
+        let chunk = crate::chunk::Chunk::decode(&datagrams[0]).expect("chunk decodes");
+        let decoded = crate::ControlSignal::decode(&chunk.payload).expect("signal decodes");
+        assert_eq!(decoded, signal);
+    }
 }

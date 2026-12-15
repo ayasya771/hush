@@ -1,0 +1,17 @@
+# Normalize all text files to LF in the repository. On checkout, Git
+# converts them back to platform-native line endings (CRLF on Windows),
+# so "LF will be replaced by CRLF" warnings stop appearing and everyone
+# gets consistent line endings no matter their operating system.
+* text=auto
+
+# Explicitly force LF for shell scripts so they stay portable
+*.sh text eol=lf
+*.bash text eol=lf
+
+# Never apply line-ending conversion to binary files
+*.png binary
+*.bmp binary
+*.ico binary
+*.apk binary
+*.exe binary
+*.dll binary

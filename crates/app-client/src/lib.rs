@@ -30,7 +30,7 @@ use core_media::{
 use core_net::chunk::{CHUNK_FRAME_TYPE, Chunk, Reassembler, Route, split_message};
 use core_net::cookie::COOKIE_CHALLENGE_TYPE;
 use core_net::hushv3::HUSH_BROADCAST;
-use core_net::relay_link::{RelayLink, route_slot};
+use core_net::relay_link::{RelayLink, route_slot, relay_open};
 use core_net::{
     CONTROL_MAGIC, ControlSignal, LAN_DISCOVERY_PORT, LAN_MULTICAST_ADDR, MeetingSession,
     NetProfile, NetworkImpairment, PROTOCOL_VERSION, QualityTier, ReceiverTelemetry, RxLinkMonitor,
@@ -143,6 +143,37 @@ fn resolve_relay_addr() -> Result<SocketAddr, String> {
         Err(_) => Ok(default),
     }
 }
+
+fn read_relay_key() -> Option<[u8; 32]> {
+    match std::env::var("HUSH_RELAY_KEY") {
+        Ok(value) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() { return None; }
+            if trimmed.len() % 2 != 0 { return None; }
+            let mut key = [0u8; 32];
+            let mut written = 0usize;
+            for chunk in trimmed.as_bytes().chunks(2) {
+                if written >= 32 { break; }
+                let high = hex_nibble(chunk[0])?;
+                let low = hex_nibble(chunk[1])?;
+                key[written] = (high << 4) | low;
+                written += 1;
+            }
+            (written == 32).then_some(key)
+        }
+        Err(_) => None,
+    }
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
 
 fn emit(lines: &[&str]) {
     use std::io::Write;
@@ -431,6 +462,7 @@ struct ActiveRuntime {
     join_started_at: Option<Instant>,
     relay_expired_at: Option<Instant>,
     join_retried: bool,
+    relay_key: Option<[u8; 32]>,
     callback_attempts: u32,
     last_callback_at: Option<Instant>,
     audio: Option<LockFreeAudioEngine>,
@@ -1884,11 +1916,16 @@ pub fn run() -> Result<(), slint::PlatformError> {
             let Ok(mut v3) = HushMeeting::new(sender_id) else {
                 return;
             };
+            let relay_key = read_relay_key();
+            let relay_link = RefCell::new(match &relay_key {
+                Some(key) => RelayLink::new_with_key(relay_addr, sender_id, *key),
+                None => RelayLink::new(relay_addr, sender_id),
+            });
+
             if v3.create_group().is_err() {
                 return;
             }
 
-            let relay_link = RefCell::new(RelayLink::new(relay_addr, sender_id));
             if let Some(slot_id) = session.initial_slot_id() {
                 let reg = ControlSignal::RegisterSlot {
                     slot_id,
@@ -1958,6 +1995,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 audio: Some(LockFreeAudioEngine::start(Arc::clone(&mic_flag))),
                 opus_enc,
                 voice_bundler: VoicePacketBundler::new(),
+                relay_key,
                 opus_decs: HashMap::new(),
                 voice_unpackers: HashMap::new(),
                 active_audio_profile: AudioCodecProfile::select(2_400, 0),
@@ -2139,7 +2177,11 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 payload: msg1,
             }
             .encode();
-            let relay_link = RefCell::new(RelayLink::new(relay_addr, sender_id));
+            let relay_key = read_relay_key();
+            let relay_link = RefCell::new(match &relay_key {
+                Some(key) => RelayLink::new_with_key(relay_addr, sender_id, *key),
+                None => RelayLink::new(relay_addr, sender_id),
+            });
             send_join_everywhere(&socket, &relay_link, &join_msg);
 
             mic_flag.store(false, Ordering::Relaxed);
@@ -2180,6 +2222,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 join_started_at: Some(now),
                 relay_expired_at: None,
                 join_retried: false,
+                relay_key,
                 callback_attempts: 0,
                 last_callback_at: None,
                 audio: None,
@@ -2705,6 +2748,13 @@ pub fn run() -> Result<(), slint::PlatformError> {
             rt.control_reassembler.expire(now);
             let mut decoded_audio_frames: Vec<[f32; VOICE_FRAME_SAMPLES]> = Vec::new();
             for (pkt, src) in incoming {
+                let pkt = match rt.relay_key {
+                    Some(key) => match relay_open(&key, &pkt) {
+                        Some(inner) => inner,
+                        None => continue,
+                    },
+                    None => pkt,
+                };
                 if abort_message.is_some() {
                     break;
                 }

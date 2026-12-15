@@ -1,5 +1,5 @@
-use std::path::Path;
 use std::fs;
+use std::path::Path;
 
 pub fn cleanup_after_meeting(profile_dir: &Path) {
     let entries = match fs::read_dir(profile_dir) {
@@ -9,7 +9,11 @@ pub fn cleanup_after_meeting(profile_dir: &Path) {
     for entry in entries.flatten() {
         let path = entry.path();
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if name.starts_with("meeting_") || name.starts_with("log_") || name.ends_with(".log") || name == "session.dat" {
+        if name.starts_with("meeting_")
+            || name.starts_with("log_")
+            || name.ends_with(".log")
+            || name == "session.dat"
+        {
             let _ = fs::remove_file(&path);
         }
     }

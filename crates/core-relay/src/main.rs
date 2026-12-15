@@ -401,7 +401,7 @@ fn handle_control(
                 .is_some_and(|existing| slot_is_alive(existing, rooms.get(&existing.room_id), now))
             {
                 let taken = ControlSignal::SlotTaken { slot_id }.encode();
-                let _ = send_authenticated(socket, key, src, &taken);
+                send_authenticated(socket, key, src, &taken);
                 return;
             } else {
                 if slots.len() >= slot_cap {
@@ -455,12 +455,12 @@ fn handle_control(
                         version: entry.version,
                     }
                     .encode();
-                    let _ = send_authenticated(socket, key, src, &update);
+                    send_authenticated(socket, key, src, &update);
                     return;
                 }
                 if entry.guard.check().is_err() {
                     let locked = ControlSignal::SlotLocked { slot_id }.encode();
-                    let _ = send_authenticated(socket, key, src, &locked);
+                    send_authenticated(socket, key, src, &locked);
                     return;
                 }
                 if let Some(pending) = entry.pending_joiners.get(&sender_id)
@@ -476,7 +476,7 @@ fn handle_control(
                             seen_at: now,
                         },
                     );
-                    let _ = send_authenticated(socket, key, broker_addr, raw);
+                    send_authenticated(socket, key, broker_addr, raw);
                     return;
                 }
                 let prev_broker = entry
@@ -850,4 +850,4 @@ mod tests {
         let (n, _) = peer.recv_from(&mut buf).unwrap();
         assert_eq!(&buf[..n], raw.as_slice());
     }
-}
+}

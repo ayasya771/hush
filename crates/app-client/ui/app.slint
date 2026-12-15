@@ -921,7 +921,6 @@ export component AppWindow inherits Window {
     property <length> top-safe: root.safe-area-insets.top + root.top-h + 22px;
     property <length> bot-safe: root.safe-area-insets.bottom + root.dock-btn + 28px;
     property <string> active-code: root.mutual-pin != "" ? root.mutual-pin : root.initial-pin;
-    property <string> display-code: root.code-hover || root.pin-len == 6 ? root.active-code : "****";
 
     out property <length> stage-width: max(200px, root.width - root.pad * 2);
     out property <length> stage-height: max(180px, root.height - root.top-safe - root.bot-safe);
@@ -946,7 +945,6 @@ export component AppWindow inherits Window {
     in property <string> status-banner: "";
     in property <bool> status-is-error: false;
     in property <bool> mic-muted: false;
-    in-out property <bool> code-hover: false;
     in property <bool> camera-enabled: false;
     in property <bool> screen-sharing: false;
     in property <bool> local-speaking: false;
@@ -1598,7 +1596,7 @@ export component AppWindow inherits Window {
                     }
 
                     Text {
-                        text: root.display-code;
+                        text: code_hover_area.has-hover || root.pin-len == 6 ? root.active-code : "****";
                         font-family: "Consolas";
                         color: Theme.text-primary;
                         font-size: 13px;
@@ -1653,7 +1651,7 @@ export component AppWindow inherits Window {
                         height: 24px;
                         y: (parent.height - self.height) / 2;
                         border-radius: 6px;
-                        background: code-hover.has-hover ? Theme.pill-btn-hover : transparent;
+                        background: copy-code.has-hover ? Theme.pill-btn-hover : transparent;
 
                         animate background { duration: 100ms; easing: ease-out; }
 
@@ -1670,7 +1668,7 @@ export component AppWindow inherits Window {
                             commands: "M 12 1 L 12 5 M 19 12 L 15 12 M 5 12 L 9 12 M 12 19 L 12 23";
                         }
 
-                        code-hover := TouchArea {
+                        code_hover_area := TouchArea {
                             width: 100%;
                             height: 100%;
                         }
