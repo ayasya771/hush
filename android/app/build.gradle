@@ -7,8 +7,8 @@ def releaseKeystorePath = System.getenv('HUSH_KEYSTORE_PATH')
 def releaseKeystorePassword = System.getenv('HUSH_KEYSTORE_PASSWORD')
 def releaseKeyAlias = System.getenv('HUSH_KEYSTORE_ALIAS')
 
-def rustRoot = file('../../..')
-def rustTargets = ['arm64-v8a', 'armeabi-v7a', 'x86_64']
+def rustRoot = file('../..')
+def rustTargets = ['arm64-v8a', 'x86_64']
 
 task buildRustLibs(type: Exec) {
     workingDir rustRoot
@@ -37,7 +37,7 @@ android {
         versionCode 1
         versionName '1.0.0'
         ndk {
-            abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64'
+            abiFilters 'arm64-v8a', 'x86_64'
         }
     }
 
@@ -48,6 +48,7 @@ android {
                 storePassword releaseKeystorePassword
                 keyAlias releaseKeyAlias
                 keyPassword releaseKeystorePassword
+                enableV3Signing true
             }
         }
     }

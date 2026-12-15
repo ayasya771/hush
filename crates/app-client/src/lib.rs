@@ -61,6 +61,7 @@ static MEDIA_PERMISSIONS: AtomicU32 = AtomicU32::new(0);
 static MEDIA_PERMISSION_NOTIFY: OnceLock<Box<dyn Fn(bool, bool) + Send + Sync>> = OnceLock::new();
 static MEDIA_PERMISSION_REQUEST: OnceLock<fn()> = OnceLock::new();
 static CLIPBOARD_WRITER: OnceLock<fn(&str)> = OnceLock::new();
+static CLIPBOARD_CLEARER: OnceLock<fn(&[String])> = OnceLock::new();
 
 pub fn set_media_permission_state(camera: bool, microphone: bool) {
     let state = u32::from(camera) | (u32::from(microphone) << 1);
@@ -90,6 +91,10 @@ pub fn media_permission_state() -> Option<(bool, bool)> {
 
 pub fn set_clipboard_writer(writer: fn(&str)) {
     let _ = CLIPBOARD_WRITER.set(writer);
+}
+
+pub fn set_clipboard_clearer(clearer: fn(&[String])) {
+    let _ = CLIPBOARD_CLEARER.set(clearer);
 }
 
 fn agreement_text() -> String {
@@ -591,11 +596,18 @@ fn clear_copied_codes(codes: &[String]) {
     if codes.is_empty() {
         return;
     }
-    if let Ok(mut cb) = arboard::Clipboard::new()
-        && let Ok(current) = cb.get_text()
-        && codes.contains(&current)
+    #[cfg(not(target_os = "android"))]
     {
-        let _ = cb.clear();
+        if let Ok(mut cb) = arboard::Clipboard::new()
+            && let Ok(current) = cb.get_text()
+            && codes.contains(&current)
+        {
+            let _ = cb.clear();
+        }
+    }
+    #[cfg(target_os = "android")]
+    if let Some(clearer) = CLIPBOARD_CLEARER.get() {
+        clearer(codes);
     }
 }
 

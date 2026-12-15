@@ -89,6 +89,7 @@ android/.gradle/
 android/build/
 android/app/build/
 android/.idea/
+android/app/src/main/jniLibs/
 *.apk
 *.aab
 *.apks

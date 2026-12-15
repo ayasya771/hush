@@ -20,7 +20,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1
-          targets: x86_64-pc-windows-msvc, i686-pc-windows-msvc, aarch64-pc-windows-msvc
+          targets: x86_64-pc-windows-msvc, i686-pc-windows-msvc, aarch64-pc-windows-gnullvm
       - uses: Swatinem/rust-cache@v2
       - name: install nsis
         run: choco install nsis -y --no-progress
@@ -49,7 +49,7 @@ jobs:
       - uses: android-actions/setup-android@v3
       - name: install sdk parts
         run: |
-          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0" "ndk;27.2.12479018"
+          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0" "ndk;27.3.13750724"
       - name: install cargo-ndk
         run: cargo install cargo-ndk --locked
       - name: build package

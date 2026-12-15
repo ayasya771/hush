@@ -1,6 +1,8 @@
 #[cfg(target_os = "android")]
 mod android {
     use android_activity::AndroidApp;
+    use jni::jni_sig;
+    use jni::jni_str;
     use jni::objects::JObject;
     use jni::refs::Global;
     use std::sync::OnceLock;
@@ -11,63 +13,86 @@ mod android {
         let _ = APP.set(app);
         app_client::set_media_permission_request(request_media_permissions);
         app_client::set_clipboard_writer(write_clipboard);
+        app_client::set_clipboard_clearer(clear_clipboard);
+    }
+
+    fn with_activity<F>(action: F)
+    where
+        F: FnOnce(&mut jni::Env, &JObject) -> jni::errors::Result<()> + Send + 'static,
+    {
+        let Some(app) = APP.get() else {
+            return;
+        };
+        let app = app.clone();
+        let handle = app.clone();
+        app.run_on_java_main_thread(Box::new(move || {
+            let vm = unsafe { jni::JavaVM::from_raw(handle.vm_as_ptr() as _) };
+            let _ = vm.attach_current_thread(|env| {
+                let raw: jni::sys::jobject = handle.activity_as_ptr() as _;
+                let activity = unsafe { env.as_cast_raw::<Global<JObject<'static>>>(&raw)? };
+                action(env, activity.as_ref())
+            });
+        }));
     }
 
     pub fn request_media_permissions() {
-        let Some(app) = APP.get() else {
-            return;
-        };
-        let app = app.clone();
-        app.run_on_java_main_thread(Box::new(move || {
-            let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr() as _) };
-            let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
-                let raw: jni::sys::jobject = app.activity_as_ptr() as _;
-                let activity = unsafe { env.as_cast_raw::<Global<JObject<'static>>>(&raw)? };
-                env.call_method(activity.as_ref(), "requestMediaPermissions", "()V", &[])?;
-                Ok(())
-            });
-        }));
+        with_activity(|env, activity| {
+            env.call_method(
+                activity,
+                jni_str!("requestMediaPermissions"),
+                jni_sig!("()V"),
+                &[],
+            )?;
+            Ok(())
+        });
     }
 
     fn write_clipboard(text: &str) {
-        let Some(app) = APP.get() else {
-            return;
-        };
-        let app = app.clone();
         let text = text.to_string();
-        app.run_on_java_main_thread(Box::new(move || {
-            let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr() as _) };
-            let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
-                let raw: jni::sys::jobject = app.activity_as_ptr() as _;
-                let activity = unsafe { env.as_cast_raw::<Global<JObject<'static>>>(&raw)? };
-                let service = env.new_string("clipboard")?;
-                let manager = env
-                    .call_method(
-                        activity.as_ref(),
-                        "getSystemService",
-                        "(Ljava/lang/String;)Ljava/lang/Object;",
-                        &[(&service).into()],
-                    )?
-                    .l()?;
-                let label = env.new_string("hush")?;
-                let value = env.new_string(&text)?;
-                let clip = env
-                    .call_static_method(
-                        "android/content/ClipData",
-                        "newPlainText",
-                        "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;",
-                        &[(&label).into(), (&value).into()],
-                    )?
-                    .l()?;
-                env.call_method(
-                    &manager,
-                    "setPrimaryClip",
-                    "(Landroid/content/ClipData;)V",
-                    &[(&clip).into()],
-                )?;
-                Ok(())
-            });
-        }));
+        with_activity(move |env, activity| {
+            let service = env.new_string("clipboard")?;
+            let manager = env
+                .call_method(
+                    activity,
+                    jni_str!("getSystemService"),
+                    jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
+                    &[(&service).into()],
+                )?
+                .l()?;
+            let label = env.new_string("hush")?;
+            let value = env.new_string(&text)?;
+            let clip = env
+                .call_static_method(
+                    jni_str!("android/content/ClipData"),
+                    jni_str!("newPlainText"),
+                    jni_sig!(
+                        "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;"
+                    ),
+                    &[(&label).into(), (&value).into()],
+                )?
+                .l()?;
+            env.call_method(
+                &manager,
+                jni_str!("setPrimaryClip"),
+                jni_sig!("(Landroid/content/ClipData;)V"),
+                &[(&clip).into()],
+            )?;
+            Ok(())
+        });
+    }
+
+    fn clear_clipboard(codes: &[String]) {
+        let values = codes.join("\n");
+        with_activity(move |env, activity| {
+            let values = env.new_string(&values)?;
+            env.call_method(
+                activity,
+                jni_str!("clearClipboardIfMatches"),
+                jni_sig!("(Ljava/lang/String;)V"),
+                &[(&values).into()],
+            )?;
+            Ok(())
+        });
     }
 }
 

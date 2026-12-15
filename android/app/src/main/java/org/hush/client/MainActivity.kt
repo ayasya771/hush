@@ -3,6 +3,9 @@ package org.hush.client
 import android.Manifest
 import android.app.AlertDialog
 import android.app.NativeActivity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -28,6 +31,15 @@ class MainActivity : NativeActivity() {
             arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO),
             REQUEST_CODE
         )
+    }
+
+    fun clearClipboardIfMatches(values: String) {
+        val manager = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clip = manager.primaryClip ?: return
+        val text = clip.getItemAt(0).text?.toString() ?: return
+        if (values.split('\n').contains(text)) {
+            manager.setPrimaryClip(ClipData.newPlainText("", ""))
+        }
     }
 
     override fun onRequestPermissionsResult(

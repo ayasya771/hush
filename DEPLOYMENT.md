@@ -131,3 +131,24 @@ The Android package asks the operating system for camera and microphone
 access when it starts and again when a call begins. A user who refuses keeps
 the call but sees a notice that the camera or microphone is blocked. The app
 never captures without the operating system's permission.
+
+## Release builds
+
+The Windows installers are produced by `scripts/build-windows-installers.ps1`.
+It needs NSIS and the `x86_64-pc-windows-msvc`, `i686-pc-windows-msvc`, and
+`aarch64-pc-windows-gnullvm` Rust targets. The 64 bit installer ships the
+desktop client and the relay. Set `HUSH_NSIS_DIR` when NSIS is not on the
+path. The 64 bit ARM build links with the llvm-mingw toolchain, which the
+script downloads on demand and keeps outside the repository.
+
+The Android package is produced by `scripts/build-android-package.sh`. It
+needs the Android SDK with platform 34, build tools 34.0.0, the NDK, a JDK
+17, and `cargo-ndk`. Point `ANDROID_HOME` and `ANDROID_NDK_HOME` at the
+installations. The script builds the Rust libraries, assembles the release
+build, and writes `dist/android/hush-app.apk` with its checksum.
+
+Release signing material stays outside the repository. Put the keystore on
+the build machine, export `HUSH_KEYSTORE_PATH`, `HUSH_KEYSTORE_PASSWORD`, and
+`HUSH_KEYSTORE_ALIAS`, and store the same values as repository secrets for
+the release workflow. The keystore files and local SDK settings are ignored
+by Git, and every push is scanned for secrets.

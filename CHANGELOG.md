@@ -59,3 +59,7 @@ Protocol version 3.
 - A dudect timing suite for the password-authenticated exchange.
 - Impaired network proofs for the full v3 join on 2G, EDGE, weak 3G, and
   strong 3G.
+- Keystores, signing properties, local SDK settings, build output, and
+  environment files are ignored by Git and never belong in the repository.
+- Every push is scanned for secrets by a leak detection job, and the signing
+  key is read from the repository secret settings rather than a file.

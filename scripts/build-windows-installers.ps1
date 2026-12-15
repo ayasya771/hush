@@ -5,8 +5,11 @@ $Root = Split-Path -Parent $PSScriptRoot
 $Targets = @(
     [pscustomobject]@{ Arch = "x64"; Target = "x86_64-pc-windows-msvc"; Output = "hush-setup-x64.exe" },
     [pscustomobject]@{ Arch = "x86"; Target = "i686-pc-windows-msvc"; Output = "hush-setup-x86.exe" },
-    [pscustomobject]@{ Arch = "arm64"; Target = "aarch64-pc-windows-msvc"; Output = "hush-setup-arm64.exe" }
+    [pscustomobject]@{ Arch = "arm64"; Target = "aarch64-pc-windows-gnullvm"; Output = "hush-setup-arm64.exe" }
 )
+
+$MingwArchive = "llvm-mingw-20251104-ucrt-x86_64.zip"
+$MingwUrl = "https://github.com/mstorsjo/llvm-mingw/releases/download/20251104/$MingwArchive"
 
 function Get-NsisPath {
     $Candidates = @()
@@ -36,13 +39,51 @@ function Invoke-Checked {
     }
 }
 
+function Get-MingwBin {
+    $Candidates = @()
+    if ($env:HUSH_MINGW_DIR) {
+        $Candidates += (Join-Path $env:HUSH_MINGW_DIR "bin")
+    }
+    $Candidates += "C:\Users\Ayasya\tools\llvm-mingw-x64\llvm-mingw-20251104-ucrt-x86_64\bin"
+    foreach ($Candidate in $Candidates) {
+        if (Test-Path -LiteralPath (Join-Path $Candidate "aarch64-w64-mingw32-clang.exe")) {
+            return $Candidate
+        }
+    }
+    $PathMatch = Get-Command aarch64-w64-mingw32-clang.exe -ErrorAction SilentlyContinue
+    if ($PathMatch) {
+        return (Split-Path -Parent $PathMatch.Source)
+    }
+    $Cache = Join-Path ([IO.Path]::GetTempPath()) "hush-llvm-mingw"
+    $Archive = Join-Path $Cache $MingwArchive
+    New-Item -ItemType Directory -Force $Cache | Out-Null
+    if (-not (Test-Path -LiteralPath $Archive)) {
+        Invoke-Checked "curl.exe" @("-L", "--fail", "-o", $Archive, $MingwUrl)
+    }
+    $Extracted = Join-Path $Cache "llvm-mingw-20251104-ucrt-x86_64\bin"
+    if (-not (Test-Path -LiteralPath $Extracted)) {
+        Invoke-Checked "tar.exe" @("-xf", $Archive, "-C", $Cache)
+    }
+    return $Extracted
+}
+
 $Makensis = Get-NsisPath
 $OutputDir = Join-Path $Root "dist\windows"
 $Metadata = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
 $CargoTargetDir = $Metadata.target_directory
 New-Item -ItemType Directory -Force $OutputDir | Out-Null
 
-Invoke-Checked "rustup" @("target", "add", ($Targets.Target -join " "))
+$TargetList = @()
+foreach ($Entry in $Targets) {
+    $TargetList += $Entry.Target
+}
+Invoke-Checked "rustup" (@("target", "add") + $TargetList)
+
+$MingwBin = Get-MingwBin
+$env:PATH = "$MingwBin;$env:PATH"
+$env:CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_LINKER = Join-Path $MingwBin "aarch64-w64-mingw32-clang.exe"
+$env:CC_aarch64_pc_windows_gnullvm = Join-Path $MingwBin "aarch64-w64-mingw32-clang.exe"
+$env:AR_aarch64_pc_windows_gnullvm = Join-Path $MingwBin "llvm-ar.exe"
 
 foreach ($Entry in $Targets) {
     Write-Host "Building $($Entry.Target)"
