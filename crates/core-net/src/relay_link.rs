@@ -239,7 +239,7 @@ mod tests {
         let link = RelayLink::new("127.0.0.1:3478".parse().unwrap(), 1);
         assert_eq!(link.key(), None);
         let data = b"plaintext control frame";
-        assert_eq!(link.open_inbound(data).as_deref(), Ok(data));
+        assert_eq!(link.open_inbound(data).as_deref(), Some(&data[..]));
     }
 
     #[test]
@@ -252,7 +252,7 @@ mod tests {
         assert!(!datagrams.is_empty());
         for dg in &datagrams {
             let opened = link.open_inbound(dg).expect("outbound datagram opens with link key");
-            assert!(opened.len() > 0, "opened datagram non-empty");
+            assert!(!opened.is_empty(), "opened datagram non-empty");
         }
     }
 

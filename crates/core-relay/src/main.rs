@@ -280,7 +280,8 @@ fn main() -> std::io::Result<()> {
 }
 
 fn admit(
-    socket: &UdpSocket,    key: &Option<[u8; 32]>,
+    socket: &UdpSocket,
+    key: &Option<[u8; 32]>,
     jar: &CookieJar,
     reassembler: &mut Reassembler,
     src: SocketAddr,
@@ -487,7 +488,7 @@ fn handle_control(
                     pick_alive_broker(entry, rooms.get(&entry.room_id), src, prev_broker, now)
                 else {
                     let expired = ControlSignal::SlotExpired { slot_id }.encode();
-                    let _ = send_authenticated(socket, key, src, &expired);
+                    send_authenticated(socket, key, src, &expired);
                     slots.remove(&slot_id);
                     return;
                 };
@@ -501,10 +502,10 @@ fn handle_control(
                         seen_at: now,
                     },
                 );
-                let _ = send_authenticated(socket, key, broker_addr, raw);
+                send_authenticated(socket, key, broker_addr, raw);
             } else {
                 let expired = ControlSignal::SlotExpired { slot_id }.encode();
-                let _ = send_authenticated(socket, key, src, &expired);
+                send_authenticated(socket, key, src, &expired);
             }
         }
         ControlSignal::Spake2Reply {
@@ -515,7 +516,7 @@ fn handle_control(
                 && src == pending.broker_addr
             {
                 pending.broker_answered = true;
-                let _ = send_authenticated(socket, key, pending.joiner_addr, raw);
+                send_authenticated(socket, key, pending.joiner_addr, raw);
             }
         }
         ControlSignal::KeyConfirm {
@@ -526,7 +527,7 @@ fn handle_control(
                 && pending.broker_answered
                 && src == pending.joiner_addr
             {
-                let _ = send_authenticated(socket, key, pending.broker_addr, raw);
+                send_authenticated(socket, key, pending.broker_addr, raw);
             }
         }
         ControlSignal::HostConfirm {
@@ -556,7 +557,7 @@ fn handle_control(
                     },
                 );
                 room.last_active = now;
-                let _ = send_authenticated(socket, key, joiner_addr, raw);
+                send_authenticated(socket, key, joiner_addr, raw);
             }
         }
         ControlSignal::AuthFailed { slot_id, sender_id } => {
@@ -569,7 +570,7 @@ fn handle_control(
                 entry.pending_joiners.remove(&sender_id);
                 if entry.guard.record_failure().is_err() {
                     let locked = ControlSignal::SlotLocked { slot_id }.encode();
-                    let _ = send_authenticated(socket, key, joiner_addr, &locked);
+                    send_authenticated(socket, key, joiner_addr, &locked);
                 }
             }
         }
@@ -582,7 +583,7 @@ fn handle_control(
             {
                 let joiner_addr = pending.joiner_addr;
                 entry.pending_joiners.remove(&sender_id);
-                let _ = send_authenticated(socket, key, joiner_addr, raw);
+                send_authenticated(socket, key, joiner_addr, raw);
             }
         }
         ControlSignal::BurnSlot { slot_id } => {
@@ -607,7 +608,7 @@ fn handle_control(
             };
             if entry.guard.check().is_err() {
                 let locked = ControlSignal::SlotLocked { slot_id }.encode();
-                let _ = send_authenticated(socket, key, src, &locked);
+                send_authenticated(socket, key, src, &locked);
                 return;
             }
             if let Some(pending) = entry.pending_joiners.get(&sender_id)
@@ -623,7 +624,7 @@ fn handle_control(
                         seen_at: now,
                     },
                 );
-                let _ = send_authenticated(socket, key, broker_addr, raw);
+                send_authenticated(socket, key, broker_addr, raw);
                 return;
             }
             let prev_broker = entry
@@ -634,7 +635,7 @@ fn handle_control(
                 pick_alive_broker(entry, rooms.get(&entry.room_id), src, prev_broker, now)
             else {
                 let expired = ControlSignal::SlotExpired { slot_id }.encode();
-                let _ = send_authenticated(socket, key, src, &expired);
+                send_authenticated(socket, key, src, &expired);
                 slots.remove(&slot_id);
                 return;
             };
@@ -647,7 +648,7 @@ fn handle_control(
                     seen_at: now,
                 },
             );
-            let _ = send_authenticated(socket, key, broker_addr, raw);
+            send_authenticated(socket, key, broker_addr, raw);
         }
         ControlSignal::PakeResp {
             slot_id,
@@ -659,7 +660,7 @@ fn handle_control(
                 && src == pending.broker_addr
             {
                 pending.broker_answered = true;
-                let _ = send_authenticated(socket, key, pending.joiner_addr, raw);
+                send_authenticated(socket, key, pending.joiner_addr, raw);
             }
         }
         ControlSignal::Welcome {
@@ -689,7 +690,7 @@ fn handle_control(
                     },
                 );
                 room.last_active = now;
-                let _ = send_authenticated(socket, key, joiner_addr, raw);
+                send_authenticated(socket, key, joiner_addr, raw);
             }
         }
         ControlSignal::PakeFin {
@@ -703,7 +704,7 @@ fn handle_control(
                 && pending.broker_answered
                 && src == pending.joiner_addr
             {
-                let _ = send_authenticated(socket, key, pending.broker_addr, raw);
+                send_authenticated(socket, key, pending.broker_addr, raw);
             }
         }
         ControlSignal::Commit {
@@ -719,7 +720,7 @@ fn handle_control(
                     if member_id != sender_id
                         && now.duration_since(member.last_seen) < Duration::from_secs(15)
                     {
-                        let _ = send_authenticated(socket, key, member.addr, raw);
+                        send_authenticated(socket, key, member.addr, raw);
                     }
                 }
             }
@@ -736,7 +737,7 @@ fn handle_control(
                     if member_id != sender_id
                         && now.duration_since(member.last_seen) < Duration::from_secs(15)
                     {
-                        let _ = send_authenticated(socket, key, member.addr, raw);
+                        send_authenticated(socket, key, member.addr, raw);
                     }
                 }
             }
@@ -812,7 +813,6 @@ mod tests {
                 &relay,
                 &None,
                 outsider_addr,
-                &None,
                 sig,
                 &mut slots,
                 &mut rooms,
@@ -836,9 +836,8 @@ mod tests {
         let raw = valid.encode();
         handle_control(
             &relay,
-                &None,
+            &None,
             host_addr,
-                &None,
             valid,
             &mut slots,
             &mut rooms,

@@ -2085,8 +2085,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         });
     }
 
-    {
-        let ui_weak = ui.as_weak();
+    let ui_weak = ui.as_weak();
         let profile_ref = Rc::clone(&profile);
         let runtime_ref = Rc::clone(&runtime);
         let mic_flag = Arc::clone(&mic_muted);
