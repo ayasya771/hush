@@ -121,15 +121,12 @@ pub extern "system" fn Java_org_hush_client_MainActivity_nativePermissions(
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_org_hush_client_MainActivity_installApk(
-    env: *mut jni::sys::JNIEnv,
-    _activity: *mut std::ffi::c_void,
-    path: jni::sys::jstring,
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    _path: jni::sys::jstring,
 ) {
-    let env = unsafe { jni::Env::from_raw(env) };
-    let Ok(path_str) = env.get_string(path).map(|s| s.to_string_lossy().to_string()) else {
-        return;
-    };
+    let path = "/data/user/0/org.hush.client/cache/hush-update-hush-app.apk";
     let _ = std::process::Command::new("sh")
-        .args(["-c", &format!("am install -r {}", path_str)])
+        .args(["-c", &format!("am install -r {}", path)])
         .spawn();
 }

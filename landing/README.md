@@ -1,0 +1,144 @@
+# hush landing page
+
+A static, zero-build landing page for hush, set in the Edition VI identity system
+(*The door, with the Seal for its knob*): warm paper, ink, one seal-green knob, Bodoni Moda,
+Manrope and IBM Plex Mono. The page is flat by design — no shadows, glows, glass or gradients.
+
+![hush landing page — desktop preview](preview-desktop.png)
+
+## Preview
+
+Double-click `index.html` (fonts, illustrations and local downloads work from `file://`), or serve it:
+
+```powershell
+python -m http.server 8787 --directory landing
+```
+
+Then open <http://127.0.0.1:8787/>. There is no build step, framework, analytics or third-party request.
+
+## What is on the page
+
+| Section | Job |
+| --- | --- |
+| Hero | Signature, **Private calls. Nothing kept.**, the short subtitle `Encrypted video calls on Windows and Android. One code. No accounts. No history.`, a Windows download chooser link and a direct Android download, and a small release rail. |
+| 01 · The room | Three steps (open hush, share the code, join), the "when everyone leaves" line, a Verify reminder, and a drawn lobby plate. |
+| 02 · What stays in the room | The limit first, four privacy facts with small print on the relay and the local profile, the app-icon plate, and Plain limits with a link to the security policy. |
+| 03 · Download | The four v1.0.0 artifacts with real sizes, licence note, checksums, project link, and Good-to-know notes. |
+| Footer | On-seal signature, section links, relay guide, GitHub, licence, security policy, copyright, release line and Back to top. It sits outside `<main>` so it is exposed as a `contentinfo` landmark. |
+
+The page is deliberately short: no feature grid, FAQ, pricing, testimonials, stock photography or
+invented social proof. The only interaction beyond links is the restrained scroll reveal, hover/focus
+states and smooth scrolling (all disabled under `prefers-reduced-motion`).
+
+## Files
+
+| Path | Notes |
+| --- | --- |
+| `index.html` | Semantic page; all copy and metadata. |
+| `styles.css` | Design tokens, layout, responsive rules, motion. |
+| `main.js` | IntersectionObserver reveal only; content is visible without JavaScript. |
+| `site.webmanifest` | App name, colours and local icon paths. |
+| `assets/logo/` | The five logo files used: signature small, medium and large, signature on seal, and the app icon. All are the supplied kit SVGs, unmodified. |
+| `assets/fonts/` | WOFF2 subsets: Bodoni Moda roman + italic, Manrope, IBM Plex Mono 400/500, plus the three SIL OFL licence files. |
+| `assets/favicon/` | Favicon, Apple touch icon and manifest icons from the kit. |
+| `assets/og-image.png` | 1200 × 630 social card, built from the page's own type and palette. |
+| `downloads/` | The v1.0.0 artifacts, copied from `dist/`, and `SHA256SUMS.txt`. |
+| `preview-desktop.png`, `preview-mobile.png` | Full-page reference screenshots. |
+
+## Brand & assets
+
+- **Grounds and colour.** The page moves through the three brand grounds: paper `#F4F0E7`
+  (with leaf `#FAF8F3` and vellum `#EFEADF` plates), obsidian `#161411` (plight `#F2EDE2`,
+  ink II `#C9C0B1`, muted `#A79C8B`, sage `#9FC3AB`), and seal green `#1E4A3A`.
+  Reference rules, muted copy and fine print were checked at WCAG 2.2 AA contrast.
+- **Green belongs to the knob.** Seal green is used for the mark's knob, the hero and section
+  italic turns, kickers, links and the final grounds; body text is ink.
+- **Type.** Bodoni Moda (500 display, 400 italic), Manrope (400/600), IBM Plex Mono (400/500).
+  Fonts were subset to Latin with `fontTools` and self-hosted. The kit's `fonts/` folder ships the
+  roman Bodoni variable font only; the italic face was recovered from the WOFF2 embedded in the kit's
+  `index.html` and is covered by the same SIL OFL licence.
+- **Logo usage.** Header: small signature at 28 px. Hero: large signature from 900 px wide, medium
+  below it. Lobby plate: small signature. Footer: signature on seal. Plate: primary seal-green app
+  icon. Clear space and "one door per lockup" rules are kept; no logo is recoloured, outlined or
+  shadowed.
+- **What is drawn vs. captured.** The lobby plate (Fig. 01) and door plate (Fig. 02) are HTML/CSS
+  illustrations built from the current app's palette and labels, not screenshots. The lobby's footer
+  reads `NO ACCOUNTS · NO HISTORY · V1.0.0`; the shipped app's footer says `NO LOGS`, which is
+  shorthand the page deliberately does not repeat (the relay sees addresses, sizes and timing, and
+  prints one startup line). The illustration is labelled as a figure, not a screenshot.
+
+## Downloads
+
+`landing/downloads/` contains exact copies of the local v1.0.0 builds:
+
+| File | Size | Notes |
+| --- | --- | --- |
+| `hush-setup-x64.exe` | 6.6 MB | Most Windows PCs, 64-bit |
+| `hush-setup-arm64.exe` | 6.3 MB | Windows on ARM |
+| `hush-setup-x86.exe` | 6.3 MB | Older 32-bit Windows |
+| `hush-app.apk` | 36.2 MB | Android 7.0+, arm64-v8a and x86_64; 64-bit only |
+
+All links are relative, so the page and `downloads/` must be deployed together (or the hrefs updated).
+`SHA256SUMS.txt` was recomputed from the files and matches all four. Do **not** use
+`dist/android/hush-app.apk.sha256`: it is stale. The repository currently has no GitHub Release or tag
+and the workflow attaches artifacts to Actions runs only, so the page does not link to a Releases page.
+When a release is published, point the rows at the release assets and update the README/rail if needed.
+Note that the repository's root `.gitignore` excludes `*.exe` and `*.apk`; if you deploy from a git
+checkout, add the four downloads to the deploy bundle explicitly (or host them separately and update the
+five download hrefs).
+
+Expectations stated on the page: Windows installers are per-user and unsigned (SmartScreen may warn);
+Android is sideloaded and asks for install and camera/microphone permission; screen sharing is Windows-only;
+the Android app has no relay setting. These come from the v1.0.0 source and packaging, not device tests.
+
+## Deploying
+
+The folder is a complete static site. Upload `landing/` (including `downloads/`) to any static host,
+or serve it from a subpath. Before sharing publicly:
+
+1. Set absolute URLs for `og:image` and `twitter:image` (currently relative: `assets/og-image.png`),
+   and add `og:url` / a canonical link once the final domain is known.
+2. Keep `downloads/` alongside the page and serve the installers/APK with `Content-Disposition:
+   attachment` if the host does not honour the `download` attribute.
+3. If releases move to GitHub Releases or another host, update the hero and row hrefs and the copy about
+   hosting. Do not claim a release exists until assets are attached.
+4. Re-run the checks below after any copy or layout change.
+
+## Copy & claims
+
+The page follows the **current v1.0.0 app** and the Edition VI brand voice, not the stale parts of the
+root `README.md`:
+
+- `New meeting`, `Or join with a code`, `Meeting code`, `Verify`, and auto-join at six characters.
+- Verification shows numbers (two lines of four five-digit groups), not symbols.
+- Lowercase `hush` in running text, including sentence starts, as in the brand book.
+- No "No logs", "nothing stored", "anonymous", "untraceable", "open source", "free" or "call anyone,
+  anywhere" claims. The local profile is disclosed, as are relay metadata, the unauthenticated relay
+  address, missed calls and emergency-services limits. Self-hosting a relay is for personal use only;
+  public/commercial/organisational hosting is not permitted by the licence, and the page does not invite it.
+- The licence is described as personal-use, not open source; it is accepted on first launch. The full
+  text is linked from the page; the repository's Personal-Use License still governs the software.
+
+If copy changes, also update `<meta name="description">`, the OG/Twitter tags and `assets/og-image.png`.
+The social card's source is not shipped; it was rendered at 1200 × 630 from the same fonts and logo.
+
+## Checks run
+
+- **Layout:** 1920, 1440, 1200, 1025, 1024, 900, 768, 719, 560, 390, 360 and 320 px — no horizontal
+  overflow; screenshots reviewed at desktop, tablet, 390 px, 320 px and 1920 px.
+- **Accessibility:** axe-core (WCAG 2.0/2.1/2.2 A/AA + best practice) — zero violations at all widths;
+  keyboard tab order, visible focus rings on every ground, skip link, semantic landmarks/headings,
+  contentinfo footer landmark, 40 px footer-link hit areas, decorative art hidden from the accessibility
+  tree, alt text for the signature, reduced-motion path. Verification numbers and caveats use readable
+  body sizes; mono is reserved for labels and data.
+- **Behaviour:** no-JS (all content visible), reduced motion (no reveal/animation), file:// preview
+  (fonts + figures load, no console errors), local download links (200, byte sizes match), SHA-256
+  checksums, internal anchors, external links (GitHub repo, licence, relay guide in
+  `DEPLOYMENT.md`, security policy).
+- **Assets:** all local images and fonts load; fonts are small (about 85 KB total); no external requests.
+
+## Credits
+
+Brand identity and logo files: Ayasya Kumar Batta, hush Identity System Edition VI. Typefaces:
+Bodoni Moda, Manrope and IBM Plex Mono under the SIL Open Font License 1.1 (licences beside the WOFF2
+files). hush is personal-use software, not open source; see the repository's [LICENSE](../LICENSE).

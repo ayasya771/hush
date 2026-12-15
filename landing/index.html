@@ -14,10 +14,12 @@
   <meta property="og:image" content="assets/og-image.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="hush — Private calls. Nothing kept. Encrypted video calls on Windows and Android.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="hush — Private calls. Nothing kept.">
   <meta name="twitter:description" content="Encrypted video calls on Windows and Android. One code. No accounts. No history.">
   <meta name="twitter:image" content="assets/og-image.png">
+  <meta name="twitter:image:alt" content="hush — Private calls. Nothing kept. Encrypted video calls on Windows and Android.">
 
   <link rel="icon" href="assets/favicon/favicon.ico" sizes="48x48">
   <link rel="icon" href="assets/favicon/favicon.svg" type="image/svg+xml">
@@ -53,7 +55,7 @@
         </p>
 
         <picture class="hero-signature">
-          <source media="(min-width: 720px)" srcset="assets/logo/hush-signature-large.svg">
+          <source media="(min-width: 900px)" srcset="assets/logo/hush-signature-large.svg">
           <img src="assets/logo/hush-signature.svg" alt="hush" width="513" height="128">
         </picture>
 
@@ -67,7 +69,7 @@
         </p>
 
         <div class="hero-actions">
-          <a class="btn btn-primary" href="downloads/hush-setup-x64.exe" download>
+          <a class="btn btn-primary" href="#download">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0 4.5-4.5M12 15l-4.5-4.5M5 20h14"/></svg>
             <span>Download for Windows</span>
           </a>
@@ -135,7 +137,7 @@
             <p class="steps-close reveal" style="--delay: 120ms">When everyone leaves, the call is gone. Nothing is recorded or kept.</p>
 
             <aside class="verify-note reveal" style="--delay: 160ms" aria-label="Before you speak">
-              <svg class="verify-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 19 6v6c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6l7-3Z"/><path d="m9 12 2 2 4-4"/></svg>
+              <svg class="verify-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h6.5M4 12h6.5M4 16h4.5M13.5 8H20M13.5 12H20M13.5 16h4.5"/></svg>
               <div>
                 <p class="micro">Before you speak</p>
                 <p>Open <strong>Verify</strong> on every screen. If the numbers match, this call is end-to-end encrypted. If they do not, end the call and start again.</p>
@@ -194,7 +196,7 @@
         <div class="privacy-grid">
           <figure class="door-plate reveal">
             <div class="door-stage" aria-hidden="true">
-              <img src="assets/logo/hush-app-icon.svg" alt="" width="232" height="232">
+              <img src="assets/logo/hush-app-icon.svg" alt="" width="248" height="248">
             </div>
             <figcaption>
               <span class="fig">Fig. 02</span>
@@ -214,8 +216,8 @@
               <span class="fact-num" aria-hidden="true">02</span>
               <div class="fact-body">
                 <h3>The relay holds no keys.</h3>
-                <p>On the same local network, hush connects directly. Across networks, it needs a relay. The relay passes sealed packets and cannot open a call. It sees addresses, packet sizes and timing.</p>
-                <p class="fact-note">The Windows installer includes hush-relay. The Android app has no relay setting.</p>
+                <p>On the same local network, hush can connect directly. Across networks, it needs a relay. The relay passes sealed packets and cannot open a call. It sees addresses, traffic sizes and timing.</p>
+                <p class="fact-note"><span class="note-tag">Relay</span> The Windows installer includes hush-relay for your own calls. The Android app has no relay setting.</p>
               </div>
             </li>
             <li class="fact">
@@ -223,7 +225,7 @@
               <div class="fact-body">
                 <h3>Nothing from the call is written down.</h3>
                 <p>No recordings. No call history. No saved media. When everyone leaves, the room is gone.</p>
-                <p class="fact-note">hush keeps a local profile on your machine: your name, a device key, your theme and license acceptance. Another user with access to your files can read it. Nothing from a call.</p>
+                <p class="fact-note"><span class="note-tag">Local profile</span> hush keeps a local profile on your device: your name, a device key, your theme and license acceptance. Another user with access to your files can read it. Nothing from a call.</p>
               </div>
             </li>
             <li class="fact">
@@ -273,7 +275,7 @@
             <a class="dl-row" href="downloads/hush-setup-x64.exe" download>
               <span class="dl-main">
                 <span class="dl-file">hush-setup-x64.exe</span>
-                <span class="dl-note">Most Windows PCs · 64-bit</span>
+                <span class="dl-note">Most Windows PCs · 64-bit<span class="dl-size-mobile">6.6 MB</span></span>
               </span>
               <span class="dl-size">6.6 MB</span>
               <span class="dl-action">
@@ -284,7 +286,7 @@
             <a class="dl-row" href="downloads/hush-setup-arm64.exe" download>
               <span class="dl-main">
                 <span class="dl-file">hush-setup-arm64.exe</span>
-                <span class="dl-note">Windows on ARM</span>
+                <span class="dl-note">Windows on ARM<span class="dl-size-mobile">6.3 MB</span></span>
               </span>
               <span class="dl-size">6.3 MB</span>
               <span class="dl-action">
@@ -295,7 +297,7 @@
             <a class="dl-row" href="downloads/hush-setup-x86.exe" download>
               <span class="dl-main">
                 <span class="dl-file">hush-setup-x86.exe</span>
-                <span class="dl-note">Older 32-bit Windows</span>
+                <span class="dl-note">Older 32-bit Windows<span class="dl-size-mobile">6.3 MB</span></span>
               </span>
               <span class="dl-size">6.3 MB</span>
               <span class="dl-action">
@@ -313,7 +315,7 @@
             <a class="dl-row" href="downloads/hush-app.apk" download>
               <span class="dl-main">
                 <span class="dl-file">hush-app.apk</span>
-                <span class="dl-note">Phones and tablets</span>
+                <span class="dl-note">Phones and tablets<span class="dl-size-mobile">36.2 MB</span></span>
               </span>
               <span class="dl-size">36.2 MB</span>
               <span class="dl-action">
@@ -328,8 +330,7 @@
             <p class="dl-foot-links">
               <a href="downloads/SHA256SUMS.txt">SHA-256 checksums</a>
               <span aria-hidden="true">·</span>
-              <a href="https://github.com/ayasya771/hush">Project on GitHub</a>
-              <svg class="icon icon-ext" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg>
+              <a href="https://github.com/ayasya771/hush">Project on GitHub <svg class="icon icon-ext" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg></a>
             </p>
           </div>
         </div>
@@ -338,36 +339,40 @@
           <p class="micro">Good to know</p>
           <ul>
             <li>Windows installers install for your user only and are unsigned, so Windows may warn about an unknown publisher.</li>
-            <li>On Android, open the file and allow installs from that source. Allow camera and microphone when asked; otherwise the other side cannot see or hear you.</li>
+            <li>On Android, open the file and allow installs from that source. Allow camera and microphone when asked.</li>
             <li>Screen sharing is available on Windows only.</li>
           </ul>
         </div>
-
-        <footer class="site-footer">
-          <div class="footer-top">
-            <a class="footer-brand" href="#top" aria-label="hush — back to top">
-              <img src="assets/logo/hush-signature-on-seal.svg" alt="hush" width="128" height="32">
-            </a>
-            <nav class="footer-nav" aria-label="Footer">
-              <a href="#how">How it works</a>
-              <a href="#privacy">Privacy</a>
-              <a href="#download">Download</a>
-              <a href="https://github.com/ayasya771/hush#running-your-own-helper">Relay guide</a>
-              <a href="https://github.com/ayasya771/hush">GitHub</a>
-              <a href="https://github.com/ayasya771/hush/blob/main/LICENSE">License</a>
-              <a href="https://github.com/ayasya771/hush/security/policy">Security</a>
-            </nav>
-          </div>
-
-          <div class="footer-bottom">
-            <p>© 2026 Ayasya Kumar Batta</p>
-            <p class="footer-meta">Windows &amp; Android&ensp;·&ensp;v1.0.0</p>
-            <a class="to-top" href="#top">Back to top <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V5m0 0L7.5 9.5M12 5l4.5 4.5"/></svg></a>
-          </div>
-        </footer>
       </div>
     </section>
   </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-inner">
+        <div class="footer-top">
+          <a class="footer-brand" href="#top" aria-label="hush — back to top">
+            <img src="assets/logo/hush-signature-on-seal.svg" alt="hush" width="160" height="40">
+          </a>
+          <nav class="footer-nav" aria-label="Footer">
+            <a href="#how">How it works</a>
+            <a href="#privacy">Privacy</a>
+            <a href="#download">Download</a>
+            <a href="https://github.com/ayasya771/hush/blob/main/DEPLOYMENT.md">Relay guide</a>
+            <a href="https://github.com/ayasya771/hush">GitHub</a>
+            <a href="https://github.com/ayasya771/hush/blob/main/LICENSE">License</a>
+            <a href="https://github.com/ayasya771/hush/security/policy">Security</a>
+          </nav>
+        </div>
+
+        <div class="footer-bottom">
+          <p>© 2026 Ayasya Kumar Batta</p>
+          <p class="footer-meta">Windows &amp; Android&ensp;·&ensp;v1.0.0</p>
+          <a class="to-top" href="#top">Back to top <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V5m0 0L7.5 9.5M12 5l4.5 4.5"/></svg></a>
+        </div>
+      </div>
+    </div>
+  </footer>
 
   <script src="main.js" defer></script>
 </body>

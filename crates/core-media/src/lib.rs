@@ -2265,15 +2265,11 @@ impl VideoDecodeWorker {
         let mut gap = false;
         if let Ok(mut guard) = lock.lock() {
             let gen_id = *guard.peer_gens.entry(peer_id).or_insert(0);
-            if !is_kf {
-                if let Some(last) = guard.last_frame.get(&peer_id).copied() {
-                    if frame_id <= last {
-                        if last - frame_id <= 8 {
-                            return false;
-                        }
-                    } else if frame_id > last.saturating_add(1) {
-                        gap = true;
-                    }
+            if !is_kf && let Some(last) = guard.last_frame.get(&peer_id).copied() {
+                if frame_id <= last && last - frame_id <= 8 {
+                    return false;
+                } else if frame_id > last.saturating_add(1) {
+                    gap = true;
                 }
             }
             if is_kf {
@@ -2512,7 +2508,7 @@ mod tests {
         let mut reasm = FrameReassembler::new();
         let mut reassembled = None;
         for c in chunks {
-            if let Ok(Some(data)) = reasm.push_chunk(&c, Instant::now()) {
+            if let Ok(Some((_id, data))) = reasm.push_chunk(&c, Instant::now()) {
                 reassembled = Some(data);
             }
         }

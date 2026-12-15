@@ -1,6 +1,6 @@
 fn main() {
     slint_build::compile("ui/app.slint").unwrap();
-    #[cfg(windows)]
+    #[cfg(all(windows, not(target_arch = "aarch64")))]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/hush.ico");

@@ -45,6 +45,7 @@ function Get-MingwBin {
         $Candidates += (Join-Path $env:HUSH_MINGW_DIR "bin")
     }
     $Candidates += "C:\Users\Ayasya\tools\llvm-mingw-x64\llvm-mingw-20251104-ucrt-x86_64\bin"
+    # ARM64-native toolchain does not run on x86_64 Windows
     foreach ($Candidate in $Candidates) {
         if (Test-Path -LiteralPath (Join-Path $Candidate "aarch64-w64-mingw32-clang.exe")) {
             return $Candidate
@@ -60,7 +61,7 @@ function Get-MingwBin {
     if (-not (Test-Path -LiteralPath $Archive)) {
         Invoke-Checked "curl.exe" @("-L", "--fail", "-o", $Archive, $MingwUrl)
     }
-    $Extracted = Join-Path $Cache "llvm-mingw-20251104-ucrt-x86_64\bin"
+    $Extracted = Join-Path $Cache "llvm-mingw-20251104-ucrt-aarch64\bin"
     if (-not (Test-Path -LiteralPath $Extracted)) {
         Invoke-Checked "tar.exe" @("-xf", $Archive, "-C", $Cache)
     }
