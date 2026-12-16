@@ -950,7 +950,7 @@ fn encaps_unscrubbed(
     let h_ek = sha3_256(&[ek.as_bytes()]);
     let kr = Zeroizing::new(sha3_512(&[m, &h_ek]));
     let k_shared: [u8; 32] = kr[..32].try_into().unwrap();
-    let ct = kpke_encrypt_validated(ek.as_bytes(), m, &r_coins);
+    let ct = kpke_encrypt_validated(ek.as_bytes(), m, kr[32..].try_into().unwrap());
     (
         MlKem1024Ciphertext { bytes: ct },
         MlKem1024SharedSecret { bytes: k_shared },

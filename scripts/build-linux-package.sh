@@ -4,7 +4,6 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 OUTPUT_DIR="$ROOT/dist/linux"
-DIST_DIR="$OUTPUT_DIR"
 TARGETS=(
     "x86_64-unknown-linux-gnu|amd64|x86_64"
     "aarch64-unknown-linux-gnu|arm64|aarch64"
@@ -12,13 +11,27 @@ TARGETS=(
 TARGET_FILTER="${1:-}"
 mkdir -p "$OUTPUT_DIR"
 
-VERSION=$(grep '^version = ' "$ROOT/Cargo.toml" | head -n1 | sed 's/version = "//' | sed 's/"//' | tr -d '\r')
+VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -n1 | tr -d '\r')
 APP_NAME="hush"
+
+write_launcher() {
+    cat > "$1" <<EOF
+#!/usr/bin/env bash
+DIR="\$(cd "\$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
+export LD_LIBRARY_PATH="\$DIR/lib:\$LD_LIBRARY_PATH"
+exec "\$DIR/usr/bin/$2" "\$@"
+EOF
+    chmod +x "$1"
+}
+
+cd "$ROOT"
+
 
 for TARGET_ENTRY in "${TARGETS[@]}"; do
     IFS="|" read -r TARGET DEB_ARCH RPM_ARCH <<< "$TARGET_ENTRY"
     if [ -n "$TARGET_FILTER" ] && [[ "$TARGET" != "$TARGET_FILTER"* ]]; then continue; fi
     echo "Building $TARGET"
+    ARCH="${TARGET%%-*}"
     rustup target add "$TARGET" 2>/dev/null || true
     cargo build --release --locked -p app-client -p core-relay --target "$TARGET"
     RELEASE_DIR="$ROOT/target/$TARGET/release"
@@ -30,15 +43,10 @@ for TARGET_ENTRY in "${TARGETS[@]}"; do
     fi
 
     STAGE=$(mktemp -d -t hush-linux-XXXXXX)
-    cleanup() { rm -rf "$STAGE"; }
-    trap cleanup EXIT
+    trap 'rm -rf "$STAGE"' EXIT
 
     PAYLOAD_DIR="$STAGE/payload"
-    mkdir -p "$PAYLOAD_DIR/usr/bin"
-    mkdir -p "$PAYLOAD_DIR/usr/share/applications"
-    mkdir -p "$PAYLOAD_DIR/usr/share/icons/hicolor/scalable/apps"
-    mkdir -p "$PAYLOAD_DIR/usr/share/doc/$APP_NAME"
-    mkdir -p "$PAYLOAD_DIR/usr/share/metainfo"
+    mkdir -p "$PAYLOAD_DIR/usr/"{bin,share/applications,share/icons/hicolor/scalable/apps,share/doc/$APP_NAME,share/metainfo}
 
     cp "$CLIENT" "$PAYLOAD_DIR/usr/bin/hush"
     cp "$RELAY" "$PAYLOAD_DIR/usr/bin/hush-relay"
@@ -102,48 +110,24 @@ DESKTOP_EOF
 </component>
 META_EOF
 
-    mkdir -p "$OUTPUT_DIR"
-
     echo "Creating tar.gz package..."
-    TAR_NAME="${APP_NAME}-${VERSION}-linux-${TARGET%%-*}"
+    TAR_NAME="${APP_NAME}-${VERSION}-linux-${ARCH}"
     TAR_DIR="$STAGE/$TAR_NAME"
-    mkdir -p "$TAR_DIR"
-    cp -r "$PAYLOAD_DIR"/* "$TAR_DIR/"
+    cp -r "$PAYLOAD_DIR" "$TAR_DIR"
 
-    cat > "$TAR_DIR/hush" <<'LAUNCHER_EOF'
-#!/usr/bin/env bash
-DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-export LD_LIBRARY_PATH="$DIR/lib:$LD_LIBRARY_PATH"
-exec "$DIR/usr/bin/hush" "$@"
-LAUNCHER_EOF
-    chmod +x "$TAR_DIR/hush"
-
-    cat > "$TAR_DIR/hush-relay" <<'LAUNCHER_EOF'
-#!/usr/bin/env bash
-DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-export LD_LIBRARY_PATH="$DIR/lib:$LD_LIBRARY_PATH"
-exec "$DIR/usr/bin/hush-relay" "$@"
-LAUNCHER_EOF
-    chmod +x "$TAR_DIR/hush-relay"
+    write_launcher "$TAR_DIR/hush" hush
+    write_launcher "$TAR_DIR/hush-relay" hush-relay
 
     cp "$ROOT/LICENSE" "$TAR_DIR/"
     cp "$ROOT/README.md" "$TAR_DIR/" 2>/dev/null || true
     cp "$ROOT/CHANGELOG.md" "$TAR_DIR/" 2>/dev/null || true
 
-    cd "$STAGE"
-    tar -czf "$DIST_DIR/${TAR_NAME}.tar.gz" "$TAR_NAME"
-    echo "Created $DIST_DIR/${TAR_NAME}.tar.gz"
+    tar -czf "$OUTPUT_DIR/${TAR_NAME}.tar.gz" -C "$STAGE" "$TAR_NAME"
+    echo "Created $OUTPUT_DIR/${TAR_NAME}.tar.gz"
 
     echo "Creating AppImage..."
     APPDIR="$STAGE/AppDir"
-    mkdir -p "$APPDIR/usr/bin"
-    mkdir -p "$APPDIR/usr/share/applications"
-    mkdir -p "$APPDIR/usr/share/icons/hicolor/scalable/apps"
-    mkdir -p "$APPDIR/usr/share/metainfo"
-    cp -r "$PAYLOAD_DIR"/* "$APPDIR/"
-    # appimagetool guesses the architecture from every file in the AppDir; the
-    # README/CHANGELOG text mentions several architectures, so keep docs out of
-    # the AppImage (they remain in the tar.gz, .deb and .rpm packages).
+    cp -r "$PAYLOAD_DIR" "$APPDIR"
     rm -rf "$APPDIR/usr/share/doc"
     cat > "$APPDIR/AppRun" <<'APPRUN_EOF'
 #!/usr/bin/env bash
@@ -158,35 +142,25 @@ APPRUN_EOF
 
     HOST_ARCH=$(uname -m)
     APPIMAGETOOL="$STAGE/appimagetool-${HOST_ARCH}.AppImage"
-    if [[ ! -f "$APPIMAGETOOL" ]]; then
-        wget -q "https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-${HOST_ARCH}.AppImage" -O "$APPIMAGETOOL"
-        chmod +x "$APPIMAGETOOL"
-    fi
-    ARCH=$(echo "$TARGET" | cut -d"-" -f1)
+    wget -q "https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-${HOST_ARCH}.AppImage" -O "$APPIMAGETOOL"
+    chmod +x "$APPIMAGETOOL"
     export ARCH
     APPIMAGE_RUNTIME_ARGS=()
     if [[ "$ARCH" != "$HOST_ARCH" ]]; then
-        # The host appimagetool embeds a runtime for the host architecture; use
-        # the target runtime so the AppImage actually runs on the target CPU.
         RUNTIME="$STAGE/runtime-${ARCH}"
         wget -q "https://github.com/AppImage/AppImageKit/releases/download/continuous/runtime-${ARCH}" -O "$RUNTIME"
         chmod +x "$RUNTIME"
         APPIMAGE_RUNTIME_ARGS=(--runtime-file "$RUNTIME")
     fi
-    APPIMAGE_NAME="${APP_NAME}-${VERSION}-linux-${TARGET%%-*}.AppImage"
+    APPIMAGE_NAME="${APP_NAME}-${VERSION}-linux-${ARCH}.AppImage"
     "$APPIMAGETOOL" "${APPIMAGE_RUNTIME_ARGS[@]}" "$APPDIR" "$OUTPUT_DIR/$APPIMAGE_NAME"
     echo "Created $OUTPUT_DIR/$APPIMAGE_NAME"
 
     if command -v dpkg-deb >/dev/null 2>&1; then
         echo "Creating .deb package..."
         DEB_DIR="$STAGE/deb"
+        cp -r "$PAYLOAD_DIR" "$DEB_DIR"
         mkdir -p "$DEB_DIR/DEBIAN"
-        mkdir -p "$DEB_DIR/usr/bin"
-        mkdir -p "$DEB_DIR/usr/share/applications"
-        mkdir -p "$DEB_DIR/usr/share/icons/hicolor/scalable/apps"
-        mkdir -p "$DEB_DIR/usr/share/doc/$APP_NAME"
-        mkdir -p "$DEB_DIR/usr/share/metainfo"
-        cp -r "$PAYLOAD_DIR"/* "$DEB_DIR/"
         INSTALLED_SIZE=$(du -sk "$DEB_DIR" | cut -f1)
         cat > "$DEB_DIR/DEBIAN/control" <<CONTROL_EOF
 Package: $APP_NAME
@@ -249,7 +223,7 @@ no password to remember. There is no call history, no recording, and no profile
 sitting on a server waiting to be looked at.
 
 %prep
-%setup -q -n %{name}-%{version}-linux-${TARGET%%-*}
+%setup -q -n %{name}-%{version}-linux-${ARCH}
 
 %build
 
@@ -299,9 +273,12 @@ SPEC_EOF
     fi
 
     echo "Generating checksums..."
-    cd "$OUTPUT_DIR"
-    FILES=$(find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | sort)
-    sha256sum $FILES > SHA256SUMS 2>/dev/null || shasum -a 256 $FILES > SHA256SUMS
+    (
+        cd "$OUTPUT_DIR"
+        FILES=$(find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | sort)
+        sha256sum $FILES > SHA256SUMS 2>/dev/null || shasum -a 256 $FILES > SHA256SUMS
+    )
+    rm -rf "$STAGE"
 done
 
 echo ""

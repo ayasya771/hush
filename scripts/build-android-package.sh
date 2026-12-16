@@ -14,12 +14,10 @@ export ANDROID_SDK_ROOT="$ANDROID_HOME"
 export ANDROID_NDK_HOME
 export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
 
-platform="${ANDROID_PLATFORM:-android-34}"
-build_tools="${ANDROID_BUILD_TOOLS_VERSION:-34.0.0}"
-export ANDROID_PLATFORM="$platform"
-export ANDROID_BUILD_TOOLS_VERSION="$build_tools"
-export ANDROID_JAR="${ANDROID_JAR:-$ANDROID_HOME/platforms/$platform/android.jar}"
-export ANDROID_D8_JAR="${ANDROID_D8_JAR:-$ANDROID_HOME/build-tools/$build_tools/lib/d8.jar}"
+export ANDROID_PLATFORM="${ANDROID_PLATFORM:-android-34}"
+export ANDROID_BUILD_TOOLS_VERSION="${ANDROID_BUILD_TOOLS_VERSION:-34.0.0}"
+export ANDROID_JAR="${ANDROID_JAR:-$ANDROID_HOME/platforms/$ANDROID_PLATFORM/android.jar}"
+export ANDROID_D8_JAR="${ANDROID_D8_JAR:-$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS_VERSION/lib/d8.jar}"
 
 printf 'sdk.dir=%s\n' "${ANDROID_HOME//\\//}" > android/local.properties
 
@@ -28,7 +26,7 @@ printf 'sdk.dir=%s\n' "${ANDROID_HOME//\\//}" > android/local.properties
 mkdir -p dist/android
 cp android/app/build/outputs/apk/release/app-release.apk dist/android/hush-app.apk
 if command -v sha256sum >/dev/null 2>&1; then
-  sha256sum dist/android/hush-app.apk > dist/android/hush-app.apk.sha256
+  sha256sum dist/android/hush-app.apk
 else
-  shasum -a 256 dist/android/hush-app.apk > dist/android/hush-app.apk.sha256
-fi
+  shasum -a 256 dist/android/hush-app.apk
+fi > dist/android/hush-app.apk.sha256

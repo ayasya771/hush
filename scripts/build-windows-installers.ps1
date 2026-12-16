@@ -73,11 +73,7 @@ $Metadata = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
 $CargoTargetDir = $Metadata.target_directory
 New-Item -ItemType Directory -Force $OutputDir | Out-Null
 
-$TargetList = @()
-foreach ($Entry in $Targets) {
-    $TargetList += $Entry.Target
-}
-Invoke-Checked "rustup" (@("target", "add") + $TargetList)
+Invoke-Checked "rustup" (@("target", "add") + $Targets.Target)
 
 $MingwBin = Get-MingwBin
 $env:PATH = "$MingwBin;$env:PATH"
@@ -109,26 +105,23 @@ foreach ($Entry in $Targets) {
     Copy-Item $Client (Join-Path $Payload "hush.exe")
     Copy-Item $Relay (Join-Path $Payload "hush-relay.exe")
     Copy-Item (Join-Path $Root "LICENSE") (Join-Path $Payload "readme.txt")
+    $StageInstaller = Join-Path $Stage "hush-setup.exe"
     Push-Location $Stage
     try {
-        $StageInstaller = Join-Path $Stage "hush-setup.exe"
         Invoke-Checked $Makensis @("/DARCH=$($Entry.Arch)", "/DPAYLOAD_DIR=$Payload", "/DOUTPUT_FILE=$StageInstaller", (Join-Path $Root "installer\hush.nsi"))
     }
     finally {
         Pop-Location
     }
-    Copy-Item (Join-Path $Stage "hush-setup.exe") (Join-Path $OutputDir $Entry.Output) -Force
+    Copy-Item $StageInstaller (Join-Path $OutputDir $Entry.Output) -Force
     Remove-Item $Stage -Recurse -Force
     Write-Host "Created $($Entry.Output)"
 }
 
 Get-ChildItem $OutputDir -Filter "hush-setup-*.exe" | ForEach-Object {
-    $Sha = [System.Security.Cryptography.SHA256]::Create()
-    $Hash = [System.BitConverter]::ToString($Sha.ComputeHash([System.IO.File]::ReadAllBytes($_.FullName))).Replace('-', '').ToLowerInvariant()
-    $Sha.Dispose()
     [pscustomobject]@{
         Name = $_.Name
         Bytes = $_.Length
-        SHA256 = $Hash
+        SHA256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     }
 } | Format-Table -AutoSize
