@@ -213,11 +213,9 @@ fn focus_window(window: &slint::Window) {
     #[link(name = "user32")]
     unsafe extern "system" {
         fn SetForegroundWindow(hwnd: *mut core::ffi::c_void) -> i32;
-        fn ShowWindow(hwnd: *mut core::ffi::c_void, cmd: i32) -> i32;
     }
     let hwnd = win32.hwnd.get() as *mut core::ffi::c_void;
     unsafe {
-        ShowWindow(hwnd, 9);
         SetForegroundWindow(hwnd);
     }
 }
@@ -1753,12 +1751,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
     #[cfg(any(target_os = "windows", target_os = "android"))]
     ui.set_status_banner("Screen capture is blocked in hush.".into());
     {
+        #[cfg(not(target_os = "android"))]
         let ui_weak = ui.as_weak();
         ui.on_toggle_fullscreen(move || {
-            #[cfg(debug_assertions)]
-            {
-                let _ = std::fs::write(std::env::temp_dir().join("hush-toggle.log"), "toggle");
-            }
             #[cfg(not(target_os = "android"))]
             {
                 let Some(ui) = ui_weak.upgrade() else { return };

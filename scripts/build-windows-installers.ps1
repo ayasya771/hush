@@ -123,10 +123,12 @@ foreach ($Entry in $Targets) {
 }
 
 Get-ChildItem $OutputDir -Filter "hush-setup-*.exe" | ForEach-Object {
-    $Hash = Get-FileHash $_.FullName -Algorithm SHA256
+    $Sha = [System.Security.Cryptography.SHA256]::Create()
+    $Hash = [System.BitConverter]::ToString($Sha.ComputeHash([System.IO.File]::ReadAllBytes($_.FullName))).Replace('-', '').ToLowerInvariant()
+    $Sha.Dispose()
     [pscustomobject]@{
         Name = $_.Name
         Bytes = $_.Length
-        SHA256 = $Hash.Hash
+        SHA256 = $Hash
     }
 } | Format-Table -AutoSize

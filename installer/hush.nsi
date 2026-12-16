@@ -13,6 +13,7 @@ RequestExecutionLevel user
 !define MUI_ICON "assets\hush.ico"
 !define MUI_UNICON "assets\hush.ico"
 !define MUI_HEADERIMAGE
+!define MUI_HEADERIMAGE_RIGHT
 !define MUI_HEADERIMAGE_BITMAP "assets\installer-header.bmp"
 !define MUI_HEADERIMAGE_UNBITMAP "assets\installer-header.bmp"
 !define MUI_WELCOMEFINISHPAGE_BITMAP "assets\installer-welcome.bmp"

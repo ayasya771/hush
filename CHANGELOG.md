@@ -30,7 +30,7 @@ Protocol version 3.
 - `HUSH_RELAY_KEY` for an authenticated, encrypted relay control channel using ChaCha20-Poly1305.
 - A bounded missed-call check: the client retries the join a few times and then reports "Call was missed" instead of waiting forever.
 - The Edition VI logo kit in the application: the lobby and in-call header carry the light or dark signature for the active theme, and the window icon follows the theme too.
-- Fullscreen as the default window state on Windows, Linux, and ChromeOS, and an immersive fullscreen view on Android.
+- Windowed-maximized as the default on Windows, Linux, and ChromeOS (taskbar visible), with double-click on the background or a video tile toggling true fullscreen; Android opens immersive fullscreen.
 - Screenshots and screen recordings of the hush window are blocked on Windows 10 (2004 or later) and Android, with a startup notice in the lobby.
 - A mobile permission request that asks the operating system for camera and
   microphone access while the application is in use.
@@ -58,6 +58,9 @@ Protocol version 3.
 - The relay no longer accepts forged or tampered control frames when `HUSH_RELAY_KEY` is set; it seals its own replies and drops unauthenticated datagrams.
 - A call that never connects now ends with a clear "Call was missed" notice after bounded retries instead of hanging in the join state.
 - The Windows ARM64 build now embeds the application icon, matching the x64 and x86 installers.
+- The Windows installer no longer flickers: theme branding is applied after the wizard window exists, and the top-right header now shows the green h app icon instead of the full wordmark on both themes.
+- The Windows updater launches silently (no console windows flashing) and ignores repeated update clicks while a download or install is in progress.
+- A maximized window now fills the work area correctly before the taskbar is shown; double-click enters true fullscreen and brings the window into focus.
 - Linux packages use the seal-green application icon, and their metadata no longer describes the software as open source or as storing nothing.
 - The app lobby claim now reads "No accounts · No history" to match the documented threat model.
 

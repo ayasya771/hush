@@ -81,6 +81,13 @@ That is it. Everyone who enters the same code lands in the same call.
 Press **Leave**. The call closes for you and the people stay connected. When
 everyone leaves, the call is gone.
 
+### Window size
+
+On a computer, hush opens in a maximized window with the taskbar visible. Double-click
+the background or a video tile to switch to full screen (the taskbar hides and the
+window takes focus); double-click again to return to the maximized window. On Android
+hush opens full screen.
+
 ### Changing how you appear
 
 - Turn the camera on or off with the camera button.

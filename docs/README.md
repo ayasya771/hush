@@ -97,8 +97,7 @@ artifacts separately and update the download hrefs.
 
 Expectations stated on the page: Windows installers are per-user and unsigned (SmartScreen may warn);
 Android is sideloaded and asks for install and camera/microphone permission; screen sharing is available on Windows and Linux (Wayland/X11);
-the Android app has no relay setting; the app opens fullscreen by default on Windows, Linux, ChromeOS and Android, and
-screenshots and screen recordings of the window are blocked on Windows 10 (2004 or later) and Android. These come from the
+the Android app has no relay setting; the app opens maximized (taskbar visible) on Windows, Linux, and ChromeOS, and double-click on the background or a video tile toggles true fullscreen; Android opens full screen; screenshots and screen recordings of the window are blocked on Windows 10 (2004 or later) and Android. These come from the
 v1.0.0 source and packaging, not device tests.
 
 ## Deploying

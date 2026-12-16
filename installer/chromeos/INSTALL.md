@@ -37,8 +37,10 @@ local network.
 The AppImage needs FUSE (`sudo apt install fuse libfuse2`). The tar.gz bundle is
 already set up to run with `./hush` inside the extracted folder.
 
-The app starts fullscreen on ChromeOS, Windows, and Linux. Press Alt+F4 to close
-it, or use the window controls of the desktop environment.
+The app starts maximized with the taskbar or shelf visible on ChromeOS, Windows, and Linux.
+Double-click the background or a video tile to switch to full screen (the taskbar hides
+and the window takes focus); double-click again to return to the maximized window.
+Press Alt+F4 to close it, or use the window controls of the desktop environment.
 
 ## Camera and microphone
 

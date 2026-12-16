@@ -192,7 +192,7 @@ fn android_download(url: &str, dest: &Path) -> bool {
 }
 
 #[cfg(target_os = "android")]
-fn android_install(dest: &Path) -> bool {
+fn android_install(_dest: &Path) -> bool {
     false
 }
 
