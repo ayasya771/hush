@@ -1,35 +1,70 @@
-# Operating a hush relay
+﻿# Running a hush relay
 
-The relay brokers encrypted meeting frames. It never holds call keys and
-cannot read media or control payload plaintext.
+A relay helps two people find each other when their networks block direct connections.
+It forwards scrambled call frames — it never sees the actual video, audio, or keys.
 
-## Exposure
+---
 
-The relay speaks UDP. Publish exactly one port:
+## Quick start
 
-| Port | Protocol | Purpose |
-| --- | --- | --- |
-| 3478 | UDP | Meeting frames and cookie challenges |
+### 1. Get the relay binary
+Download **hush-relay** from the latest [release](https://github.com/ayasya771/hush/releases) for your platform (Windows, Linux).
 
-Clients also discover peers on the local network over multicast UDP 239.255.42.99.
-That traffic stays on the local segment and must not be forwarded.
-
-Do not expose the relay through a TCP to UDP tunnel. Frame ordering and
-address validation depend on the datagram path.
-
-## Running
-
+### 2. Run it
+Open a terminal and run:
+```bash
+hush-relay
 ```
-hush-relay 0.0.0.0:3478
+The relay listens on **UDP port 3478** by default. It prints one startup line and then runs silently.
+
+### 3. Share the address
+Give the relay's public address (e.g., `relay.example.net:3478`) to both people.
+They run:
+```bash
+HUSH_RELAY_ADDR=relay.example.net:3478 hush
 ```
 
-The process prints one startup line with its version, protocol version, and the
-bound address. It then runs until it receives a termination signal. There is
-no state to flush, so a restart is safe.
+That's it. The relay is now helping their calls connect.
 
-Run it under a supervisor with automatic restart:
+---
 
+## Secure your relay (recommended)
+
+Without a key, the relay passes frames in plaintext — anyone on the path can see who is talking to whom.
+
+### Generate a key
+```bash
+# 64 hex characters = 32 bytes
+openssl rand -hex 32
+# Example output: 00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff
 ```
+
+### Use it on the relay
+```bash
+HUSH_RELAY_KEY=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff hush-relay
+```
+
+### Use it on every client
+```bash
+HUSH_RELAY_ADDR=relay.example.net:3478 \
+HUSH_RELAY_KEY=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff \
+hush
+```
+
+With the key set:
+- Relay control frames are sealed with ChaCha20-Poly1305
+- The relay drops unauthenticated datagrams
+- Clients with the wrong key are rejected
+- Only the relay and clients with the key can see who talks to whom
+
+---
+
+## Run it as a service (Linux)
+
+Create a systemd unit so it restarts automatically:
+
+```ini
+# /etc/systemd/system/hush-relay.service
 [Unit]
 Description=hush relay
 After=network-online.target
@@ -53,123 +88,188 @@ MemoryMax=256M
 WantedBy=multi-user.target
 ```
 
-## Sizing
-
-Each live slot holds a host address, registrants, and pending joiners. The
-relay keeps at most 4096 live slots and at most 256 slots per source address.
-A slot expires when its room goes idle.
-
-The relay keeps no transcripts. Memory use is dominated by the reassembly
-buffers, which are capped at 64 pending messages and 4 per source, each at
-most 16 chunks.
-
-## Configuration
-
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `HUSH_RELAY_BIND` | `0.0.0.0:3478` | Listen address |
-| `HUSH_RELAY_JOIN_BURST` | 30 | Join requests per burst |
-| `HUSH_RELAY_JOIN_REFILL_MS` | 2000 | Join burst refill period |
-| `HUSH_RELAY_SLOT_BURST` | 20 | Slot registrations per burst |
-| `HUSH_RELAY_SLOT_REFILL_MS` | 3000 | Slot burst refill period |
-| `HUSH_RELAY_MAX_LIVE_SLOTS` | 256 | Live slots per source |
-| `HUSH_RELAY_MAX_SLOTS` | 4096 | Live slots overall |
-| `HUSH_RELAY_KEY` | (unset) | 64-character hex key that seals and authenticates relay control frames |
-
-Set `HUSH_RELAY_KEY` to the same 64-character hex value on the relay and on
-every client to encrypt and authenticate relay control frames with
-ChaCha20-Poly1305. A relay with a key drops unauthenticated datagrams and
-refuses clients that use a different key. When the key is unset, the relay
-keeps the legacy plaintext control mode; use that only on a network you trust.
-
-Raising a burst value weakens the anti-amplification guard. Keep the default
-unless a measured load test requires more.
-
-## Monitoring
-
-The relay logs one line at startup and stays quiet afterwards. Use process
-metrics rather than log scraping:
-
-- UDP datagrams received and sent per second
-- Active sockets and active slots
-- Process resident memory
-- Packet drops at the host firewall
-
-A sudden rise in slots without a matching rise in client traffic usually means
-a client is looping on registration.
-
-## Upgrades
-
-1. Build the new relay and confirm `hush-relay --version`.
-2. Replace the running binary during a restart.
-3. Confirm the startup line reports the expected version.
-
-A relay and a client must agree on protocol version 3. A relay of a different
-protocol version answers a mismatched peer with `UpdateNeeded` instead of
-joining it, so mixed versions fail closed.
-
-## Client configuration
-
-Point clients at the relay with `HUSH_RELAY_ADDR`:
-
+Enable and start:
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now hush-relay
 ```
+
+---
+
+## Configuration reference
+
+All settings are environment variables:
+
+| Variable | Default | What it does |
+|----------|---------|-------------|
+| `HUSH_RELAY_BIND` | `0.0.0.0:3478` | Listen address (IP:port) |
+| `HUSH_RELAY_KEY` | (unset) | 64-char hex key to seal/authenticate relay frames |
+| `HUSH_RELAY_MAX_SLOTS` | 4096 | Max live slots total |
+| `HUSH_RELAY_MAX_LIVE_SLOTS` | 256 | Max live slots per source IP |
+| `HUSH_RELAY_JOIN_BURST` | 30 | Join requests per burst |
+| `HUSH_RELAY_JOIN_REFILL_MS` | 2000 | Milliseconds between join refills |
+| `HUSH_RELAY_SLOT_BURST` | 20 | Slot registrations per burst |
+| `HUSH_RELAY_SLOT_REFILL_MS` | 3000 | Milliseconds between slot refills |
+
+> **Tip:** Keep burst/refill defaults unless load testing shows you need more. Higher bursts weaken the anti-amplification guard.
+
+### Example: custom port + key + limits
+```bash
+HUSH_RELAY_BIND=0.0.0.0:4000 \
+HUSH_RELAY_KEY=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff \
+HUSH_RELAY_MAX_SLOTS=2048 \
+HUSH_RELAY_MAX_LIVE_SLOTS=128 \
+hush-relay
+```
+
+---
+
+## Client setup
+
+### Just a relay address
+```bash
 HUSH_RELAY_ADDR=relay.example.net:3478 hush
 ```
 
-The client rejects an unparsable value and reports it in the status banner
-instead of silently falling back to the loopback default.
+### Relay address + key
+```bash
+HUSH_RELAY_ADDR=relay.example.net:3478 \
+HUSH_RELAY_KEY=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff \
+hush
+```
 
-When the relay uses `HUSH_RELAY_KEY`, set the same value on the client before
-launch. Relay control frames are sealed before they leave the client and
-opened only when they authenticate. Without the key, hush falls back to the
-legacy unauthenticated relay mode.
+> The client rejects invalid addresses and shows an error in the status banner instead of silently failing.
 
-## Testing on a slow link
+---
 
-Set `HUSH_NET_SIM` on the client to simulate a degraded network:
+## Network requirements
 
-| Value | Simulated link |
-| --- | --- |
-| `gprs2g` | GPRS 2G |
-| `edge275g` | EDGE 2G |
-| `weak3g` | Weak 3G |
-| `strong3g` | Strong 3G |
+| Port | Protocol | Purpose |
+|------|----------|---------|
+| 3478 | UDP | Meeting frames + cookie challenges |
 
-The value is ignored when it is not one of these names.
+- **UDP only.** Do not run through a TCP-to-UDP tunnel — frame ordering and address validation depend on the datagram path.
+- Local peer discovery uses multicast UDP 239.255.42.99 (stays on LAN, don't forward).
+- The relay must see the **real source IP** of clients (no NAT hiding the source).
 
-## Phone builds
+---
 
-The Android package asks the operating system for camera and microphone
-access when it starts and again when a call begins. A user who refuses keeps
-the call but sees a notice that the camera or microphone is blocked. The app
-never captures without the operating system's permission.
+## Monitoring
 
-## Release builds
+The relay logs one line at startup, then stays quiet. Monitor via process metrics:
 
-The Windows installers are produced by `scripts/build-windows-installers.ps1`.
-It needs NSIS and the `x86_64-pc-windows-msvc`, `i686-pc-windows-msvc`, and
-`aarch64-pc-windows-gnullvm` Rust targets. The 64 bit installer ships the
-desktop client and the relay. Set `HUSH_NSIS_DIR` when NSIS is not on the
-path. The 64 bit ARM build links with the llvm-mingw toolchain, which the
-script downloads on demand and keeps outside the repository.
+| Metric | Why it matters |
+|--------|----------------|
+| UDP datagrams received/sent per second | Traffic volume |
+| Active slots / active sockets | Load |
+| Process resident memory | Should stay under 256 MB |
+| Firewall packet drops | Network issues |
 
-Linux packages are produced by `scripts/build-linux-package.sh`. It builds the
-x86_64 and aarch64 binaries and writes AppImage, .deb, .rpm, and tar.gz
-packages under `dist/linux`, including the desktop entry, the app icon, and the
-relay. ChromeOS runs the Linux package in its Linux container; see
-`installer/chromeos/INSTALL.md`.
+**Warning sign:** A sudden rise in slots without matching client traffic usually means a client is looping on registration.
 
-The Android package is produced by `scripts/build-android-package.sh`. It
-needs the Android SDK with platform 34, build tools 34.0.0, the NDK, a JDK
-17, and `cargo-ndk`. Point `ANDROID_HOME` and `ANDROID_NDK_HOME` at the
-installations. The script builds the Rust libraries, assembles the release
-build, and writes `dist/android/hush-app.apk` with its checksum.
+---
 
-Release signing material stays outside the repository. Put the keystore on
-the build machine, export `HUSH_KEYSTORE_PATH`, `HUSH_KEYSTORE_PASSWORD`, and
-`HUSH_KEYSTORE_ALIAS`. For the release workflow, store the keystore file as
-base64 in the `HUSH_KEYSTORE_BASE64` secret, and the password and alias in
-`HUSH_KEYSTORE_PASSWORD` and `HUSH_KEYSTORE_ALIAS`. The workflow writes the
-keystore to a temporary path, signs the APK, and deletes it with the runner.
-The keystore files, credentials, and local SDK settings are ignored by Git,
-and every push is scanned for secrets.
+## Upgrades
+
+1. Build/download the new `hush-relay` and verify `hush-relay --version`.
+2. Replace the binary and restart the service.
+3. Check the startup line reports the new version.
+
+A relay and client must agree on protocol version 3. A relay of a different version answers a mismatched peer with `UpdateNeeded` instead of joining — mixed versions fail closed.
+
+---
+
+## Client setup
+
+### Just a relay address
+```bash
+HUSH_RELAY_ADDR=relay.example.net:3478 hush
+```
+
+### Relay address + key
+```bash
+HUSH_RELAY_ADDR=relay.example.net:3478 \
+HUSH_RELAY_KEY=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff \
+hush
+```
+
+> The client rejects invalid addresses and shows an error in the status banner instead of silently failing.
+
+---
+
+## Network requirements
+
+| Port | Protocol | Purpose |
+|------|----------|---------|
+| 3478 | UDP | Meeting frames + cookie challenges |
+
+- **UDP only.** Do not run through a TCP-to-UDP tunnel — frame ordering and address validation depend on the datagram path.
+- Local peer discovery uses multicast UDP 239.255.42.99 (stays on LAN, don't forward).
+- The relay must see the **real source IP** of clients (no NAT hiding the source).
+
+---
+
+## Monitoring
+
+The relay logs one line at startup, then stays quiet. Monitor via process metrics:
+
+| Metric | Why it matters |
+|--------|----------------|
+| UDP datagrams received/sent per second | Traffic volume |
+| Active slots / active sockets | Load |
+| Process resident memory | Should stay under 256 MB |
+| Firewall packet drops | Network issues |
+
+**Warning sign:** A sudden rise in slots without matching client traffic usually means a client is looping on registration.
+
+---
+
+## Upgrades
+
+1. Build/download the new `hush-relay` and verify `hush-relay --version`.
+2. Replace the binary and restart the service.
+3. Check the startup line reports the new version.
+
+A relay and client must agree on protocol version 3. A relay of a different version answers a mismatched peer with `UpdateNeeded` instead of joining — mixed versions fail closed.
+
+---
+
+## Testing on a slow link (developers)
+
+Simulate degraded networks on the client:
+
+```bash
+HUSH_NET_SIM=gprs2g hush       # GPRS 2G
+HUSH_NET_SIM=edge275g hush     # EDGE 2G
+HUSH_NET_SIM=weak3g hush       # Weak 3G
+HUSH_NET_SIM=strong3g hush     # Strong 3G
+```
+
+Values not in the table are ignored.
+
+---
+
+## Troubleshooting
+
+| Symptom | Likely cause | Fix |
+|---------|--------------|-----|
+| Clients can't connect | Firewall blocking UDP 3478 | Open UDP 3478 inbound |
+| "UpdateNeeded" error | Version mismatch | Upgrade relay + client together |
+| Key rejected | Key mismatch | Same 64-char hex key on relay + all clients |
+| High slot count, no traffic | Client registration loop | Check client logs / network |
+| Relay won't start | Port in use / permissions | Check `HUSH_RELAY_BIND`, run as non-root |
+
+---
+
+## Security notes
+
+- **Without `HUSH_RELAY_KEY`:** Frames pass in plaintext. Anyone on the path sees who talks to whom.
+- **With `HUSH_RELAY_KEY`:** Relay control frames are ChaCha20-Poly1305 sealed. The relay still sees IP addresses, packet sizes, and timing — but not call content or keys.
+- The relay never stores transcripts. No logs of who called whom.
+- Local LAN discovery (multicast 239.255.42.99) stays on the local segment — never forward it.
+
+---
+
+## Full threat model
+
+See [SECURITY.md](SECURITY.md) for the complete threat model and design rationale.

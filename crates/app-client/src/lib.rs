@@ -201,6 +201,247 @@ fn detach_console() {
 }
 
 #[cfg(target_os = "windows")]
+fn setup_capture_watch(ui: &AppWindow) {
+    use std::time::Instant;
+
+    const VK_MENU: i32 = 0x12;
+    const VK_SHIFT: i32 = 0x10;
+    const VK_LWIN: i32 = 0x5B;
+    const VK_RWIN: i32 = 0x5C;
+    const VK_SNAPSHOT: i32 = 0x2C;
+    const VK_S: i32 = 0x53;
+    const VK_G: i32 = 0x47;
+    const VK_R: i32 = 0x52;
+    const CF_BITMAP: u32 = 2;
+    const CF_DIB: u32 = 8;
+    const CF_DIBV5: u32 = 17;
+    const SCREENSHOT_APPS: &[&str] = &[
+        "snippingtool.exe",
+        "screenclippinghost.exe",
+        "ms-screenclip.exe",
+        "snipaste.exe",
+        "sharex.exe",
+        "greenshot.exe",
+        "lightshot.exe",
+        "flameshot.exe",
+    ];
+    const RECORDER_APPS: &[&str] = &[
+        "obs64.exe",
+        "obs32.exe",
+        "streamlabs obs.exe",
+        "bdcam.exe",
+        "camtasiastudio.exe",
+        "camtasiarecorder.exe",
+        "screentogif.exe",
+        "loom.exe",
+        "action.exe",
+        "fraps.exe",
+        "twitchstudio.exe",
+        "psr.exe",
+        "ezvid.exe",
+        "movavi screen recorder.exe",
+        "screenrec.exe",
+        "xsplit broadcaster.exe",
+        "icecream screen recorder.exe",
+    ];
+    const SCREENSHOT_WARNING: &str = "Screenshots are blocked during a meeting";
+    const RECORDING_WARNING: &str = "Screen recording is blocked during a meeting";
+
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetAsyncKeyState(vk: i32) -> i16;
+        fn GetClipboardSequenceNumber() -> u32;
+        fn IsClipboardFormatAvailable(format: u32) -> i32;
+        fn GetForegroundWindow() -> *mut core::ffi::c_void;
+        fn GetWindowThreadProcessId(hwnd: *mut core::ffi::c_void, pid: *mut u32) -> u32;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut core::ffi::c_void;
+        fn QueryFullProcessImageNameW(
+            handle: *mut core::ffi::c_void,
+            flags: u32,
+            buffer: *mut u16,
+            size: *mut u32,
+        ) -> i32;
+        fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> *mut core::ffi::c_void;
+        fn Process32FirstW(snapshot: *mut core::ffi::c_void, entry: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(snapshot: *mut core::ffi::c_void, entry: *mut ProcessEntry32W) -> i32;
+        fn CloseHandle(handle: *mut core::ffi::c_void) -> i32;
+    }
+
+    fn key_down(vk: i32) -> bool {
+        unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 }
+    }
+
+    fn key_pressed(vk: i32) -> bool {
+        unsafe { (GetAsyncKeyState(vk) & 1) != 0 }
+    }
+
+    fn clipboard_image() -> bool {
+        unsafe {
+            IsClipboardFormatAvailable(CF_DIB) != 0
+                || IsClipboardFormatAvailable(CF_DIBV5) != 0
+                || IsClipboardFormatAvailable(CF_BITMAP) != 0
+        }
+    }
+
+    fn foreground_process() -> Option<String> {
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd.is_null() {
+                return None;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid == 0 {
+                return None;
+            }
+            let handle = OpenProcess(0x1000, 0, pid);
+            if handle.is_null() {
+                return None;
+            }
+            let mut buffer = [0u16; 1024];
+            let mut size = buffer.len() as u32;
+            let ok = QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut size);
+            CloseHandle(handle);
+            if ok == 0 {
+                return None;
+            }
+            let path = String::from_utf16_lossy(&buffer[..size as usize]);
+            Some(
+                path.rsplit(['\\', '/'])
+                    .next()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase(),
+            )
+        }
+    }
+
+    fn running_processes() -> Vec<String> {
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(0x0000_0002, 0);
+            if snapshot.is_null() || snapshot as isize == -1 {
+                return Vec::new();
+            }
+            let mut entry: ProcessEntry32W = std::mem::zeroed();
+            entry.dw_size = std::mem::size_of::<ProcessEntry32W>() as u32;
+            let mut names = Vec::new();
+            if Process32FirstW(snapshot, &mut entry) != 0 {
+                loop {
+                    let end = entry
+                        .sz_exe_file
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(entry.sz_exe_file.len());
+                    if end > 0 {
+                        names.push(
+                            String::from_utf16_lossy(&entry.sz_exe_file[..end])
+                                .to_ascii_lowercase(),
+                        );
+                    }
+                    if Process32NextW(snapshot, &mut entry) == 0 {
+                        break;
+                    }
+                }
+            }
+            CloseHandle(snapshot);
+            names
+        }
+    }
+
+    let ui_weak = ui.as_weak();
+    let timer = Box::leak(Box::new(Timer::default()));
+    let mut last_clipboard = unsafe { GetClipboardSequenceNumber() };
+    let mut baseline: Option<Vec<String>> = None;
+    let mut warn_until: Option<Instant> = None;
+    let mut warn_text: &'static str = "";
+    let mut tick: u32 = 0;
+    timer.start(TimerMode::Repeated, Duration::from_millis(120), move || {
+        let Some(ui) = ui_weak.upgrade() else { return };
+        if ui.get_screen_mode() != 1 {
+            baseline = None;
+            warn_until = None;
+            warn_text = "";
+            last_clipboard = unsafe { GetClipboardSequenceNumber() };
+            if !ui.get_capture_warning().as_str().is_empty() {
+                ui.set_capture_warning("".into());
+            }
+            return;
+        }
+        if baseline.is_none() {
+            baseline = Some(running_processes());
+            last_clipboard = unsafe { GetClipboardSequenceNumber() };
+        }
+        let now = Instant::now();
+        let mut screenshot = key_pressed(VK_SNAPSHOT);
+        if !screenshot
+            && key_pressed(VK_S)
+            && key_down(VK_SHIFT)
+            && (key_down(VK_LWIN) || key_down(VK_RWIN))
+        {
+            screenshot = true;
+        }
+        let sequence = unsafe { GetClipboardSequenceNumber() };
+        if sequence != last_clipboard {
+            last_clipboard = sequence;
+            if clipboard_image() {
+                screenshot = true;
+            }
+        }
+        let win_down = key_down(VK_LWIN) || key_down(VK_RWIN);
+        let alt_down = key_down(VK_MENU);
+        let mut recording = win_down && alt_down && (key_pressed(VK_R) || key_pressed(VK_G));
+        tick = tick.wrapping_add(1);
+        if tick.is_multiple_of(8) {
+            if let Some(name) = foreground_process() {
+                if RECORDER_APPS.contains(&name.as_str()) {
+                    recording = true;
+                } else if SCREENSHOT_APPS.contains(&name.as_str()) {
+                    screenshot = true;
+                }
+            }
+            if !recording && let Some(baseline_names) = baseline.as_ref() {
+                let running = running_processes();
+                if running.iter().any(|name| {
+                    RECORDER_APPS.contains(&name.as_str()) && !baseline_names.contains(name)
+                }) {
+                    recording = true;
+                }
+            }
+        }
+        if screenshot || recording {
+            warn_text = if recording {
+                RECORDING_WARNING
+            } else {
+                SCREENSHOT_WARNING
+            };
+            warn_until = Some(now + Duration::from_millis(3200));
+        }
+        let show = warn_until.is_some_and(|until| now < until);
+        let desired = if show { warn_text } else { "" };
+        if ui.get_capture_warning().as_str() != desired {
+            ui.set_capture_warning(desired.into());
+        }
+    });
+}
+
+#[cfg(target_os = "windows")]
 fn focus_window(window: &slint::Window) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let window_handle = window.window_handle();
@@ -1748,8 +1989,6 @@ pub fn run() -> Result<(), slint::PlatformError> {
         }));
     }
     ui.global::<Theme>().set_dark(profile.borrow().dark_mode);
-    #[cfg(any(target_os = "windows", target_os = "android"))]
-    ui.set_status_banner("Screen capture is blocked in hush.".into());
     {
         #[cfg(not(target_os = "android"))]
         let ui_weak = ui.as_weak();
@@ -1772,16 +2011,22 @@ pub fn run() -> Result<(), slint::PlatformError> {
     }
     share::install_sharer();
     protection::install_protector();
-    let _ = protection::enable_protection(ui.window());
-    #[cfg(target_os = "windows")]
+    // Debug builds stay capturable so the UI can be inspected in screenshots.
+    #[cfg(not(debug_assertions))]
     {
-        let ui_weak = ui.as_weak();
-        slint::Timer::single_shot(Duration::from_millis(800), move || {
-            if let Some(ui) = ui_weak.upgrade() {
-                let _ = protection::enable_protection(ui.window());
-            }
-        });
+        let _ = protection::enable_protection(ui.window());
+        #[cfg(target_os = "windows")]
+        {
+            let ui_weak = ui.as_weak();
+            slint::Timer::single_shot(Duration::from_millis(800), move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    let _ = protection::enable_protection(ui.window());
+                }
+            });
+        }
     }
+    #[cfg(target_os = "windows")]
+    setup_capture_watch(&ui);
     {
         let ui_weak = ui.as_weak();
         let profile_ref = Rc::clone(&profile);

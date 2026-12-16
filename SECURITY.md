@@ -52,6 +52,7 @@ device identity.
   observers still see the client and relay endpoints, packet sizes, and timing.
 - A missed call is reported after a few bounded retries inside the join window.
   No call history is kept and no callback is attempted later.
+- Screen-capture protection covers the hush window only; other windows, notifications, and the system UI remain capturable. hush cannot detect every recording tool or device camera; during a meeting it shows a separate warning for screenshot attempts (Print Screen, Win+Shift+S, screenshots placed on the clipboard, screenshot tools) and for recording attempts it can observe (Win+Alt+R/G, known recording tools started or brought forward, and Android 15+ screen-recording callbacks), while its window stays hidden from capture; Android 14+ reports screenshots through the system screen-capture callback.
 - The first launch shows the license and requires acceptance before the client
   will create or join a meeting.
 - The device identity is stored in the profile file under the platform

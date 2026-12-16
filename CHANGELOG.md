@@ -31,7 +31,7 @@ Protocol version 3.
 - A bounded missed-call check: the client retries the join a few times and then reports "Call was missed" instead of waiting forever.
 - The Edition VI logo kit in the application: the lobby and in-call header carry the light or dark signature for the active theme, and the window icon follows the theme too.
 - Windowed-maximized as the default on Windows, Linux, and ChromeOS (taskbar visible), with double-click on the background or a video tile toggling true fullscreen; Android opens immersive fullscreen.
-- Screenshots and screen recordings of the hush window are blocked on Windows 10 (2004 or later) and Android, with a startup notice in the lobby.
+- Screenshots and screen recordings of the hush window are blocked on Windows 10 (2004 or later) and Android. The lobby carries no capture notice; a screenshot or screen-recording attempt during a meeting shows a separate short warning for that action while the call stays connected.
 - A mobile permission request that asks the operating system for camera and
   microphone access while the application is in use.
 
@@ -61,6 +61,7 @@ Protocol version 3.
 - The Windows installer no longer flickers: theme branding is applied after the wizard window exists, and the top-right header now shows the green h app icon instead of the full wordmark on both themes.
 - The Windows updater launches silently (no console windows flashing) and ignores repeated update clicks while a download or install is in progress.
 - A maximized window now fills the work area correctly before the taskbar is shown; double-click enters true fullscreen and brings the window into focus.
+- Capture-attempt warnings now appear only in a meeting and distinguish the two cases: "Screenshots are blocked during a meeting" and "Screen recording is blocked during a meeting". Windows detects Print Screen, Win+Shift+S, clipboard screenshots, screenshot tools, Win+Alt+R/G, and known recording tools started or brought forward; Android 14+ reports screenshots and Android 15+ reports screen recordings through system callbacks. The meeting connection is not touched.
 - Linux packages use the seal-green application icon, and their metadata no longer describes the software as open source or as storing nothing.
 - The app lobby claim now reads "No accounts · No history" to match the documented threat model.
 

@@ -16,14 +16,19 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.widget.Toast
+import android.window.ScreenCaptureCallback
 
 class MainActivity : NativeActivity() {
     private external fun nativePermissions(camera: Boolean, microphone: Boolean)
+    private var captureCallback: ScreenCaptureCallback? = null
+    private var recordingCallback: Any? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         System.loadLibrary("hush_android")
         super.onCreate(savedInstanceState)
         applyImmersive()
+        registerCaptureWarning()
         reportPermissions()
         requestMediaPermissions()
     }
@@ -39,6 +44,56 @@ class MainActivity : NativeActivity() {
         if (hasFocus) {
             applyImmersive()
         }
+    }
+
+    private fun registerCaptureWarning() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val callback = object : ScreenCaptureCallback() {
+                override fun onScreenCaptured() {
+                    if (isFinishing || isDestroyed) {
+                        return
+                    }
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Screenshots are blocked during a meeting.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+            captureCallback = callback
+            registerScreenCaptureCallback(mainExecutor, callback)
+        }
+        if (Build.VERSION.SDK_INT >= 35) {
+            try {
+                val manager = getSystemService(Context.WINDOW_SERVICE)
+                val callback = java.util.function.Consumer<Int> { state ->
+                    if (state == 1 && !isFinishing && !isDestroyed) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Screen recording is blocked during a meeting.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+                val method = manager.javaClass.getMethod(
+                    "addScreenRecordingCallback",
+                    java.util.concurrent.Executor::class.java,
+                    java.util.function.Consumer::class.java
+                )
+                recordingCallback = callback
+                method.invoke(manager, mainExecutor, callback)
+            } catch (_: Throwable) {
+                // Screen-recording detection needs Android 15 or newer.
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            captureCallback?.let { unregisterScreenCaptureCallback(it) }
+        }
+        captureCallback = null
+        super.onDestroy()
     }
 
     private fun applyImmersive() {

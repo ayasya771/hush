@@ -26,7 +26,10 @@ in, and the call happens.
 - **Nothing is stored.** When everyone leaves, the call is gone. There is no
   list of who called whom, no saved recordings, no messages kept "just in case".
 - **Screenshots and recordings are blocked.** On Windows 10 (2004 or later) and
-  Android, hush hides its window from screenshots and screen recordings.
+  Android, hush hides its window from screenshots and screen recordings. There is no
+  notice on the launch page; if a screenshot or a screen recording is attempted during
+  a meeting, hush shows a short warning specific to that action and the call keeps
+  running.
 - **No accounts, no email, no phone number.** You just need the app and one
   short code.
 - **It is yours to keep.** Hush is not a rented service. There is no subscription
