@@ -141,6 +141,10 @@ LAUNCHER_EOF
     mkdir -p "$APPDIR/usr/share/icons/hicolor/scalable/apps"
     mkdir -p "$APPDIR/usr/share/metainfo"
     cp -r "$PAYLOAD_DIR"/* "$APPDIR/"
+    # appimagetool guesses the architecture from every file in the AppDir; the
+    # README/CHANGELOG text mentions several architectures, so keep docs out of
+    # the AppImage (they remain in the tar.gz, .deb and .rpm packages).
+    rm -rf "$APPDIR/usr/share/doc"
     cat > "$APPDIR/AppRun" <<'APPRUN_EOF'
 #!/usr/bin/env bash
 HERE="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
@@ -160,8 +164,17 @@ APPRUN_EOF
     fi
     ARCH=$(echo "$TARGET" | cut -d"-" -f1)
     export ARCH
+    APPIMAGE_RUNTIME_ARGS=()
+    if [[ "$ARCH" != "$HOST_ARCH" ]]; then
+        # The host appimagetool embeds a runtime for the host architecture; use
+        # the target runtime so the AppImage actually runs on the target CPU.
+        RUNTIME="$STAGE/runtime-${ARCH}"
+        wget -q "https://github.com/AppImage/AppImageKit/releases/download/continuous/runtime-${ARCH}" -O "$RUNTIME"
+        chmod +x "$RUNTIME"
+        APPIMAGE_RUNTIME_ARGS=(--runtime-file "$RUNTIME")
+    fi
     APPIMAGE_NAME="${APP_NAME}-${VERSION}-linux-${TARGET%%-*}.AppImage"
-    "$APPIMAGETOOL" "$APPDIR" "$OUTPUT_DIR/$APPIMAGE_NAME"
+    "$APPIMAGETOOL" "${APPIMAGE_RUNTIME_ARGS[@]}" "$APPDIR" "$OUTPUT_DIR/$APPIMAGE_NAME"
     echo "Created $OUTPUT_DIR/$APPIMAGE_NAME"
 
     if command -v dpkg-deb >/dev/null 2>&1; then
@@ -212,7 +225,7 @@ PRERM_EOF
         echo "dpkg-deb not found, skipping .deb creation"
     fi
 
-    if command -v rpmbuild >/dev/null 2>&1; then
+    if command -v rpmbuild >/dev/null 2>&1 && [ "$RPM_ARCH" = "$(uname -m)" ]; then
         echo "Creating .rpm package..."
         RPM_ROOT="$STAGE/rpmbuild"
         mkdir -p "$RPM_ROOT"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
@@ -282,7 +295,7 @@ SPEC_EOF
         cp "$RPM_ROOT/RPMS/$RPM_ARCH/${APP_NAME}-${VERSION}-1"*.rpm "$OUTPUT_DIR/"
         echo "Created RPM packages in $OUTPUT_DIR/"
     else
-        echo "rpmbuild not found, skipping .rpm creation"
+        echo "rpmbuild not found or target architecture $RPM_ARCH differs from host $(uname -m), skipping .rpm creation"
     fi
 
     echo "Generating checksums..."

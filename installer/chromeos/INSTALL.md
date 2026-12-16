@@ -18,8 +18,9 @@ local network.
 1. Open Settings, then Developers, then turn on the Linux development environment.
 2. Download the package for your processor from the project downloads:
    - `hush-1.0.0-linux-x86_64.AppImage` for Intel and AMD Chromebooks
+   - `hush-1.0.0-linux-aarch64.AppImage` for ARM Chromebooks
    - `hush_1.0.0-1_amd64.deb` for the installed Debian package on x86_64
-   - `hush-1.0.0-linux-x86_64.tar.gz` for a manual install
+   - `hush-1.0.0-linux-x86_64.tar.gz` or `hush-1.0.0-linux-aarch64.tar.gz` for a manual install
 3. Make the AppImage executable and run it:
 
    ```bash
@@ -33,6 +34,10 @@ local network.
    sudo apt install ./hush_1.0.0-1_amd64.deb
    hush
    ```
+
+   On an ARM Chromebook (`uname -m` prints `aarch64`), use
+   `hush-1.0.0-linux-aarch64.AppImage` in place of the x86_64 AppImage. The `.deb`
+   package is available for x86_64; on ARM use the AppImage or the tar.gz bundle.
 
 The AppImage needs FUSE (`sudo apt install fuse libfuse2`). The tar.gz bundle is
 already set up to run with `./hush` inside the extracted folder.

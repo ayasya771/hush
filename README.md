@@ -50,6 +50,7 @@ or phone you want to install on:
 | `hush-setup-x86.exe` | Older or 32-bit Windows computers |
 | `hush-setup-arm64.exe` | Windows computers with an ARM processor |
 | `hush-1.0.0-linux-x86_64.AppImage` | Linux x86_64 (Intel/AMD) and ChromeOS |
+| `hush-1.0.0-linux-aarch64.AppImage` | Linux ARM64 (Chromebooks, Pi 4/5) |
 | `hush_1.0.0-1_amd64.deb` | Debian/Ubuntu/Fedora (installed) |
 | `hush-app.apk` | Android 7.0 and later (64-bit) |
 

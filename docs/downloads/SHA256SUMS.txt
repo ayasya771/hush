@@ -1,3 +1,4 @@
+b02ebf24384c451cc47821d146cc04c38fb5eef959f5b78aeea4f7ad1b226a34  hush-1.0.0-linux-aarch64.AppImage
 a4e9ed1ca7195a28ab6e3072f9f32b57cf00062db395a871ada09c4bb1394204  hush-1.0.0-linux-x86_64.AppImage
 69d6e9f065e9aecf5c7ba908ab73c73d3a9f5eff34e4c8786d94495e170286d2  hush-app.apk
 258d7f6db83bb88e62e13f41bdca73f0e9c98c38a5bc9facbdb337ab002bbce6  hush-setup-arm64.exe
