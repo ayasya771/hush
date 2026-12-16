@@ -1,6 +1,7 @@
 package org.hush.client
 
 import android.Manifest
+import android.app.Activity.ScreenCaptureCallback
 import android.app.AlertDialog
 import android.app.NativeActivity
 import android.content.ClipData
@@ -17,7 +18,6 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.Toast
-import android.window.ScreenCaptureCallback
 
 class MainActivity : NativeActivity() {
     private external fun nativePermissions(camera: Boolean, microphone: Boolean)
@@ -48,7 +48,7 @@ class MainActivity : NativeActivity() {
 
     private fun registerCaptureWarning() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val callback = object : ScreenCaptureCallback() {
+            val callback = object : ScreenCaptureCallback {
                 override fun onScreenCaptured() {
                     if (isFinishing || isDestroyed) {
                         return

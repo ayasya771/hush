@@ -158,3 +158,5 @@ android/.kotlin/
 hush-release*
 /docs/downloads/*
 !/docs/downloads/SHA256SUMS.txt
+
+/_*.ps1
