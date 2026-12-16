@@ -300,7 +300,8 @@ SPEC_EOF
 
     echo "Generating checksums..."
     cd "$OUTPUT_DIR"
-    sha256sum * > SHA256SUMS 2>/dev/null || shasum -a 256 * > SHA256SUMS
+    FILES=$(find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | sort)
+    sha256sum $FILES > SHA256SUMS 2>/dev/null || shasum -a 256 $FILES > SHA256SUMS
 done
 
 echo ""

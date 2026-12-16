@@ -113,7 +113,11 @@ screen sharing.
 
 ## Building
 
-The Linux packages are produced by `scripts/build-linux-package.sh`; it builds the
-x86_64 and aarch64 binaries and writes the AppImage, .deb, .rpm, and tar.gz files
-under `dist/linux`. The Android package is produced by
+The Linux packages are produced by `scripts/build-linux-package.sh`; pass a target
+(`x86_64-unknown-linux-gnu` or `aarch64-unknown-linux-gnu`) to build it. It writes
+the AppImage, .deb and tar.gz (plus an x86_64 `.rpm`) under `dist/linux`. Building
+aarch64 on an x86_64 host needs the arm64 development libraries, the
+`aarch64-linux-gnu` toolchain and `PKG_CONFIG_LIBDIR` set for the target; the
+release workflow in `.github/workflows/release-linux.yml` does this inside an
+Ubuntu 24.04 container. The Android package is produced by
 `scripts/build-android-package.sh`.
