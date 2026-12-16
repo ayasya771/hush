@@ -1,6 +1,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 const RELEASES_URL: &str = "https://api.github.com/repos/ayasya771/hush/releases/latest";
 
 type Fetcher = fn(&str) -> Option<String>;
@@ -124,6 +130,7 @@ pub fn install(dest: &Path) -> bool {
 fn windows_fetch(url: &str) -> Option<String> {
     let output = std::process::Command::new("curl.exe")
         .args(["-sSL", "--max-time", "25", url])
+        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .ok()?;
     if !output.status.success() {
@@ -143,6 +150,7 @@ fn windows_download(url: &str, dest: &Path) -> bool {
             &dest.to_string_lossy(),
             url,
         ])
+        .creation_flags(CREATE_NO_WINDOW)
         .status()
         .is_ok_and(|status| status.success())
 }
@@ -155,6 +163,7 @@ fn windows_install(dest: &Path) -> bool {
     );
     std::process::Command::new("cmd")
         .args(["/C", &script])
+        .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .is_ok()
 }

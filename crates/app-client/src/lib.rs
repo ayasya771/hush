@@ -200,6 +200,28 @@ fn detach_console() {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn focus_window(window: &slint::Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let window_handle = window.window_handle();
+    let Ok(handle) = window_handle.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return;
+    };
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SetForegroundWindow(hwnd: *mut core::ffi::c_void) -> i32;
+        fn ShowWindow(hwnd: *mut core::ffi::c_void, cmd: i32) -> i32;
+    }
+    let hwnd = win32.hwnd.get() as *mut core::ffi::c_void;
+    unsafe {
+        ShowWindow(hwnd, 9);
+        SetForegroundWindow(hwnd);
+    }
+}
+
 #[derive(Clone)]
 struct LocalProfile {
     name: String,
@@ -595,6 +617,7 @@ fn random_u32() -> u32 {
 }
 
 static UPDATE_WINDOW: OnceLock<slint::Weak<AppWindow>> = OnceLock::new();
+static UPDATE_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
 pub fn publish_update(version: String, url: String) {
     update::set_pending(version.clone(), url);
@@ -1689,7 +1712,14 @@ pub fn run() -> Result<(), slint::PlatformError> {
     }
     let ui = AppWindow::new()?;
     #[cfg(not(target_os = "android"))]
-    ui.window().set_fullscreen(true);
+    {
+        let ui_weak = ui.as_weak();
+        slint::Timer::single_shot(Duration::from_millis(120), move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.window().set_maximized(true);
+            }
+        });
+    }
     #[cfg(windows)]
     detach_console();
     let profile_path = selected_profile_path();
@@ -1722,6 +1752,29 @@ pub fn run() -> Result<(), slint::PlatformError> {
     ui.global::<Theme>().set_dark(profile.borrow().dark_mode);
     #[cfg(any(target_os = "windows", target_os = "android"))]
     ui.set_status_banner("Screen capture is blocked in hush.".into());
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_toggle_fullscreen(move || {
+            #[cfg(debug_assertions)]
+            {
+                let _ = std::fs::write(std::env::temp_dir().join("hush-toggle.log"), "toggle");
+            }
+            #[cfg(not(target_os = "android"))]
+            {
+                let Some(ui) = ui_weak.upgrade() else { return };
+                let window = ui.window();
+                if window.is_fullscreen() {
+                    window.set_fullscreen(false);
+                    window.set_maximized(false);
+                    window.set_maximized(true);
+                } else {
+                    window.set_fullscreen(true);
+                    #[cfg(target_os = "windows")]
+                    focus_window(window);
+                }
+            }
+        });
+    }
     share::install_sharer();
     protection::install_protector();
     let _ = protection::enable_protection(ui.window());
@@ -1789,21 +1842,29 @@ pub fn run() -> Result<(), slint::PlatformError> {
     {
         let ui_weak = ui.as_weak();
         ui.on_update_requested(move || {
+            if UPDATE_IN_PROGRESS.swap(true, Ordering::SeqCst) {
+                return;
+            }
             let ui_weak = ui_weak.clone();
             std::thread::spawn(move || {
                 let Some((_, url)) = update::pending() else {
+                    UPDATE_IN_PROGRESS.store(false, Ordering::SeqCst);
                     return;
                 };
                 set_update_label(&ui_weak, "Downloading");
                 let dest = update::download_path();
                 if !update::download(&url, &dest) {
                     set_update_label(&ui_weak, "Update failed");
+                    UPDATE_IN_PROGRESS.store(false, Ordering::SeqCst);
                     return;
                 }
                 set_update_label(&ui_weak, "Installing");
                 if update::install(&dest) {
                     #[cfg(target_os = "windows")]
                     let _ = slint::invoke_from_event_loop(move || std::process::exit(0));
+                } else {
+                    set_update_label(&ui_weak, "Update failed");
+                    UPDATE_IN_PROGRESS.store(false, Ordering::SeqCst);
                 }
             });
         });

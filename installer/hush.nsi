@@ -20,6 +20,7 @@ RequestExecutionLevel user
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_FUNCTION LaunchApp
 !define MUI_FINISHPAGE_RUN_TEXT "Launch ${APP_NAME}"
+!define MUI_CUSTOMFUNCTION_GUIINIT HushGuiInit
 
 !ifndef ARCH
   !error ARCH is required
@@ -61,13 +62,18 @@ Function .onInit
   File /oname=$PLUGINSDIR\installer-header-dark.bmp "assets\installer-header-dark.bmp"
   File /oname=$PLUGINSDIR\installer-welcome.bmp "assets\installer-welcome.bmp"
   File /oname=$PLUGINSDIR\installer-welcome-dark.bmp "assets\installer-welcome-dark.bmp"
+FunctionEnd
+
+Function HushGuiInit
   ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" "AppsUseLightTheme"
-  StrCmp $0 "1" 0 +2
-  SetBrandingImage /RESIZETOFIT "$PLUGINSDIR\installer-header-dark.bmp"
-  SetBrandingImage /RESIZETOFIT "$PLUGINSDIR\installer-welcome-dark.bmp"
-  Goto +2
-  SetBrandingImage /RESIZETOFIT "$PLUGINSDIR\installer-header.bmp"
-  SetBrandingImage /RESIZETOFIT "$PLUGINSDIR\installer-welcome.bmp"
+  StrCmp $0 "1" HushGuiLight
+  SetBrandingImage /IMGID=1046 /RESIZETOFIT "$PLUGINSDIR\installer-header-dark.bmp"
+  File /oname=$PLUGINSDIR\modern-wizard.bmp "assets\installer-welcome-dark.bmp"
+  Goto HushGuiDone
+HushGuiLight:
+  SetBrandingImage /IMGID=1046 /RESIZETOFIT "$PLUGINSDIR\installer-header.bmp"
+  File /oname=$PLUGINSDIR\modern-wizard.bmp "assets\installer-welcome.bmp"
+HushGuiDone:
 FunctionEnd
 
 Function LaunchApp
