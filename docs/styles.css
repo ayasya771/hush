@@ -398,7 +398,7 @@ figure { margin: 0; }
 }
 .hero-signature { display: block; width: 100%; margin-top: clamp(28px, 4vw, 46px); }
 .hero-signature .logo {
-  width: clamp(337px, 43vw, 620px);
+  width: clamp(280px, 43vw, 620px);
   max-width: 100%;
   height: auto;
   margin-inline: auto;
@@ -761,7 +761,7 @@ figure { margin: 0; }
   background: var(--night-2);
   border: 1px solid var(--line-dark);
 }
-.door-stage img, .door-stage .logo { display: block; width: clamp(180px, 18vw, 248px); height: auto; }
+.door-stage img, .door-stage .logo { display: block; width: clamp(160px, 18vw, 248px); height: auto; }
 .door-plate figcaption {
   display: flex;
   flex-wrap: wrap;
@@ -1158,7 +1158,7 @@ figure { margin: 0; }
 @media (max-width: 860px) {
   .header-inner { min-height: 72px; }
   .hero { padding-top: clamp(36px, 6vw, 56px); }
-  .hero-signature .logo { width: clamp(337px, 48vw, 440px); }
+  .hero-signature .logo { width: clamp(280px, 48vw, 440px); }
   .hero-title { font-size: clamp(2.35rem, 6.4vw, 3.45rem); }
   .how-grid { gap: 44px; }
   .steps + .verify-note { margin-top: 24px; }
@@ -1191,7 +1191,7 @@ figure { margin: 0; }
   .lobby-input, .lobby-btn { height: 42px; }
   .door-plate { padding: 8px; }
   .door-stage { padding: 38px 20px; }
-  .door-stage img, .door-stage .logo { width: clamp(150px, 42vw, 190px); }
+  .door-stage img, .door-stage .logo { width: clamp(140px, 42vw, 190px); }
   .fact { grid-template-columns: 32px minmax(0, 1fr); padding: 19px 0; }
   .fact-num { padding-top: 7px; font-size: 10px; }
   .fact-body p { font-size: 14px; }
