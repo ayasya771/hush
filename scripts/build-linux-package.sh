@@ -9,13 +9,15 @@ TARGETS=(
     "x86_64-unknown-linux-gnu|amd64|x86_64"
     "aarch64-unknown-linux-gnu|arm64|aarch64"
 )
+TARGET_FILTER="${1:-}"
 mkdir -p "$OUTPUT_DIR"
 
-VERSION=$(grep '^version = ' "$ROOT/Cargo.toml" | head -n1 | sed 's/version = "//' | sed 's/"//')
+VERSION=$(grep '^version = ' "$ROOT/Cargo.toml" | head -n1 | sed 's/version = "//' | sed 's/"//' | tr -d '\r')
 APP_NAME="hush"
 
 for TARGET_ENTRY in "${TARGETS[@]}"; do
     IFS="|" read -r TARGET DEB_ARCH RPM_ARCH <<< "$TARGET_ENTRY"
+    if [ -n "$TARGET_FILTER" ] && [[ "$TARGET" != "$TARGET_FILTER"* ]]; then continue; fi
     echo "Building $TARGET"
     rustup target add "$TARGET" 2>/dev/null || true
     cargo build --release --locked -p app-client -p core-relay --target "$TARGET"
@@ -126,6 +128,7 @@ LAUNCHER_EOF
 
     cp "$ROOT/LICENSE" "$TAR_DIR/"
     cp "$ROOT/README.md" "$TAR_DIR/" 2>/dev/null || true
+    cp "$ROOT/CHANGELOG.md" "$TAR_DIR/" 2>/dev/null || true
 
     cd "$STAGE"
     tar -czf "$DIST_DIR/${TAR_NAME}.tar.gz" "$TAR_NAME"
@@ -149,9 +152,10 @@ APPRUN_EOF
     cp "$APPDIR/usr/share/applications/$APP_NAME.desktop" "$APPDIR/"
     cp "$APPDIR/usr/share/icons/hicolor/scalable/apps/hush.svg" "$APPDIR/hush.svg" 2>/dev/null || true
 
-    APPIMAGETOOL="$STAGE/appimagetool-x86_64.AppImage"
+    HOST_ARCH=$(uname -m)
+    APPIMAGETOOL="$STAGE/appimagetool-${HOST_ARCH}.AppImage"
     if [[ ! -f "$APPIMAGETOOL" ]]; then
-        wget -q "https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage" -O "$APPIMAGETOOL"
+        wget -q "https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-${HOST_ARCH}.AppImage" -O "$APPIMAGETOOL"
         chmod +x "$APPIMAGETOOL"
     fi
     ARCH=$(echo "$TARGET" | cut -d"-" -f1)
@@ -272,8 +276,8 @@ gtk-update-icon-cache -f /usr/share/icons/hicolor &>/dev/null || true
 * $(date +"%a %b %d %Y") Hush Developers <dev@hush.example> - $VERSION-1
 - Initial release
 SPEC_EOF
-        cd "$STAGE"
-        tar -czf "$RPM_ROOT/SOURCES/${APP_NAME}-${VERSION}.tar.gz" "$TAR_NAME"
+        mkdir -p "$RPM_ROOT/SOURCES"
+        tar -czf "$RPM_ROOT/SOURCES/${APP_NAME}-${VERSION}.tar.gz" -C "$STAGE" "$TAR_NAME"
         rpmbuild --define "_topdir $RPM_ROOT" -bb "$RPM_ROOT/SPECS/$APP_NAME.spec"
         cp "$RPM_ROOT/RPMS/$RPM_ARCH/${APP_NAME}-${VERSION}-1"*.rpm "$OUTPUT_DIR/"
         echo "Created RPM packages in $OUTPUT_DIR/"

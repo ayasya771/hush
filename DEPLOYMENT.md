@@ -167,6 +167,9 @@ build, and writes `dist/android/hush-app.apk` with its checksum.
 
 Release signing material stays outside the repository. Put the keystore on
 the build machine, export `HUSH_KEYSTORE_PATH`, `HUSH_KEYSTORE_PASSWORD`, and
-`HUSH_KEYSTORE_ALIAS`, and store the same values as repository secrets for
-the release workflow. The keystore files and local SDK settings are ignored
-by Git, and every push is scanned for secrets.
+`HUSH_KEYSTORE_ALIAS`. For the release workflow, store the keystore file as
+base64 in the `HUSH_KEYSTORE_BASE64` secret, and the password and alias in
+`HUSH_KEYSTORE_PASSWORD` and `HUSH_KEYSTORE_ALIAS`. The workflow writes the
+keystore to a temporary path, signs the APK, and deletes it with the runner.
+The keystore files, credentials, and local SDK settings are ignored by Git,
+and every push is scanned for secrets.

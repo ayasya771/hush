@@ -76,28 +76,31 @@ is disabled under `prefers-reduced-motion`).
 
 | File | Size | Notes |
 | --- | --- | --- |
-| `hush-setup-x64.exe` | 6.6 MB | Most Windows PCs, 64-bit |
-| `hush-setup-arm64.exe` | 6.3 MB | Windows on ARM |
-| `hush-setup-x86.exe` | 6.3 MB | Older 32-bit Windows |
-| `hush-app.apk` | 36.2 MB | Android 7.0+, arm64-v8a and x86_64; 64-bit only |
-| `hush-1.0.0-linux-x86_64.AppImage` | ~25 MB | Linux x86_64 (Intel/AMD), ChromeOS |
-| `hush-1.0.0-linux-aarch64.AppImage` | ~25 MB | Linux ARM64 (Chromebooks, Pi 4/5) |
-| `hush_1.0.0-1_amd64.deb` | ~25 MB | Debian/Ubuntu/Fedora (installed) |
+| `hush-setup-x64.exe` | 6.7 MB | Most Windows PCs, 64-bit |
+| `hush-setup-arm64.exe` | 6.4 MB | Windows on ARM |
+| `hush-setup-x86.exe` | 6.4 MB | Older 32-bit Windows |
+| `hush-app.apk` | 36.5 MB | Android 7.0+, arm64-v8a and x86_64; 64-bit only |
+| `hush-1.0.0-linux-x86_64.AppImage` | 9.0 MB | Linux x86_64 (Intel/AMD), ChromeOS |
+| `hush-1.0.0-linux-aarch64.AppImage` | 9.0 MB | Linux ARM64 (Chromebooks, Pi 4/5) |
+| `hush_1.0.0-1_amd64.deb` | 7.0 MB | Debian/Ubuntu/Fedora (installed) |
 
 All links are relative, so the page and `downloads/` must be deployed together (or the hrefs updated).
-`SHA256SUMS.txt` was recomputed from the files present and matches the three Windows installers and
-the Android APK. The Linux/ChromeOS rows point at files produced by `scripts/build-linux-package.sh`;
-copy those artifacts into `downloads/` and add their hashes before publishing. Do **not** use
-`dist/android/hush-app.apk.sha256`: it is stale. The repository currently has no GitHub Release or tag
-and the workflow attaches artifacts to Actions runs only, so the page does not link to a Releases page.
-When a release is published, point the rows at the release assets and update the README/rail if needed.
-Note that the repository's root `.gitignore` excludes `*.exe` and `*.apk`; if you deploy from a git
-checkout, add the downloads to the deploy bundle explicitly (or host them separately and update the
-seven download hrefs).
+`SHA256SUMS.txt` is recomputed from the files present and matches all seven artifacts: the three
+Windows installers, the Android APK, the two AppImages and the amd64 `.deb`. The `.rpm` and `.tar.gz`
+builds live under `dist/linux/` and are not linked from the page. The release workflows attach every
+artifact to a GitHub Release on a `v*` tag; no tag has been published yet, so the page does not link to
+a Releases page. When a release is published, point the rows at the release assets and update this
+README and the rail if needed.
+
+The repository's root `.gitignore` excludes installers, APKs, AppImages, `.deb`/`.rpm` packages, and
+`docs/downloads/*` except `SHA256SUMS.txt`. Deploy `docs/downloads/` alongside the page, or host the
+artifacts separately and update the download hrefs.
 
 Expectations stated on the page: Windows installers are per-user and unsigned (SmartScreen may warn);
 Android is sideloaded and asks for install and camera/microphone permission; screen sharing is available on Windows and Linux (Wayland/X11);
-the Android app has no relay setting. These come from the v1.0.0 source and packaging, not device tests.
+the Android app has no relay setting; the app opens fullscreen by default on Windows, Linux, ChromeOS and Android, and
+screenshots and screen recordings of the window are blocked on Windows 10 (2004 or later) and Android. These come from the
+v1.0.0 source and packaging, not device tests.
 
 ## Deploying
 
