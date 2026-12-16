@@ -1720,6 +1720,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         }));
     }
     ui.global::<Theme>().set_dark(profile.borrow().dark_mode);
+    ui.set_status_banner("Screen capture is blocked in hush.".into());
     share::install_sharer();
     protection::install_protector();
     let _ = protection::enable_protection();

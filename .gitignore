@@ -145,3 +145,16 @@ $RECYCLE.BIN/
 .directory
 .Trash-*
 .nfs*
+
+/.work/
+/archive_v1/
+/_*.cmd
+/_*.sh
+/_*.py
+/run_*.cmd
+/*.png
+android/.kotlin/
+*.salive
+hush-release*
+/docs/downloads/*
+!/docs/downloads/SHA256SUMS.txt

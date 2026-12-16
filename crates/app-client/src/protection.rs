@@ -14,11 +14,25 @@ pub fn enable_protection() -> bool {
 #[cfg(target_os = "windows")]
 fn windows_protection() -> bool {
     use std::process::Command;
-    let script = "Add-Type -AssemblyName System.Runtime.WindowsRuntime; $coreWindow = [Windows.UI.Core.CoreWindow]::GetForCurrentThread(); if ($coreWindow) { $coreWindow.add_IsVisibleChanged({ param($s, $e) { if (-not $coreWindow.Visible) { $coreWindow.Dispatcher.RunAsync([Windows.UI.Core.CoreDispatcherPriority]::Normal, { [Windows.UI.ViewManagement.ApplicationView]::GetForCurrentView().TryEnterFullScreenMode() }) } }) }";
+    let script = r#"
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class HushCapture {
+    [DllImport("user32.dll")] public static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
+    public static bool Block(long hwnd) { return SetWindowDisplayAffinity(new IntPtr(hwnd), 0x11); }
+}
+"@
+for ($i = 0; $i -lt 40; $i++) {
+    $p = Get-Process -Name hush, app-client -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+    if ($p -and [HushCapture]::Block($p.MainWindowHandle.ToInt64())) { break }
+    Start-Sleep -Milliseconds 500
+}
+"#;
     Command::new("powershell")
-        .args(["-NoProfile", "-Command", script])
-        .status()
-        .is_ok_and(|s| s.success())
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", script])
+        .spawn()
+        .is_ok()
 }
 
 #[cfg(all(target_os = "linux", not(target_os = "android")))]

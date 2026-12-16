@@ -25,6 +25,8 @@ in, and the call happens.
   key to open it.
 - **Nothing is stored.** When everyone leaves, the call is gone. There is no
   list of who called whom, no saved recordings, no messages kept "just in case".
+- **Screenshots and recordings are blocked.** On Windows 10 (2004 or later) and
+  Android, hush hides its window from screenshots and screen recordings.
 - **No accounts, no email, no phone number.** You just need the app and one
   short code.
 - **It is yours to keep.** Hush is not a rented service. There is no subscription
@@ -138,6 +140,7 @@ guide and [SECURITY.md](SECURITY.md) for the full threat model.
 - It does not protect you from someone who already has your device.
 - It does not keep a missed call or call you back later; it reports the call as missed and moves on.
 - A relay sees the addresses, packet sizes and timing of the traffic it forwards.
+- It cannot stop someone from photographing the screen with a separate camera.
 - It is not a replacement for emergency services.
 
 ## Legal

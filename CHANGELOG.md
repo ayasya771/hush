@@ -31,6 +31,7 @@ Protocol version 3.
 - A bounded missed-call check: the client retries the join a few times and then reports "Call was missed" instead of waiting forever.
 - The Edition VI logo kit in the application: the lobby and in-call header carry the light or dark signature for the active theme, and the window icon follows the theme too.
 - Fullscreen as the default window state on Windows, Linux, and ChromeOS, and an immersive fullscreen view on Android.
+- Screenshots and screen recordings of the hush window are blocked on Windows 10 (2004 or later) and Android, with a startup notice in the lobby.
 - A mobile permission request that asks the operating system for camera and
   microphone access while the application is in use.
 
