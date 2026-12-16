@@ -206,19 +206,6 @@
             </li>
           </ol>
         </div>
-
-        <div class="privacy-note">
-          <div class="privacy-note-head">
-            <span class="micro">Plain limits</span>
-            <a href="https://github.com/ayasya771/hush/security/policy">Full threat model <svg class="icon icon-ext" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg></a>
-          </div>
-          <ul class="limits">
-            <li>hush does not protect a device someone else already holds, or a device that is already compromised.</li>
-            <li>Relay control frames are encrypted and authenticated only when the relay and every client share <code>HUSH_RELAY_KEY</code>. Without it, someone on the path can see who is talking to whom and when. Even with the key, the relay sees addresses, packet sizes and timing.</li>
-            <li>A call that never connects is reported as missed after a few retries. Nothing is kept and no callback is made later.</li>
-            <li>It is not a replacement for emergency services.</li>
-          </ul>
-        </div>
       </div>
     </section>
 
@@ -325,7 +312,7 @@
           <nav class="footer-nav" aria-label="Footer">
             <a href="https://github.com/ayasya771/hush/blob/main/DEPLOYMENT.md">Relay Guide</a>
             <a href="https://github.com/ayasya771/hush/blob/main/LICENSE">License</a>
-            <a href="https://github.com/ayasya771/hush/security/policy">Security</a>
+            <a href="https://github.com/ayasya771/hush/security/policy">Security Policy</a>
           </nav>
         </div>
 
