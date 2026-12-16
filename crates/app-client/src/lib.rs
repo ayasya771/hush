@@ -1,8 +1,8 @@
 slint::include_modules!();
 
 mod cleanup;
-mod protection;
-mod share;
+pub mod protection;
+pub mod share;
 mod update;
 
 use core_crypto::cpace_oquake::{
@@ -1689,7 +1689,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     }
     let ui = AppWindow::new()?;
     #[cfg(not(target_os = "android"))]
-    ui.window().set_maximized(true);
+    ui.window().set_fullscreen(true);
     #[cfg(windows)]
     detach_console();
     let profile_path = selected_profile_path();

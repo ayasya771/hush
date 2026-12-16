@@ -897,6 +897,7 @@ component ShareSourceCard inherits Rectangle {
 
 export component AppWindow inherits Window {
     title: "hush";
+    icon: Theme.dark ? @image-url("hush-app-icon-dark.svg") : @image-url("hush-app-icon.svg");
     min-width: 340px;
     min-height: 460px;
     preferred-width: 1040px;
@@ -1060,6 +1061,8 @@ export component AppWindow inherits Window {
                         height: root.is-mobile ? 24px : 28px;
                         width: self.height * 522 / 128;
                         image-fit: contain;
+                        accessible-role: image;
+                        accessible-label: "hush";
                     }
                 }
 
@@ -1224,7 +1227,7 @@ export component AppWindow inherits Window {
 
             Text {
                 width: 100%;
-                    text: "NO ACCOUNTS  ·  NO LOGS  ·  " + root.app-version;
+                    text: "NO ACCOUNTS  ·  NO HISTORY  ·  " + root.app-version;
                 font-family: "Consolas";
                 color: Theme.text-muted;
                 font-size: 10.5px;
@@ -1566,6 +1569,15 @@ export component AppWindow inherits Window {
             width: self.preferred-width;
             height: root.top-h;
             spacing: 8px;
+
+            if !root.is-mobile : Image {
+                source: Theme.dark ? @image-url("lobby-signature-dark.svg") : @image-url("lobby-signature-light.svg");
+                height: 22px;
+                width: self.height * 522 / 128;
+                image-fit: contain;
+                accessible-role: image;
+                accessible-label: "hush";
+            }
 
             if root.active-code != "" : Rectangle {
                 width: code-inner.preferred-width + 2px;

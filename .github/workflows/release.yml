@@ -53,7 +53,16 @@ jobs:
       - name: install cargo-ndk
         run: cargo install cargo-ndk --locked
       - name: build package
-        run: bash scripts/build-android-package.sh
+        env:
+          HUSH_KEYSTORE_BASE64: ${{ secrets.HUSH_KEYSTORE_BASE64 }}
+          HUSH_KEYSTORE_PASSWORD: ${{ secrets.HUSH_KEYSTORE_PASSWORD }}
+          HUSH_KEYSTORE_ALIAS: ${{ secrets.HUSH_KEYSTORE_ALIAS }}
+        run: |
+          if [ -n "$HUSH_KEYSTORE_BASE64" ]; then
+            echo "$HUSH_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/hush-release.jks"
+            export HUSH_KEYSTORE_PATH="$RUNNER_TEMP/hush-release.jks"
+          fi
+          bash scripts/build-android-package.sh
       - uses: actions/upload-artifact@v4
         with:
           name: hush-android-package
@@ -87,7 +96,7 @@ jobs:
         run: |
           tag="${GITHUB_REF_NAME}"
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
-          if [ "${tag#v}" != "${version}" ]; then
+          if [ -n "${tag}" ] && [ "${tag#v}" != "${version}" ]; then
             echo "tag ${tag} does not match version ${version}"
             exit 1
           fi

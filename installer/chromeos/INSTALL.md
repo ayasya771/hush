@@ -1,151 +1,113 @@
 # Hush on ChromeOS
 
-ChromeOS runs Linux applications through **Crostini** (Linux development environment). Hush can be installed on ChromeOS using any of the standard Linux package formats.
+ChromeOS can run hush in two ways: the Android app on supported Chromebooks, or the
+Linux build inside the Linux development environment (Crostini).
 
-## Quick Install (Recommended)
+## Option A: the Android app
 
-### Option 1: Flatpak (Easiest, most integrated)
+1. Download `hush-app.apk` from the releases page or the project downloads.
+2. Open it on the Chromebook and allow installs from this source.
+3. Allow camera and microphone when asked.
 
-1. Enable Linux development environment in ChromeOS Settings → Developers → Linux development environment
-2. Install Flatpak:
+The APK needs Android 7.0 or later and is built for arm64-v8a and x86_64.
+Like the Android build on a phone, it has no relay setting and connects over the
+local network.
+
+## Option B: the Linux build (Crostini)
+
+1. Open Settings, then Developers, then turn on the Linux development environment.
+2. Download the package for your processor from the project downloads:
+   - `hush-1.0.0-linux-x86_64.AppImage` for Intel and AMD Chromebooks
+   - `hush-1.0.0-linux-aarch64.AppImage` for ARM Chromebooks
+   - `hush_1.0.0-1_amd64.deb` for the installed Debian package on x86_64
+   - `hush-1.0.0-linux-x86_64.tar.gz` or `hush-1.0.0-linux-aarch64.tar.gz` for a manual install
+3. Make the AppImage executable and run it:
+
    ```bash
-   sudo apt update && sudo apt install flatpak
-   ```
-3. Add Flathub repository:
-   ```bash
-   flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-   ```
-4. Install Hush:
-   ```bash
-   flatpak install flathub dev.hush.Hush
-   ```
-   (Or download the `.flatpak` file from releases and run `flatpak install hush.flatpak`)
-
-5. Run from ChromeOS app launcher or terminal: `flatpak run dev.hush.Hush`
-
-### Option 2: AppImage (No installation needed)
-
-1. Download the latest `hush-<version>-x86_64.AppImage` from [releases](https://github.com/ayasya771/hush/releases)
-2. Make it executable:
-   ```bash
-   chmod +x hush-*.AppImage
-   ```
-3. Run it:
-   ```bash
-   ./hush-*.AppImage
+   chmod +x hush-1.0.0-linux-x86_64.AppImage
+   ./hush-1.0.0-linux-x86_64.AppImage
    ```
 
-### Option 3: Debian Package (.deb)
+   For the Debian package:
 
-1. Download `hush_<version>-1_amd64.deb` from releases
-2. Install:
    ```bash
-   sudo apt install ./hush_*.deb
-   ```
-3. Run from app launcher or terminal: `hush`
-
-### Option 4: Tar.gz (Manual)
-
-1. Download `hush-<version>-linux-x86_64.tar.gz` from releases
-2. Extract:
-   ```bash
-   tar -xzf hush-*.tar.gz
-   cd hush-*/
-   ```
-3. Run:
-   ```bash
-   ./hush
+   sudo apt install ./hush_1.0.0-1_amd64.deb
+   hush
    ```
 
-## Permissions Required
+The AppImage needs FUSE (`sudo apt install fuse libfuse2`). The tar.gz bundle is
+already set up to run with `./hush` inside the extracted folder.
 
-For Hush to work properly on ChromeOS, you need to grant these permissions:
+The app starts fullscreen on ChromeOS, Windows, and Linux. Press Alt+F4 to close
+it, or use the window controls of the desktop environment.
 
-### Camera & Microphone
-- ChromeOS will prompt for camera/microphone access when you first join a call
-- Allow both in the system permission dialog
+## Camera and microphone
 
-### Screen Sharing
-- For screen sharing to work, you may need to enable:
-  ```bash
-  # In ChromeOS Linux settings, enable "Allow Linux to access your microphone"
-  # and "Allow Linux to access your camera"
-  ```
+ChromeOS asks for camera and microphone access the first time a call starts. Allow
+both. If access was refused, open ChromeOS Settings, then Linux, and enable camera
+and microphone access for the Linux container, then restart the app.
 
-### Network
-- Hush uses UDP for WebRTC. ChromeOS Linux environment has full network access by default.
-- If using a relay, ensure port 3478 (UDP) is accessible.
+## Network and relay
 
-## Known Limitations on ChromeOS
+hush finds other people on the same network directly. To connect across networks,
+both sides need a relay. The app has no relay setting: set `HUSH_RELAY_ADDR` and,
+when the relay uses one, `HUSH_RELAY_KEY`, before starting it from the terminal:
 
-1. **Hardware acceleration**: Video encoding/decoding may use software fallback on some Chromebooks
-2. **App indicator**: The system tray icon may not appear in ChromeOS shelf (use the app window)
-3. **Notifications**: Desktop notifications work through the Linux notification daemon
-4. **Auto-start**: Flatpak/AppImage don't support auto-start on ChromeOS login
+```bash
+HUSH_RELAY_ADDR=relay.example.net:3478 HUSH_RELAY_KEY=<64 hex characters> hush
+```
+
+You can run the relay in the Linux container for personal use:
+
+```bash
+HUSH_RELAY_KEY=<64 hex characters> hush-relay 0.0.0.0:3478
+```
+
+The relay listens on UDP 3478. Give both people the address of the relay. The key
+must match on the relay and on every client; without it, hush uses the older
+unauthenticated relay mode. See `DEPLOYMENT.md` for the full relay guide.
+
+## Known limitations on ChromeOS
+
+- Hardware acceleration depends on the Chromebook; some models may use a software fallback.
+- The Linux package may not show an app indicator on the ChromeOS shelf; use the app window.
+- Screen sharing is supported on Windows and Linux desktop; it may not capture the
+  ChromeOS desktop from inside the Linux container.
+- Auto-start on ChromeOS login is not provided.
 
 ## Troubleshooting
 
 ### Camera not detected
+
 ```bash
-# Check if camera is accessible in Linux container
 v4l2-ctl --list-devices
-# If empty, restart Linux container: right-click terminal → "Shut down Linux" → reopen
 ```
 
+If the list is empty, grant camera access in ChromeOS Settings, then restart the Linux
+container (right-click the terminal, Shut down Linux, and reopen it).
+
 ### Microphone not working
+
 ```bash
-# Check PulseAudio
 pactl list sources short
-# Restart PulseAudio if needed
 pulseaudio -k && pulseaudio --start
 ```
 
-### Screen sharing shows black screen
-- Ensure you're using Wayland (default on modern ChromeOS)
-- Try switching to X11: `GDK_BACKEND=x11 hush`
-- Grant screen recording permission in ChromeOS settings
+### AppImage will not run
 
-### AppImage won't run
 ```bash
-# Install FUSE (required for AppImage)
 sudo apt install fuse libfuse2
 ```
 
-### Flatpak not showing in launcher
-```bash
-# Update desktop database
-flatpak update --appstream
-# Or restart the Linux container
-```
+### Screen sharing shows a black screen
 
-## Building for ChromeOS
+Screen capture needs a desktop session that exposes the display to the Linux
+container. If it captures a black screen, use the Windows or Linux desktop build for
+screen sharing.
 
-The standard Linux x86_64 binaries work on ChromeOS (Crostini uses Debian/Ubuntu base).
+## Building
 
-For ARM64 Chromebooks, build with:
-```bash
-rustup target add aarch64-unknown-linux-gnu
-cargo build --release --target aarch64-unknown-linux-gnu -p app-client -p core-relay
-```
-
-Then package using the same scripts with `ARCH=aarch64` and `TARGET=aarch64-unknown-linux-gnu`.
-
-## Relay on ChromeOS
-
-You can run the Hush relay on ChromeOS for personal use:
-```bash
-# Terminal 1
-hush-relay 0.0.0.0:3478
-
-# Terminal 2 (or share with friends)
-HUSH_RELAY_ADDR=<your-chromeos-ip>:3478 hush
-```
-
-Note: ChromeOS Linux container has its own IP. Find it with `ip addr show eth0`.
-
-## Updates
-
-- **Flatpak**: `flatpak update`
-- **AppImage**: Download new version
-- **.deb**: `sudo apt update && sudo apt upgrade hush`
-- **Tar.gz**: Download and extract new version
+The Linux packages are produced by `scripts/build-linux-package.sh`; it builds the
+x86_64 and aarch64 binaries and writes the AppImage, .deb, .rpm, and tar.gz files
+under `dist/linux`. The Android package is produced by
+`scripts/build-android-package.sh`.

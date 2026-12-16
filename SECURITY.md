@@ -30,6 +30,12 @@ The relay is treated as hostile. It sees source addresses, frame sizes, and
 timing. It cannot derive the meeting password, the CPaceOQUAKE session key,
 the MLS group key, or the media keys.
 
+Since 1.0.0, control datagrams between a client and the relay can be sealed
+with ChaCha20-Poly1305 under a shared 32-byte `HUSH_RELAY_KEY`. When both sides
+have the key, an observer on the path cannot read or forge relay control
+frames. When the key is not set, hush keeps the legacy unauthenticated relay
+mode. The relay itself still sees the endpoints, packet sizes, and timing.
+
 A host that is compromised can observe the media it receives and the members
 it admits. A guest that is compromised can observe the media it receives until
 the host removes it and a new epoch is committed.
@@ -40,8 +46,12 @@ device identity.
 
 ## Known limits
 
-- The relay addresses are not authenticated, so an attacker on the path can
-  observe who is talking to whom and when.
+- Relay control frames are encrypted and authenticated only when the relay
+  and the clients share `HUSH_RELAY_KEY`. Without the key, an attacker on the
+  path can observe who is talking to whom and when. Even with the key, on-path
+  observers still see the client and relay endpoints, packet sizes, and timing.
+- A missed call is reported after a few bounded retries inside the join window.
+  No call history is kept and no callback is attempted later.
 - The first launch shows the license and requires acceptance before the client
   will create or join a meeting.
 - The device identity is stored in the profile file under the platform

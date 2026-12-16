@@ -17,6 +17,8 @@ mod android {
         app_client::set_media_permission_request(request_media_permissions);
         app_client::set_clipboard_writer(write_clipboard);
         app_client::set_clipboard_clearer(clear_clipboard);
+        app_client::share::set_sharer(android_share);
+        app_client::protection::set_protector(android_protection);
     }
 
     fn with_activity<F>(action: F)
@@ -82,6 +84,94 @@ mod android {
             )?;
             Ok(())
         });
+    }
+
+    fn android_protection() -> bool {
+        with_activity(|env, activity| {
+            let window = env
+                .call_method(
+                    activity,
+                    jni_str!("getWindow"),
+                    jni_sig!("()Landroid/view/Window;"),
+                    &[],
+                )?
+                .l()?;
+            let flag = env
+                .get_static_field(
+                    jni_str!("android/view/Window"),
+                    jni_str!("FLAG_SECURE"),
+                    jni_sig!("I"),
+                )?
+                .i()?;
+            env.call_method(
+                &window,
+                jni_str!("addFlags"),
+                jni_sig!("(I)V"),
+                &[flag.into()],
+            )?;
+            Ok(())
+        });
+        true
+    }
+
+    fn android_share(title: &str, text: &str) -> bool {
+        let title = title.to_string();
+        let text = text.to_string();
+        with_activity(move |env, activity| {
+            let title_j = env.new_string(&title)?;
+            let text_j = env.new_string(&text)?;
+            let action = env
+                .get_static_field(
+                    jni_str!("android/content/Intent"),
+                    jni_str!("ACTION_SEND"),
+                    jni_sig!("Ljava/lang/String;"),
+                )?
+                .l()?;
+            let intent = env.new_object(
+                jni_str!("android/content/Intent"),
+                jni_sig!("(Ljava/lang/String;)V"),
+                &[(&action).into()],
+            )?;
+            let plain = env.new_string("text/plain")?;
+            env.call_method(
+                &intent,
+                jni_str!("setType"),
+                jni_sig!("(Ljava/lang/String;)Landroid/content/Intent;"),
+                &[(&plain).into()],
+            )?;
+            let subject_key = env.new_string("android.intent.extra.SUBJECT")?;
+            let text_key = env.new_string("android.intent.extra.TEXT")?;
+            env.call_method(
+                &intent,
+                jni_str!("putExtra"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;"),
+                &[(&subject_key).into(), (&title_j).into()],
+            )?;
+            env.call_method(
+                &intent,
+                jni_str!("putExtra"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;"),
+                &[(&text_key).into(), (&text_j).into()],
+            )?;
+            let chooser = env
+                .call_static_method(
+                    jni_str!("android/content/Intent"),
+                    jni_str!("createChooser"),
+                    jni_sig!(
+                        "(Landroid/content/Intent;Ljava/lang/CharSequence;)Landroid/content/Intent;"
+                    ),
+                    &[(&intent).into(), (&title_j).into()],
+                )?
+                .l()?;
+            env.call_method(
+                activity,
+                jni_str!("startActivity"),
+                jni_sig!("(Landroid/content/Intent;)V"),
+                &[(&chooser).into()],
+            )?;
+            Ok(())
+        });
+        true
     }
 
     fn clear_clipboard(codes: &[String]) {

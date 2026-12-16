@@ -26,6 +26,11 @@ Protocol version 3.
 - Operator documentation for relay exposure, sizing, configuration, and
   upgrades.
 - Three Windows installers, one per processor family, and an Android package.
+- Linux packages for x86_64 and aarch64 (AppImage, .deb, .rpm, tar.gz) and a ChromeOS install guide.
+- `HUSH_RELAY_KEY` for an authenticated, encrypted relay control channel using ChaCha20-Poly1305.
+- A bounded missed-call check: the client retries the join a few times and then reports "Call was missed" instead of waiting forever.
+- The Edition VI logo kit in the application: the lobby and in-call header carry the light or dark signature for the active theme, and the window icon follows the theme too.
+- Fullscreen as the default window state on Windows, Linux, and ChromeOS, and an immersive fullscreen view on Android.
 - A mobile permission request that asks the operating system for camera and
   microphone access while the application is in use.
 
@@ -47,6 +52,14 @@ Protocol version 3.
 - The relay address variable is `HUSH_RELAY_ADDR` and the network simulator
   variable is `HUSH_NET_SIM`.
 
+### Fixed
+
+- The relay no longer accepts forged or tampered control frames when `HUSH_RELAY_KEY` is set; it seals its own replies and drops unauthenticated datagrams.
+- A call that never connects now ends with a clear "Call was missed" notice after bounded retries instead of hanging in the join state.
+- The Windows ARM64 build now embeds the application icon, matching the x64 and x86 installers.
+- Linux packages use the seal-green application icon, and their metadata no longer describes the software as open source or as storing nothing.
+- The app lobby claim now reads "No accounts · No history" to match the documented threat model.
+
 ### Removed
 
 - The SPAKE2 handshake, the wrapped room key exchange, and the single key
@@ -55,6 +68,8 @@ Protocol version 3.
 
 ### Security
 
+- Relay control frames are sealed and authenticated with ChaCha20-Poly1305 when `HUSH_RELAY_KEY` is configured; unauthenticated datagrams are dropped.
+- Missed-call retries are bounded to a few attempts inside the join window, with no call history kept and no later callback.
 - Zeroization coverage for the password-authenticated exchange.
 - A dudect timing suite for the password-authenticated exchange.
 - Impaired network proofs for the full v3 join on 2G, EDGE, weak 3G, and

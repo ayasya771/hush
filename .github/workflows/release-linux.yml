@@ -51,7 +51,25 @@ jobs:
             fuse \
             libfuse2 \
             wget \
-            file
+            file \
+            pkg-config \
+            gcc-aarch64-linux-gnu \
+            libglib2.0-dev \
+            libgtk-3-dev \
+            libx11-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libasound2-dev \
+            libpulse-dev \
+            libdbus-1-dev \
+            libv4l-dev \
+            libudev-dev \
+            libfontconfig1-dev \
+            libfreetype-dev
       - name: install appimagetool (x86_64)
         if: matrix.arch == 'x86_64'
         run: |
@@ -70,12 +88,16 @@ jobs:
       - name: version check
         run: |
           tag="${GITHUB_REF_NAME}"
-          version=$(sed -n 's/^version = "(.*)"/\1/p' Cargo.toml | head -n 1)
-          if [ "${tag#v}" != "${version}" ]; then
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          if [ -n "${tag}" ] && [ "${tag#v}" != "${version}" ]; then
             echo "tag ${tag} does not match version ${version}"
             exit 1
           fi
       - name: build binaries
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+          AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
         run: cargo build --release --locked -p app-client -p core-relay --target ${{ matrix.target }}
       - name: prepare payload
         run: |
@@ -108,7 +130,7 @@ jobs:
           HEREDOC_EOF
       - name: create icon
         run: |
-          cp landing/assets/logo/hush-app-icon.svg payload/usr/share/icons/hicolor/scalable/apps/hush.svg
+          cp docs/assets/logo/hush-app-icon.svg payload/usr/share/icons/hicolor/scalable/apps/hush.svg
       - name: create metainfo
         run: |
           cat > payload/usr/share/metainfo/hush.metainfo.xml <<'HEREDOC_EOF'
@@ -123,8 +145,8 @@ jobs:
               <ul>
                 <li>End-to-end encrypted calls</li>
                 <li>No accounts, no phone numbers, no email required</li>
-                <li>Nothing stored - when everyone leaves, the call is gone</li>
-                <li>Open source and free for personal use</li>
+                <li>No call history, no recordings, no saved media</li>
+                <li>Personal-use license, not open source</li>
               </ul>
             </description>
             <url type="homepage">https://github.com/ayasya771/hush</url>
@@ -138,7 +160,7 @@ jobs:
             </provides>
             <screenshots>
               <screenshot type="default">
-                <image>https://raw.githubusercontent.com/ayasya771/hush/main/landing/preview-desktop.png</image>
+                <image>https://raw.githubusercontent.com/ayasya771/hush/main/docs/preview-desktop.png</image>
                 <caption>Main call window</caption>
               </screenshot>
             </screenshots>
@@ -171,6 +193,8 @@ jobs:
           cp README.md "$TAR_NAME/" 2>/dev/null || true
           tar -czf "${{ matrix.dist_dir }}/$TAR_NAME.tar.gz" "$TAR_NAME"
       - name: create AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
           APPDIR="AppDir"
           mkdir -p "$APPDIR/usr/bin"
@@ -212,7 +236,7 @@ jobs:
           Description: Private peer-to-peer video calls
            Hush lets you talk to the people you choose, face to face, with nobody else
            listening in and nothing left behind. No accounts, no phone numbers, no email
-           required. End-to-end encrypted. Nothing stored.
+           required. End-to-end encrypted. No history.
           Depends: libc6 (>= 2.31), libglib2.0-0 (>= 2.64), libgtk-3-0 (>= 3.24), libwebkit2gtk-4.0-37 (>= 2.32), libayatana-appindicator3-1 (>= 0.5), libgdk-pixbuf-2.0-0 (>= 2.40), libasound2 (>= 1.2), libpulse0 (>= 14), libv4l-0 (>= 1.20), libudev1 (>= 245)
           Recommends: gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav
           HEREDOC_EOF

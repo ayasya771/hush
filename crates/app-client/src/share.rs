@@ -45,89 +45,6 @@ pub fn rotate_share_url(code: &str) -> String {
     url
 }
 
-#[cfg(target_os = "android")]
-fn android_share(title: &str, text: &str) -> bool {
-    use android_activity::AndroidApp;
-    use jni::JavaVM;
-    let Some(app) = AndroidApp::get_instance() else {
-        return false;
-    };
-    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr() as _) };
-    let Ok(mut env) = vm.attach_current_thread() else {
-        return false;
-    };
-    let activity = app.activity_as_ptr();
-    let title_j = match env.new_string(title) {
-        Ok(s) => s,
-        Err(_) => return false,
-    };
-    let text_j = match env.new_string(text) {
-        Ok(s) => s,
-        Err(_) => return false,
-    };
-    let intent_class = match env.find_class("android/content/Intent") {
-        Ok(c) => c,
-        Err(_) => return false,
-    };
-    let send_action = match env.get_static_field(intent_class, "ACTION_SEND", "Ljava/lang/String;")
-    {
-        Ok(f) => f.l().ok(),
-        Err(_) => return false,
-    }
-    .flatten();
-    let send_action = send_action?;
-    let intent = match env.new_object(
-        "android/content/Intent",
-        "(Ljava/lang/String;)V",
-        &[(&send_action).into()],
-    ) {
-        Ok(o) => o,
-        Err(_) => return false,
-    };
-    let _ = env.call_method(
-        &intent,
-        "setType",
-        "(Ljava/lang/String;)Landroid/content/Intent;",
-        &[(&env.new_string("text/plain").ok()?).into()],
-    );
-    let _ = env.call_method(
-        &intent,
-        "putExtra",
-        "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
-        &[
-            (&env.new_string("android.intent.extra.SUBJECT").ok()?).into(),
-            (&title_j).into(),
-        ],
-    );
-    let _ = env.call_method(
-        &intent,
-        "putExtra",
-        "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
-        &[
-            (&env.new_string("android.intent.extra.TEXT").ok()?).into(),
-            (&text_j).into(),
-        ],
-    );
-    let chooser = match env.call_static_method(
-        "android/content/Intent",
-        "createChooser",
-        "(Landroid/content/Intent;Ljava/lang/CharSequence;)Landroid/content/Intent;",
-        &[(&intent).into(), (&title_j).into()],
-    ) {
-        Ok(c) => c.l().ok(),
-        Err(_) => return false,
-    }
-    .flatten();
-    let chooser = chooser?;
-    let _ = env.call_method(
-        activity,
-        "startActivity",
-        "(Landroid/content/Intent;)V",
-        &[(&chooser).into()],
-    );
-    true
-}
-
 #[cfg(target_os = "windows")]
 fn windows_share(title: &str, text: &str) -> bool {
     use std::process::Command;
@@ -169,9 +86,7 @@ fn linux_share(title: &str, text: &str) -> bool {
 }
 
 #[cfg(target_os = "android")]
-pub fn install_sharer() {
-    set_sharer(android_share);
-}
+pub fn install_sharer() {}
 
 #[cfg(target_os = "windows")]
 pub fn install_sharer() {

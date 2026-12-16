@@ -74,6 +74,13 @@ most 16 chunks.
 | `HUSH_RELAY_SLOT_REFILL_MS` | 3000 | Slot burst refill period |
 | `HUSH_RELAY_MAX_LIVE_SLOTS` | 256 | Live slots per source |
 | `HUSH_RELAY_MAX_SLOTS` | 4096 | Live slots overall |
+| `HUSH_RELAY_KEY` | (unset) | 64-character hex key that seals and authenticates relay control frames |
+
+Set `HUSH_RELAY_KEY` to the same 64-character hex value on the relay and on
+every client to encrypt and authenticate relay control frames with
+ChaCha20-Poly1305. A relay with a key drops unauthenticated datagrams and
+refuses clients that use a different key. When the key is unset, the relay
+keeps the legacy plaintext control mode; use that only on a network you trust.
 
 Raising a burst value weakens the anti-amplification guard. Keep the default
 unless a measured load test requires more.
@@ -112,6 +119,11 @@ HUSH_RELAY_ADDR=relay.example.net:3478 hush
 The client rejects an unparsable value and reports it in the status banner
 instead of silently falling back to the loopback default.
 
+When the relay uses `HUSH_RELAY_KEY`, set the same value on the client before
+launch. Relay control frames are sealed before they leave the client and
+opened only when they authenticate. Without the key, hush falls back to the
+legacy unauthenticated relay mode.
+
 ## Testing on a slow link
 
 Set `HUSH_NET_SIM` on the client to simulate a degraded network:
@@ -140,6 +152,12 @@ It needs NSIS and the `x86_64-pc-windows-msvc`, `i686-pc-windows-msvc`, and
 desktop client and the relay. Set `HUSH_NSIS_DIR` when NSIS is not on the
 path. The 64 bit ARM build links with the llvm-mingw toolchain, which the
 script downloads on demand and keeps outside the repository.
+
+Linux packages are produced by `scripts/build-linux-package.sh`. It builds the
+x86_64 and aarch64 binaries and writes AppImage, .deb, .rpm, and tar.gz
+packages under `dist/linux`, including the desktop entry, the app icon, and the
+relay. ChromeOS runs the Linux package in its Linux container; see
+`installer/chromeos/INSTALL.md`.
 
 The Android package is produced by `scripts/build-android-package.sh`. It
 needs the Android SDK with platform 34, build tools 34.0.0, the NDK, a JDK

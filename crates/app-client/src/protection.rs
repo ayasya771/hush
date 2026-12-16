@@ -11,38 +11,6 @@ pub fn enable_protection() -> bool {
     PROTECTOR.get().is_some_and(|f| f())
 }
 
-#[cfg(target_os = "android")]
-fn android_protection() -> bool {
-    use android_activity::AndroidApp;
-    use jni::JavaVM;
-    let Some(app) = AndroidApp::get_instance() else {
-        return false;
-    };
-    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr() as _) };
-    let Ok(mut env) = vm.attach_current_thread() else {
-        return false;
-    };
-    let activity = app.activity_as_ptr();
-    let window_class = match env.find_class("android/view/Window") {
-        Ok(c) => c,
-        Err(_) => return false,
-    };
-    let flag_secure = match env.get_static_field(window_class, "FLAG_SECURE", "I") {
-        Ok(f) => f.i().ok(),
-        Err(_) => return false,
-    }
-    .flatten();
-    let flag_secure = flag_secure?;
-    let window = match env.call_method(activity, "getWindow", "()Landroid/view/Window;", &[]) {
-        Ok(w) => w.l().ok(),
-        Err(_) => return false,
-    }
-    .flatten();
-    let window = window?;
-    let _ = env.call_method(&window, "addFlags", "(I)V", &[flag_secure.into()]);
-    true
-}
-
 #[cfg(target_os = "windows")]
 fn windows_protection() -> bool {
     use std::process::Command;
@@ -63,9 +31,7 @@ fn linux_protection() -> bool {
 }
 
 #[cfg(target_os = "android")]
-pub fn install_protector() {
-    set_protector(android_protection);
-}
+pub fn install_protector() {}
 
 #[cfg(target_os = "windows")]
 pub fn install_protector() {

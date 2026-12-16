@@ -13,7 +13,7 @@ remembers that choice on the next visit.
 Double-click `index.html` (fonts, illustrations and local downloads work from `file://`), or serve it:
 
 ```powershell
-python -m http.server 8787 --directory landing
+python -m http.server 8787 --directory docs
 ```
 
 Then open <http://127.0.0.1:8787/>. There is no build step, framework, analytics or third-party request.
@@ -67,13 +67,12 @@ is disabled under `prefers-reduced-motion`).
   so it stays legible on both grounds. No logo is outlined, shadowed or stretched.
 - **What is drawn vs. captured.** The lobby plate (Fig. 01) and door plate (Fig. 02) are HTML/CSS
   illustrations built from the current app's palette and labels, not screenshots. The lobby's footer
-  reads `NO ACCOUNTS · NO HISTORY · V1.0.0`; the shipped app's footer says `NO LOGS`, which is
-  shorthand the page deliberately does not repeat (the relay sees addresses, sizes and timing, and
-  prints one startup line). The illustration is labelled as a figure, not a screenshot.
+  reads `NO ACCOUNTS · NO HISTORY · V1.0.0`, matching the shipped app's footer and the documented
+  threat model (the relay sees addresses, sizes and timing, and prints one startup line). The illustration is labelled as a figure, not a screenshot.
 
 ## Downloads
 
-`landing/downloads/` is where the page's v1.0.0 artifacts live:
+`docs/downloads/` is where the page's v1.0.0 artifacts live:
 
 | File | Size | Notes |
 | --- | --- | --- |
@@ -102,7 +101,7 @@ the Android app has no relay setting. These come from the v1.0.0 source and pack
 
 ## Deploying
 
-The folder is a complete static site. Upload `landing/` (including `downloads/`) to any static host,
+The folder is a complete static site. Upload `docs/` (including `downloads/`) to any static host,
 or serve it from a subpath. Before sharing publicly:
 
 1. Set absolute URLs for `og:image` and `twitter:image` (currently relative: `assets/og-image.png`),
@@ -122,8 +121,9 @@ root `README.md`:
 - Verification shows numbers (two lines of four five-digit groups), not symbols.
 - Lowercase `hush` in running text, including sentence starts, as in the brand book.
 - No "No logs", "nothing stored", "anonymous", "untraceable", "open source", "free" or "call anyone,
-  anywhere" claims. The local profile is disclosed, as are relay metadata, the unauthenticated relay
-  address, missed calls and emergency-services limits. Self-hosting a relay is for personal use only;
+  anywhere" claims. The local profile is disclosed, as are relay metadata, the relay-key
+  authentication caveat (frames are sealed and authenticated only when `HUSH_RELAY_KEY` is set),
+  bounded missed-call retries, and emergency-services limits. Self-hosting a relay is for personal use only;
   public/commercial/organisational hosting is not permitted by the licence, and the page does not invite it.
 - The licence is described as personal-use, not open source; it is accepted on first launch. The full
   text is linked from the page; the repository's Personal-Use License still governs the software.

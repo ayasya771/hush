@@ -4,9 +4,10 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 OUTPUT_DIR="$ROOT/dist/linux"
+DIST_DIR="$OUTPUT_DIR"
 TARGETS=(
-    "x86_64-unknown-linux-gnu|hush-x86_64.AppImage|amd64|x86_64"
-    "aarch64-unknown-linux-gnu|hush-arm64.AppImage|arm64|aarch64"
+    "x86_64-unknown-linux-gnu|amd64|x86_64"
+    "aarch64-unknown-linux-gnu|arm64|aarch64"
 )
 mkdir -p "$OUTPUT_DIR"
 
@@ -14,7 +15,7 @@ VERSION=$(grep '^version = ' "$ROOT/Cargo.toml" | head -n1 | sed 's/version = "/
 APP_NAME="hush"
 
 for TARGET_ENTRY in "${TARGETS[@]}"; do
-    IFS="|" read -r TARGET OUTPUT DEB_ARCH RPM_ARCH <<< "$TARGET_ENTRY"
+    IFS="|" read -r TARGET DEB_ARCH RPM_ARCH <<< "$TARGET_ENTRY"
     echo "Building $TARGET"
     rustup target add "$TARGET" 2>/dev/null || true
     cargo build --release --locked -p app-client -p core-relay --target "$TARGET"
@@ -60,7 +61,7 @@ StartupNotify=true
 StartupWMClass=hush
 DESKTOP_EOF
 
-    cp "$ROOT/crates/app-client/ui/lobby-signature-light.svg" "$PAYLOAD_DIR/usr/share/icons/hicolor/scalable/apps/hush.svg"
+    cp "$ROOT/docs/assets/logo/hush-app-icon.svg" "$PAYLOAD_DIR/usr/share/icons/hicolor/scalable/apps/hush.svg"
 
     cat > "$PAYLOAD_DIR/usr/share/metainfo/$APP_NAME.metainfo.xml" <<META_EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -74,8 +75,8 @@ DESKTOP_EOF
     <ul>
       <li>End-to-end encrypted calls</li>
       <li>No accounts, no phone numbers, no email required</li>
-      <li>Nothing stored - when everyone leaves, the call is gone</li>
-      <li>Open source and free for personal use</li>
+      <li>No call history, no recordings, no saved media</li>
+      <li>Personal-use license, not open source</li>
     </ul>
   </description>
   <url type="homepage">https://github.com/ayasya771/hush</url>
@@ -89,7 +90,7 @@ DESKTOP_EOF
   </provides>
   <screenshots>
     <screenshot type="default">
-      <image>https://raw.githubusercontent.com/ayasya771/hush/main/landing/preview-desktop.png</image>
+      <image>https://raw.githubusercontent.com/ayasya771/hush/main/docs/preview-desktop.png</image>
       <caption>Main call window</caption>
     </screenshot>
   </screenshots>
@@ -155,8 +156,9 @@ APPRUN_EOF
     fi
     ARCH=$(echo "$TARGET" | cut -d"-" -f1)
     export ARCH
-    "$APPIMAGETOOL" "$APPDIR" "$OUTPUT_DIR/$OUTPUT"
-    echo "Created $OUTPUT_DIR/$OUTPUT"
+    APPIMAGE_NAME="${APP_NAME}-${VERSION}-linux-${TARGET%%-*}.AppImage"
+    "$APPIMAGETOOL" "$APPDIR" "$OUTPUT_DIR/$APPIMAGE_NAME"
+    echo "Created $OUTPUT_DIR/$APPIMAGE_NAME"
 
     if command -v dpkg-deb >/dev/null 2>&1; then
         echo "Creating .deb package..."
@@ -181,7 +183,7 @@ Homepage: https://github.com/ayasya771/hush
 Description: Private peer-to-peer video calls
  Hush lets you talk to the people you choose, face to face, with nobody else
  listening in and nothing left behind. No accounts, no phone numbers, no email
- required. End-to-end encrypted. Nothing stored.
+ required. End-to-end encrypted. No history.
 Depends: libc6 (>= 2.31), libglib2.0-0 (>= 2.64), libgtk-3-0 (>= 3.24), libwebkit2gtk-4.0-37 (>= 2.32), libayatana-appindicator3-1 (>= 0.5), libgdk-pixbuf-2.0-0 (>= 2.40), libasound2 (>= 1.2), libpulse0 (>= 14), libv4l-0 (>= 1.20), libudev1 (>= 245)
 Recommends: gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav
 CONTROL_EOF
