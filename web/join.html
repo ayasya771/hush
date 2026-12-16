@@ -181,26 +181,9 @@
                 display.textContent = 'Invalid link';
             }
 
-            function tryOpenApp(scheme) {
-                const url = scheme + '://join/' + encodeURIComponent(code);
-                const start = Date.now();
-                const iframe = document.createElement('iframe');
-                iframe.style.display = 'none';
-                iframe.src = url;
-                document.body.appendChild(iframe);
-                setTimeout(function() {
-                    if (Date.now() - start < 1500) {
-                        window.location.href = 'https://hush.example.com/download';
-                    }
-                    document.body.removeChild(iframe);
-                }, 1500);
-            }
-
             document.getElementById('openAppBtn').addEventListener('click', function(e) {
                 e.preventDefault();
-                if (code) {
-                    tryOpenApp('hush');
-                }
+                window.location.href = 'https://github.com/ayasya771/hush/releases/latest/download/hush-app.apk';
             });
 
             const platformUrls = {

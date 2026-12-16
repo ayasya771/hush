@@ -87,6 +87,11 @@ $env:AR_aarch64_pc_windows_gnullvm = Join-Path $MingwBin "llvm-ar.exe"
 
 foreach ($Entry in $Targets) {
     Write-Host "Building $($Entry.Target)"
+    if ($Entry.Arch -eq "arm64") {
+        $env:WINDRES = Join-Path $MingwBin "aarch64-w64-mingw32-windres.exe"
+    } else {
+        Remove-Item Env:WINDRES -ErrorAction SilentlyContinue
+    }
     Invoke-Checked "cargo" @("build", "--release", "--locked", "-p", "app-client", "-p", "core-relay", "--target", $Entry.Target)
     $ReleaseDir = Join-Path $CargoTargetDir "$($Entry.Target)\release"
     $Client = Join-Path $ReleaseDir "app-client.exe"

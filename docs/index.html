@@ -186,7 +186,7 @@
               <div class="fact-body">
                 <h3>The relay holds no keys.</h3>
                 <p>On the same local network, hush can connect directly. Across networks, it needs a relay. The relay passes sealed packets and cannot open a call. It sees addresses, traffic sizes and timing.</p>
-                <p class="fact-note"><span class="note-tag">Relay</span> The Windows installer includes hush-relay for your own calls. The Android app has no relay setting.</p>
+                <p class="fact-note"><span class="note-tag">Relay</span> The Windows installers and the Linux packages include hush-relay for your own calls. The Android app has no relay setting.</p>
               </div>
             </li>
             <li class="fact">
@@ -214,8 +214,8 @@
           </div>
           <ul class="limits">
             <li>hush does not protect a device someone else already holds, or a device that is already compromised.</li>
-            <li>The relay address is not authenticated. Someone on the path can see who is talking to whom and when.</li>
-            <li>It does not call back after a missed call; it does not know one was missed.</li>
+            <li>Relay control frames are encrypted and authenticated only when the relay and every client share <code>HUSH_RELAY_KEY</code>. Without it, someone on the path can see who is talking to whom and when. Even with the key, the relay sees addresses, packet sizes and timing.</li>
+            <li>A call that never connects is reported as missed after a few retries. Nothing is kept and no callback is made later.</li>
             <li>It is not a replacement for emergency services.</li>
           </ul>
         </div>
