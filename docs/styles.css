@@ -236,6 +236,7 @@ figure { margin: 0; }
 }
 .brand { grid-column: 1; display: inline-flex; align-items: center; justify-self: start; padding: 6px 0; text-decoration: none; }
 .brand .logo { display: block; height: 28px; width: auto; }
+.brand .logo-app { height: 30px; width: 30px; }
 .primary-nav {
   grid-column: 2;
   display: flex;
@@ -1168,6 +1169,7 @@ figure { margin: 0; }
   .primary-nav { display: none; }
   .header-inner { min-height: 68px; }
   .brand img, .brand .logo { height: 26px; }
+  .brand .logo-app { height: 26px; width: 26px; }
   .theme-toggle { width: 38px; height: 38px; }
   .theme-toggle .icon-sun,
   .theme-toggle .icon-moon { width: 18px; height: 18px; }
