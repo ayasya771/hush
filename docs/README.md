@@ -24,9 +24,9 @@ Then open <http://127.0.0.1:8787/>. There is no build step, framework, analytics
 | --- | --- |
 | Hero | Signature, **Private calls. Nothing kept.**, the short subtitle `Private video calls without the clutter. No accounts, no chat, no feed. Just you and your loved ones.`, one centred **Download** button that jumps to the download section, and a small release rail. |
 | 01 · The room | Three steps (open hush, share the code, join), the "when everyone leaves" line, a Verify reminder, and a drawn lobby plate. |
-| 02 · What stays in the room | The limit first, four privacy facts with small print on the relay and the local profile, the app-icon plate, and Plain limits with a link to the security policy. |
-| 03 · Download | The v1.0.0 artifacts with real sizes, licence note, checksums, project link, and Good-to-know notes. |
-| Footer | On-seal signature, section links, relay guide, GitHub, licence, security policy, copyright, release line and Back to top. It sits outside `<main>` so it is exposed as a `contentinfo` landmark. |
+| 02 · Privacy Policies | Four privacy facts with small print on the relay and the local profile, and the app-icon plate. |
+| 03 · Download | The v1.0.0 artifacts and the licence note. |
+| Footer | On-seal signature, relay guide, licence, security policy, copyright and Back to top. It sits outside `<main>` so it is exposed as a `contentinfo` landmark. |
 
 The page is deliberately short: no feature grid, FAQ, pricing, testimonials, stock photography or
 invented social proof. Its interactions are the light/dark toggle, a scroll-triggered fade for section
@@ -123,9 +123,9 @@ root `README.md`:
 - Verification shows numbers (two lines of four five-digit groups), not symbols.
 - Lowercase `hush` in running text, including sentence starts, as in the brand book.
 - No "No logs", "nothing stored", "anonymous", "untraceable", "open source", "free" or "call anyone,
-  anywhere" claims. The local profile is disclosed, as are relay metadata, the relay-key
-  authentication caveat (frames are sealed and authenticated only when `HUSH_RELAY_KEY` is set),
-  bounded missed-call retries, and emergency-services limits. Self-hosting a relay is for personal use only;
+  anywhere" claims. The local profile is disclosed, as are relay metadata: the relay sees addresses,
+  packet sizes and timing, and relay control frames can only be authenticated when the relay and
+  clients share `HUSH_RELAY_KEY`. Self-hosting a relay is for personal use only;
   public/commercial/organisational hosting is not permitted by the licence, and the page does not invite it.
 - The licence is described as personal-use, not open source; it is accepted on first launch. The full
   text is linked from the page; the repository's Personal-Use License still governs the software.
@@ -150,9 +150,9 @@ The social card's source is not shipped; it was rendered at 1200 × 630 from the
   tree, alt text for the signature, reduced-motion path. Verification numbers and caveats use readable
   body sizes; mono is reserved for labels and data.
 - **Behaviour:** no-JS (all content visible because JS adds the reveal classes), reduced motion,
-  file:// preview, the hero Download button lands on `#download` at the 24 px scroll offset, Windows
-  and Android download links return 200, SHA-256 checksums, internal anchors and
-  external links (GitHub repo, licence, relay guide in `DEPLOYMENT.md`, security policy).
+  file:// preview, the hero Download button lands on `#download` at the 24 px scroll offset, Windows,
+  Linux and Android download links return 200 (checksums in `downloads/SHA256SUMS.txt`), internal anchors and
+  external links (licence, relay guide in `DEPLOYMENT.md`, security policy).
 - **Assets:** all local images and fonts load; fonts are small (about 85 KB total); no external requests.
 
 ## Credits
