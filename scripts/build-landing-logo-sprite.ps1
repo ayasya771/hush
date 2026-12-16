@@ -3,7 +3,6 @@ $Root = Split-Path -Parent $PSScriptRoot
 $Landing = Join-Path $Root "landing"
 $Html = Join-Path $Landing "index.html"
 
-# Logo file -> symbol id.
 $Symbols = [ordered]@{
     "logo-small"  = "hush-signature-small.svg"
     "logo-medium" = "hush-signature.svg"
@@ -12,7 +11,6 @@ $Symbols = [ordered]@{
     "logo-icon"   = "hush-app-icon.svg"
 }
 
-# Brand fills become token-driven classes so a mode switch repaints the artwork.
 $FillMap = [ordered]@{
     "#1A1713" = "lg-ink"
     "#F4F0E7" = "lg-paper"
@@ -29,7 +27,6 @@ foreach ($Entry in $Symbols.GetEnumerator()) {
     $ViewBox = [regex]::Match($Svg, 'viewBox="([^"]+)"').Groups[1].Value
     if (-not $ViewBox) { throw "Missing viewBox in $File" }
 
-    # Keep only the drawing: drop title/desc (the <use> host carries the label).
     $Svg = [regex]::Replace($Svg, '<title id="t">.*?</title>', '', 'Singleline')
     $Svg = [regex]::Replace($Svg, '<desc id="d">.*?</desc>', '', 'Singleline')
     $Svg = [regex]::Replace($Svg, '<svg[^>]*>', '')
@@ -47,13 +44,10 @@ $Sprite = $Parts -join ""
 
 $Content = Get-Content -LiteralPath $Html -Raw
 
-# Drop the sprite if a previous run already inserted one.
 $Content = [regex]::Replace($Content, '<svg class="logo-sprite".*?</svg>\s*', '', 'Singleline')
 
-# Insert the sprite as the first child of <body>.
 $Content = [regex]::Replace($Content, '(<body id="top">)', '$1' + "`r`n" + $Sprite, 1)
 
-# Replace every <img> logo with an inline <svg><use> that inherits the tokens.
 $Replacements = @(
     @{
         Pattern = '<img src="assets/logo/hush-signature-small\.svg" alt="hush" width="130" height="32">'

@@ -15,7 +15,6 @@ pub const RELAY_RESEND_WINDOW: Duration = Duration::from_secs(10);
 pub const RELAY_RECENT_MESSAGES: usize = 16;
 pub const RELAY_COOKIE_SCOPE: [u8; 8] = [0u8; 8];
 
-/// Length of the ChaCha20-Poly1305 nonce prepended to a sealed relay envelope.
 pub const RELAY_NONCE_LEN: usize = 12;
 
 struct Sent {

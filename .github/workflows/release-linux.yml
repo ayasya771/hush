@@ -261,7 +261,6 @@ jobs:
           %setup -q -n %{name}-%{version}-linux-${{ matrix.arch }}
 
           %build
-          # Nothing to build, binaries are pre-compiled
 
           %install
           rm -rf %{buildroot}

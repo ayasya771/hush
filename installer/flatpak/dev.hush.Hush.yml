@@ -1,6 +1,4 @@
 flatpak-builder --install --user --force-clean build-dir dev.hush.Hush.yml
-# Flatpak manifest for Hush
-# Build with: flatpak-builder --install --user --force-clean build-dir dev.hush.Hush.yml
 
 app-id: dev.hush.Hush
 runtime: org.freedesktop.Platform
@@ -8,27 +6,18 @@ runtime-version: '24.08'
 sdk: org.freedesktop.Sdk
 command: hush
 finish-args:
-  # Network access for WebRTC
   - --share=network
-  # Camera access
   - --device=video
-  # Microphone access
   - --device=audio
-  # PulseAudio access
   - --socket=pulseaudio
-  # Wayland/X11 for GUI
   - --socket=wayland
   - --socket=x11
-  # Desktop integration
   - --share=ipc
   - --socket=system-dbus
   - --socket=session-dbus
-  # Access to user files for screen sharing
   - --filesystem=xdg-run/pipewire-0:rw
   - --filesystem=xdg-run/pipewire-0.lock:rw
-  # GPU acceleration
   - --device=dri
-  # AppIndicator support
   - --talk-name=org.kde.StatusNotifierWatcher
   - --talk-name=org.ayatana.StatusNotifierWatcher
 cleanup:
@@ -61,7 +50,6 @@ modules:
         dest-filename: hush-relay
       - type: file
         path: ../../../crates/app-client/ui/app.slint
-        # We'll generate the desktop/metainfo files from scripts
       - type: script
         dest-filename: hush.desktop
         commands:

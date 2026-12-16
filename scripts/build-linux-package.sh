@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Build script for Linux packages (x86_64 and aarch64)
-# Supports: AppImage, tar.gz, .deb, .rpm
 
 set -euo pipefail
 
@@ -103,7 +101,6 @@ META_EOF
 
     mkdir -p "$OUTPUT_DIR"
 
-    # Create tar.gz archive
     echo "Creating tar.gz package..."
     TAR_NAME="${APP_NAME}-${VERSION}-linux-${TARGET%%-*}"
     TAR_DIR="$STAGE/$TAR_NAME"
@@ -133,7 +130,6 @@ LAUNCHER_EOF
     tar -czf "$DIST_DIR/${TAR_NAME}.tar.gz" "$TAR_NAME"
     echo "Created $DIST_DIR/${TAR_NAME}.tar.gz"
 
-    # Create AppImage
     echo "Creating AppImage..."
     APPDIR="$STAGE/AppDir"
     mkdir -p "$APPDIR/usr/bin"
@@ -162,7 +158,6 @@ APPRUN_EOF
     "$APPIMAGETOOL" "$APPDIR" "$OUTPUT_DIR/$OUTPUT"
     echo "Created $OUTPUT_DIR/$OUTPUT"
 
-    # Create .deb package (if dpkg-deb is available)
     if command -v dpkg-deb >/dev/null 2>&1; then
         echo "Creating .deb package..."
         DEB_DIR="$STAGE/deb"
@@ -211,7 +206,6 @@ PRERM_EOF
         echo "dpkg-deb not found, skipping .deb creation"
     fi
 
-    # Create .rpm package (if rpmbuild is available)
     if command -v rpmbuild >/dev/null 2>&1; then
         echo "Creating .rpm package..."
         RPM_ROOT="$STAGE/rpmbuild"
@@ -239,7 +233,6 @@ sitting on a server waiting to be looked at.
 %setup -q -n %{name}-%{version}-linux-${TARGET%%-*}
 
 %build
-# Nothing to build, binaries are pre-compiled
 
 %install
 rm -rf %{buildroot}
@@ -286,7 +279,6 @@ SPEC_EOF
         echo "rpmbuild not found, skipping .rpm creation"
     fi
 
-    # Generate checksums
     echo "Generating checksums..."
     cd "$OUTPUT_DIR"
     sha256sum * > SHA256SUMS 2>/dev/null || shasum -a 256 * > SHA256SUMS
