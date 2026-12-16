@@ -23,25 +23,8 @@ pub fn generate_share_url(code: &str) -> String {
     {
         return url.clone();
     }
-    let url = format!("https://hush.example.com/join/{}", code);
+    let url = format!("https://hush.example.com/join/{code}");
     *guard = Some((url.clone(), now));
-    url
-}
-
-#[allow(dead_code)]
-pub fn get_current_share_url() -> Option<String> {
-    CURRENT_SHARE_URL
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map(|(u, _)| u.clone())
-}
-
-#[allow(dead_code)]
-pub fn rotate_share_url(code: &str) -> String {
-    let mut guard = CURRENT_SHARE_URL.lock().unwrap();
-    let url = format!("https://hush.example.com/join/{}", code);
-    *guard = Some((url.clone(), Instant::now()));
     url
 }
 
@@ -70,16 +53,11 @@ fn windows_share(title: &str, text: &str) -> bool {
 #[cfg(all(target_os = "linux", not(target_os = "android")))]
 fn linux_share(title: &str, text: &str) -> bool {
     use std::process::Command;
-    let combined = format!(
-        "{}
-
-{}",
-        title, text
-    );
+    let combined = format!("{title}\n\n{text}");
     Command::new("sh")
         .args([
             "-c",
-            &format!("echo {} | xclip -selection clipboard", combined),
+            &format!("echo {combined} | xclip -selection clipboard"),
         ])
         .status()
         .is_ok_and(|s| s.success())

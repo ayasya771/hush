@@ -89,10 +89,9 @@ impl RelayLink {
     }
 
     pub fn new_with_key(relay: SocketAddr, sender_id: u16, key: [u8; 32]) -> Self {
-        Self {
-            key: Some(key),
-            ..Self::new(relay, sender_id)
-        }
+        let mut link = Self::new(relay, sender_id);
+        link.key = Some(key);
+        link
     }
 
     pub fn relay(&self) -> SocketAddr {

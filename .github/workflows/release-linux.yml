@@ -32,18 +32,12 @@ jobs:
       - name: version check
         if: github.ref_type == 'tag'
         run: |
-          tag="${GITHUB_REF_NAME}"
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
-          if [ "${tag#v}" != "${version}" ]; then
-            echo "tag ${tag} does not match version ${version}"
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1 | tr -d '\r')
+          if [ "${GITHUB_REF_NAME#v}" != "${version}" ]; then
+            echo "tag ${GITHUB_REF_NAME} does not match version ${version}"
             exit 1
           fi
 
-      # Builds and packages inside Ubuntu 24.04. The aarch64 run cross-compiles
-      # against multiarch arm64 development libraries; the same script and steps
-      # run locally with Docker. rpmbuild only builds for the host architecture,
-      # so the aarch64 run produces AppImage, .deb and tar.gz while the x86_64
-      # run also produces the .rpm.
       - name: build packages (Ubuntu 24.04 container)
         env:
           TARGET: ${{ matrix.target }}
@@ -55,15 +49,15 @@ jobs:
             ubuntu:24.04 bash -c '
           set -euo pipefail
           export DEBIAN_FRONTEND=noninteractive
+          base="build-essential pkg-config curl ca-certificates wget file xz-utils libclang-dev clang"
           if [ "$TARGET" = "x86_64-unknown-linux-gnu" ]; then
             apt-get update -qq
-            apt-get install -y -qq --no-install-recommends \
-              build-essential pkg-config curl ca-certificates wget file xz-utils \
+            apt-get install -y -qq --no-install-recommends $base \
               libglib2.0-dev libgtk-3-dev libx11-dev libxcb1-dev libxcb-render0-dev \
               libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libwayland-dev \
               libasound2-dev libpulse-dev libdbus-1-dev libv4l-dev libudev-dev \
               libfontconfig-dev libfreetype-dev libssl-dev rpm libpipewire-0.3-dev \
-              libclang-dev clang libgbm-dev libfuse2
+              libgbm-dev libfuse2
           else
             dpkg --add-architecture arm64
             sed -i "s/^Types: deb$/Types: deb\nArchitectures: amd64/" /etc/apt/sources.list.d/ubuntu.sources
@@ -76,8 +70,7 @@ jobs:
           Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
           EOF
             apt-get update -qq
-            apt-get install -y -qq --no-install-recommends \
-              build-essential pkg-config curl ca-certificates wget file xz-utils \
+            apt-get install -y -qq --no-install-recommends $base \
               gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu \
               libc6:arm64 \
               libasound2-dev:arm64 libfontconfig-dev:arm64 libgbm-dev:arm64 \
@@ -86,7 +79,6 @@ jobs:
               libxkbcommon-x11-dev:arm64 libegl-dev:arm64 libgl-dev:arm64 libglx-dev:arm64 \
               libglib2.0-dev:arm64 libgtk-3-dev:arm64 libdbus-1-dev:arm64 libv4l-dev:arm64 \
               libudev-dev:arm64 libpulse-dev:arm64 libpipewire-0.3-dev:arm64 \
-              libclang-dev clang \
               dpkg rpm libfuse2
           fi
           curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.100.1

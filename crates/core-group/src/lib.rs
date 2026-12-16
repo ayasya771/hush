@@ -434,6 +434,21 @@ fn sender_id_of(member: &mls_rs_core::group::Member) -> Result<u16, GroupCryptoE
 }
 
 impl MeetingGroup {
+    fn export_session_key(
+        group: &mut Group<HushMlsConfig>,
+        label: &[u8],
+        ctx: &[u8],
+    ) -> Result<SessionKey, GroupCryptoError> {
+        let raw = group.export_secret(label, ctx, 32)?;
+        let mut arr: [u8; 32] = raw
+            .as_bytes()
+            .try_into()
+            .map_err(|_| GroupCryptoError::KeyLength)?;
+        let key = SessionKey::from_bytes(arr);
+        arr.zeroize();
+        Ok(key)
+    }
+
     fn export_epoch_keys(
         group: &mut Group<HushMlsConfig>,
     ) -> Result<(Vec<(u16, SessionKey)>, SessionKey), GroupCryptoError> {
@@ -443,21 +458,10 @@ impl MeetingGroup {
         for member in group.roster().members() {
             let sender_id = sender_id_of(&member)?;
             ctx[8..12].copy_from_slice(&member.index.to_be_bytes());
-            let mut raw = group.export_secret(b"hush-media-v3", &ctx, 32)?;
-            let mut arr: [u8; 32] = (&raw[..])
-                .try_into()
-                .map_err(|_| GroupCryptoError::KeyLength)?;
-            keys.push((sender_id, SessionKey::from_bytes(arr)));
-            arr.zeroize();
-            raw.zeroize();
+            let key = Self::export_session_key(group, b"hush-media-v3", &ctx)?;
+            keys.push((sender_id, key));
         }
-        let mut raw = group.export_secret(b"hush-meeting-code-v3", &ctx[..8], 32)?;
-        let mut arr: [u8; 32] = (&raw[..])
-            .try_into()
-            .map_err(|_| GroupCryptoError::KeyLength)?;
-        let code_key = SessionKey::from_bytes(arr);
-        arr.zeroize();
-        raw.zeroize();
+        let code_key = Self::export_session_key(group, b"hush-meeting-code-v3", &ctx[..8])?;
         group.delete_exporter();
         Ok((keys, code_key))
     }

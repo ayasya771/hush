@@ -188,17 +188,13 @@ fn transcript_oc(ya: &[u8], ada: &[u8], yb: &[u8], adb: &[u8]) -> Vec<u8> {
 }
 
 fn point_to_bytes(point: &ProjectivePoint) -> [u8; CPACE_P384_POINT_BYTES] {
-    AffinePoint::from(*point)
-        .to_uncompressed_point()
-        .as_slice()
-        .try_into()
-        .unwrap()
+    let encoded = AffinePoint::from(*point).to_uncompressed_point();
+    encoded.as_slice().try_into().unwrap()
 }
 
 fn point_to_x(point: &ProjectivePoint) -> [u8; CPACE_P384_SCALAR_BYTES] {
-    AffinePoint::from(*point)
-        .to_uncompressed_point()
-        .as_slice()[1..=CPACE_P384_SCALAR_BYTES]
+    let encoded = AffinePoint::from(*point).to_uncompressed_point();
+    encoded.as_slice()[1..=CPACE_P384_SCALAR_BYTES]
         .try_into()
         .unwrap()
 }
@@ -255,11 +251,11 @@ fn derive_isk(sid: &[u8], k: &[u8; CPACE_P384_SCALAR_BYTES], transcript: &[u8]) 
     CpaceP384Secret(hasher.finalize().into())
 }
 
-fn begin_exchange<R: EntropySource>(
+pub fn cpace_p384_offer<R: EntropySource>(
     prs: &[u8],
     ci: &[u8],
     sid: &[u8],
-    ad: &[u8],
+    ada: &[u8],
     rng: &mut R,
 ) -> Result<(CpaceP384Exchange, [u8; CPACE_P384_POINT_BYTES]), CpaceP384Error> {
     let generator = calculate_generator(prs, ci, sid)?;
@@ -269,19 +265,9 @@ fn begin_exchange<R: EntropySource>(
         scalar,
         sid: sid.to_vec(),
         public_share,
-        associated_data: ad.to_vec(),
+        associated_data: ada.to_vec(),
     };
     Ok((state, public_share))
-}
-
-pub fn cpace_p384_offer<R: EntropySource>(
-    prs: &[u8],
-    ci: &[u8],
-    sid: &[u8],
-    ada: &[u8],
-    rng: &mut R,
-) -> Result<(CpaceP384Exchange, [u8; CPACE_P384_POINT_BYTES]), CpaceP384Error> {
-    begin_exchange(prs, ci, sid, ada, rng)
 }
 
 pub fn cpace_p384_answer<R: EntropySource>(
@@ -300,9 +286,13 @@ pub fn cpace_p384_answer<R: EntropySource>(
     ),
     CpaceP384Error,
 > {
-    let (state, public_share) = begin_exchange(prs, ci, sid, adb, rng)?;
+    let (state, public_share) = cpace_p384_offer(prs, ci, sid, adb, rng)?;
     let k = scalar_mult_vfy(&state.scalar, peer_share)?;
-    let isk = derive_isk(sid, &k, &transcript_ir(peer_share, peer_ad, &public_share, adb));
+    let isk = derive_isk(
+        sid,
+        &k,
+        &transcript_ir(peer_share, peer_ad, &public_share, adb),
+    );
     Ok((state, public_share, isk))
 }
 

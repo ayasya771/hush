@@ -38,7 +38,7 @@ export global Theme {
     out property <color> input-bg: root.dark ? #181613 : #EAE5D9;
     out property <color> input-border: root.dark ? #36312B : #D6CFC0;
     out property <color> input-border-hover: root.dark ? #544C43 : #BDB4A2;
-    out property <color> input-border-focus: root.dark ? #EFE7DB : #231E17;
+    out property <color> input-border-focus: root.btn-primary-bg;
 
     out property <color> text-primary: root.dark ? #F2ECE2 : #231E17;
     out property <color> text-secondary: root.dark ? #ABA093 : #6B6255;
@@ -49,7 +49,7 @@ export global Theme {
     out property <color> btn-primary-hover: root.dark ? #E2D8C8 : #362F25;
     out property <color> btn-primary-fg: root.dark ? #181512 : #FAF8F3;
 
-    out property <color> toggle-bg: root.dark ? #1F1C18 : #FAF8F3;
+    out property <color> toggle-bg: root.card;
     out property <color> toggle-border: root.dark ? #38322C : #DFD9CC;
     out property <color> toggle-thumb: root.dark ? #35302A : #EAE4D7;
 
@@ -61,7 +61,7 @@ export global Theme {
     out property <color> tile-active-border: root.dark ? #4F9A68 : #4F8B62;
 
     out property <color> badge-dark-bg: root.dark ? #12100EEB : #2B251EE6;
-    out property <color> badge-dark-fg: root.dark ? #F2ECE2 : #FAF8F3;
+    out property <color> badge-dark-fg: root.dark ? root.text-primary : root.card;
     out property <color> badge-dark-muted: root.dark ? #A3998C : #C2B8AA;
     out property <color> badge-you-bg: root.dark ? #35302A : #463E34;
 
@@ -260,57 +260,18 @@ component CodePinInput inherits Rectangle {
     background: transparent;
 
     property <length> char-size: max(14px, root.box-w * 0.44);
+    property <[string]> chars: [root.c0, root.c1, root.c2, root.c3, root.c4, root.c5];
 
     HorizontalLayout {
         width: 100%;
         height: 100%;
         spacing: root.box-gap;
 
-        CodeBox {
+        for ch[i] in root.chars : CodeBox {
             width: root.box-w;
             height: root.box-h;
-            ch: root.c0;
-            active: pin-input.has-focus && root.len == 0;
-            hovered: pin-hover.has-hover;
-            font-size: root.char-size;
-        }
-        CodeBox {
-            width: root.box-w;
-            height: root.box-h;
-            ch: root.c1;
-            active: pin-input.has-focus && root.len == 1;
-            hovered: pin-hover.has-hover;
-            font-size: root.char-size;
-        }
-        CodeBox {
-            width: root.box-w;
-            height: root.box-h;
-            ch: root.c2;
-            active: pin-input.has-focus && root.len == 2;
-            hovered: pin-hover.has-hover;
-            font-size: root.char-size;
-        }
-        CodeBox {
-            width: root.box-w;
-            height: root.box-h;
-            ch: root.c3;
-            active: pin-input.has-focus && root.len == 3;
-            hovered: pin-hover.has-hover;
-            font-size: root.char-size;
-        }
-        CodeBox {
-            width: root.box-w;
-            height: root.box-h;
-            ch: root.c4;
-            active: pin-input.has-focus && root.len == 4;
-            hovered: pin-hover.has-hover;
-            font-size: root.char-size;
-        }
-        CodeBox {
-            width: root.box-w;
-            height: root.box-h;
-            ch: root.c5;
-            active: pin-input.has-focus && root.len >= 5;
+            ch: ch;
+            active: pin-input.has-focus && min(root.len, 5) == i;
             hovered: pin-hover.has-hover;
             font-size: root.char-size;
         }
@@ -459,7 +420,7 @@ component VideoTile inherits Rectangle {
         overflow: elide;
     }
 
-    name-pill := Rectangle {
+    Rectangle {
         x: root.is-mini ? 6px : max(8px, root.unit * 0.75);
         y: parent.height - self.height - (root.is-mini ? 6px : max(8px, root.unit * 0.75));
         height: root.is-mini ? 18px : max(22px, root.unit * 1.9);
@@ -503,7 +464,7 @@ component VideoTile inherits Rectangle {
 
             Text {
                 text: root.is-screen ? root.screen-label : root.resolved-name;
-                    color: root.screen-audio-live ? Theme.screen-audio : ((!root.is-screen && root.is-placeholder && !root.is-local) ? Theme.badge-dark-muted : Theme.badge-dark-fg);
+                color: root.screen-audio-live ? Theme.screen-audio : ((!root.is-screen && root.is-placeholder && !root.is-local) ? Theme.badge-dark-muted : Theme.badge-dark-fg);
                 font-size: root.is-mini ? 10px : max(11px, min(13px, root.unit * 0.88));
                 font-weight: 500;
                 vertical-alignment: center;
@@ -590,7 +551,7 @@ component VideoTile inherits Rectangle {
         double-clicked => { root.toggle-fullscreen(); }
     }
 
-    pinned-pill := Rectangle {
+    Rectangle {
         visible: root.can-pin && root.is-pinned && !root.is-mini;
         height: 28px;
         width: pinned-row.preferred-width + 2px;
@@ -641,7 +602,7 @@ component VideoTile inherits Rectangle {
         }
     }
 
-    pin-btn := Rectangle {
+    Rectangle {
         width: root.is-mini ? 22px : 28px;
         height: root.is-mini ? 22px : 28px;
         x: parent.width - self.width - (root.is-mini ? 5px : max(8px, root.unit * 0.75));
@@ -674,7 +635,7 @@ component VideoTile inherits Rectangle {
         }
     }
 
-    zoom-bar := Rectangle {
+    Rectangle {
         visible: root.show-zoom-controls;
         height: 28px;
         width: zoom-row.preferred-width + 2px;
@@ -711,7 +672,7 @@ component VideoTile inherits Rectangle {
                     y: (parent.height - self.height) / 2;
                     viewbox-width: 24;
                     viewbox-height: 24;
-            stroke: root.effective-zoom > 1.01 ? Theme.text-primary : Theme.text-muted;
+                    stroke: root.effective-zoom > 1.01 ? Theme.text-primary : Theme.text-muted;
                     stroke-width: 2px;
                     fill: transparent;
                     commands: "M 5 12 L 19 12";
@@ -732,14 +693,14 @@ component VideoTile inherits Rectangle {
                 height: 22px;
                 y: (parent.height - self.height) / 2;
                 border-radius: 5px;
-            background: (root.is-zoomed && zoom-reset-hit.has-hover) ? Theme.muted-soft-bg : transparent;
+                background: (root.is-zoomed && zoom-reset-hit.has-hover) ? Theme.muted-soft-bg : transparent;
 
                 Text {
                     width: 100%;
                     height: 100%;
                     text: "\{round(root.effective-zoom * 100)}%";
                     font-family: "Consolas";
-            color: root.is-zoomed ? Theme.screen-audio : Theme.text-primary;
+                    color: root.is-zoomed ? Theme.screen-audio : Theme.text-primary;
                     font-size: 11px;
                     font-weight: 600;
                     horizontal-alignment: center;
@@ -761,7 +722,7 @@ component VideoTile inherits Rectangle {
                 height: 22px;
                 y: (parent.height - self.height) / 2;
                 border-radius: 5px;
-            background: (root.effective-zoom < 2.99 && zoom-in-hit.has-hover) ? Theme.muted-soft-bg : transparent;
+                background: (root.effective-zoom < 2.99 && zoom-in-hit.has-hover) ? Theme.muted-soft-bg : transparent;
 
                 Path {
                     width: 13px;
@@ -770,7 +731,7 @@ component VideoTile inherits Rectangle {
                     y: (parent.height - self.height) / 2;
                     viewbox-width: 24;
                     viewbox-height: 24;
-            stroke: root.effective-zoom < 2.99 ? Theme.text-primary : Theme.text-muted;
+                    stroke: root.effective-zoom < 2.99 ? Theme.text-primary : Theme.text-muted;
                     stroke-width: 2px;
                     fill: transparent;
                     commands: "M 12 5 L 12 19 M 5 12 L 19 12";
@@ -787,6 +748,35 @@ component VideoTile inherits Rectangle {
             }
         }
     }
+}
+
+component GridTile inherits VideoTile {
+    in property <ParticipantTile> entry;
+    in property <length> cell-w;
+    in property <length> cell-h;
+    in property <length> gap;
+    in property <length> tile-unit;
+    in property <length> container-w;
+
+    property <int> r-items: max(1, root.entry.row-items);
+    property <length> row-w: self.r-items * root.cell-w + (self.r-items - 1) * root.gap;
+
+    x: (root.container-w - self.row-w) / 2 + root.entry.grid-col * (root.cell-w + root.gap);
+    y: root.entry.grid-row * (root.cell-h + root.gap);
+    width: root.cell-w;
+    height: root.cell-h;
+    frame: root.entry.frame;
+    cam-on: root.entry.cam-on;
+    is-screen: root.entry.is-screen;
+    is-speaking: root.entry.is-speaking;
+    audio-playing: root.entry.audio-playing;
+    is-muted: root.entry.is-muted;
+    is-pinned: root.entry.is-pinned;
+    is-local: root.entry.is-local;
+    display-name: root.entry.display-name;
+    initial: root.entry.initial;
+    avatar-tone: root.entry.avatar-tone;
+    unit: root.tile-unit;
 }
 
 component ShareSourceCard inherits Rectangle {
@@ -854,18 +844,18 @@ component ShareSourceCard inherits Rectangle {
                 border-radius: 10px;
                 background: Theme.speaking;
 
-                    Path {
-                        width: 11px;
-                        height: 11px;
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                        viewbox-width: 24;
-                        viewbox-height: 24;
-                        stroke: Theme.btn-primary-fg;
-                        stroke-width: 2.6px;
-                        fill: transparent;
-                        commands: "M 5 13 L 10 18 L 19 7";
-                    }
+                Path {
+                    width: 11px;
+                    height: 11px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    stroke: Theme.btn-primary-fg;
+                    stroke-width: 2.6px;
+                    fill: transparent;
+                    commands: "M 5 13 L 10 18 L 19 7";
+                }
             }
         }
 
@@ -924,6 +914,9 @@ export component AppWindow inherits Window {
     property <length> top-safe: root.safe-area-insets.top + root.top-h + 22px;
     property <length> bot-safe: root.safe-area-insets.bottom + root.dock-btn + 28px;
     property <string> active-code: root.mutual-pin != "" ? root.mutual-pin : root.initial-pin;
+    property <bool> share-audio: root.share-picker-tab == 0 ? root.share-screen-audio : root.share-window-audio;
+    property <[ShareSourceItem]> share-items: root.share-picker-tab == 0 ? root.share-screens : root.share-windows;
+    property <int> share-rows: root.share-picker-tab == 0 ? root.share-screens-rows : root.share-windows-rows;
 
     out property <length> stage-width: max(200px, root.width - root.pad * 2);
     out property <length> stage-height: max(180px, root.height - root.top-safe - root.bot-safe);
@@ -1052,7 +1045,7 @@ export component AppWindow inherits Window {
             }
         }
 
-        lobby-wrap := VerticalLayout {
+        VerticalLayout {
             width: root.home-card-w;
             height: self.preferred-height;
             x: (parent.width - self.width) / 2;
@@ -1237,7 +1230,7 @@ export component AppWindow inherits Window {
 
             Text {
                 width: 100%;
-                    text: "NO ACCOUNTS  ·  NO HISTORY  ·  " + root.app-version;
+                text: "NO ACCOUNTS  ·  NO HISTORY  ·  " + root.app-version;
                 font-family: "Consolas";
                 color: Theme.text-muted;
                 font-size: 10.5px;
@@ -1336,29 +1329,14 @@ export component AppWindow inherits Window {
             property <length> cell-w: (grid-area.width - root.gap * (grid-area.cols - 1)) / grid-area.cols;
             property <length> cell-h: (grid-area.height - root.gap * (grid-area.rows - 1)) / grid-area.rows;
 
-            for tile in root.grid-tiles : VideoTile {
-                property <int> r-items: max(1, tile.row-items);
-                property <length> row-w: self.r-items * grid-area.cell-w + (self.r-items - 1) * root.gap;
-                x: (grid-area.width - self.row-w) / 2 + tile.grid-col * (grid-area.cell-w + root.gap);
-                y: tile.grid-row * (grid-area.cell-h + root.gap);
-                width: grid-area.cell-w;
-                height: grid-area.cell-h;
-                corner-radius: 14px;
-                frame: tile.frame;
-                cam-on: tile.cam-on;
-                is-screen: tile.is-screen;
-                is-speaking: tile.is-speaking;
-                audio-playing: tile.audio-playing;
-                is-muted: tile.is-muted;
-                is-pinned: tile.is-pinned;
-                is-active-stage: false;
-                is-local: tile.is-local;
-                is-mini: false;
+            for tile in root.grid-tiles : GridTile {
+                entry: tile;
+                container-w: grid-area.width;
+                cell-w: grid-area.cell-w;
+                cell-h: grid-area.cell-h;
+                gap: root.gap;
+                tile-unit: root.u;
                 can-pin: root.grid-tiles.length > 1;
-                display-name: tile.display-name;
-                initial: tile.initial;
-                avatar-tone: tile.avatar-tone;
-                unit: root.u;
                 pin-toggled => { root.pin-participant(tile.peer-id); }
                 toggle-fullscreen => { root.toggle-fullscreen(); }
             }
@@ -1385,29 +1363,14 @@ export component AppWindow inherits Window {
                 content-width: scroll-grid-area.width;
                 content-height: max(scroll-grid-area.height, scroll-grid-area.total-h);
 
-                for tile in root.grid-tiles : VideoTile {
-                    property <int> r-items: max(1, tile.row-items);
-                    property <length> row-w: self.r-items * scroll-grid-area.cell-w + (self.r-items - 1) * root.gap;
-                    x: (scroll-grid-area.width - self.row-w) / 2 + tile.grid-col * (scroll-grid-area.cell-w + root.gap);
-                    y: tile.grid-row * (scroll-grid-area.cell-h + root.gap);
-                    width: scroll-grid-area.cell-w;
-                    height: scroll-grid-area.cell-h;
-                    corner-radius: 14px;
-                    frame: tile.frame;
-                    cam-on: tile.cam-on;
-                    is-screen: tile.is-screen;
-                    is-speaking: tile.is-speaking;
-                    audio-playing: tile.audio-playing;
-                    is-muted: tile.is-muted;
-                    is-pinned: tile.is-pinned;
-                    is-active-stage: false;
-                    is-local: tile.is-local;
-                    is-mini: false;
+                for tile in root.grid-tiles : GridTile {
+                    entry: tile;
+                    container-w: scroll-grid-area.width;
+                    cell-w: scroll-grid-area.cell-w;
+                    cell-h: scroll-grid-area.cell-h;
+                    gap: root.gap;
+                    tile-unit: root.u * 0.92;
                     can-pin: root.grid-tiles.length > 1;
-                    display-name: tile.display-name;
-                    initial: tile.initial;
-                    avatar-tone: tile.avatar-tone;
-                    unit: root.u * 0.92;
                     pin-toggled => { root.pin-participant(tile.peer-id); }
                     toggle-fullscreen => { root.toggle-fullscreen(); }
                 }
@@ -1554,7 +1517,6 @@ export component AppWindow inherits Window {
                 y: stage-area.stage-top;
                 width: stage-area.width;
                 height: stage-area.height - stage-area.stage-top;
-                corner-radius: 14px;
                 frame: root.main-tile.frame;
                 cam-on: root.main-tile.cam-on;
                 is-screen: root.main-tile.is-screen;
@@ -1562,9 +1524,7 @@ export component AppWindow inherits Window {
                 audio-playing: root.main-tile.audio-playing;
                 is-muted: root.main-tile.is-muted;
                 is-pinned: root.main-tile.is-pinned;
-                is-active-stage: false;
                 is-local: root.main-tile.is-local;
-                is-mini: false;
                 can-pin: stage-area.has-deck;
                 allow-zoom: root.main-tile.is-screen;
                 zoom-level <=> root.screen-zoom;
@@ -1622,12 +1582,17 @@ export component AppWindow inherits Window {
                     }
 
                     Text {
-                        text: code_hover_area.has-hover || root.pin-len == 6 ? root.active-code : "****";
+                        text: (code-text-hover.has-hover || code-text-hover.pressed || code_hover_area.has-hover || code_hover_area.pressed) ? root.active-code : "****";
                         font-family: "Consolas";
                         color: Theme.text-primary;
                         font-size: 13px;
                         font-weight: 700;
                         vertical-alignment: center;
+
+                        code-text-hover := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                        }
                     }
 
                     Rectangle {
@@ -1777,7 +1742,7 @@ export component AppWindow inherits Window {
             }
         }
 
-        top-right := HorizontalLayout {
+        HorizontalLayout {
             x: parent.width - self.width - root.pad;
             y: root.safe-area-insets.top + 11px;
             width: self.preferred-width;
@@ -2334,11 +2299,11 @@ export component AppWindow inherits Window {
                             padding: 3px;
                             spacing: 3px;
 
-                            Rectangle {
+                            for tab-label[idx] in ["Entire Screen", "Window"] : Rectangle {
                                 horizontal-stretch: 1;
                                 border-radius: 6px;
-                                background: root.share-picker-tab == 0 ? Theme.card : transparent;
-                                border-width: root.share-picker-tab == 0 ? 1px : 0px;
+                                background: root.share-picker-tab == idx ? Theme.card : transparent;
+                                border-width: root.share-picker-tab == idx ? 1px : 0px;
                                 border-color: Theme.card-border;
 
                                 animate background { duration: 120ms; easing: ease-out; }
@@ -2346,8 +2311,8 @@ export component AppWindow inherits Window {
                                 Text {
                                     width: 100%;
                                     height: 100%;
-                                    text: "Entire Screen";
-                                    color: root.share-picker-tab == 0 ? Theme.text-primary : Theme.text-secondary;
+                                    text: tab-label;
+                                    color: root.share-picker-tab == idx ? Theme.text-primary : Theme.text-secondary;
                                     font-size: 12.5px;
                                     font-weight: 600;
                                     horizontal-alignment: center;
@@ -2355,32 +2320,7 @@ export component AppWindow inherits Window {
                                 }
 
                                 TouchArea {
-                                    clicked => { root.share-picker-tab = 0; }
-                                }
-                            }
-
-                            Rectangle {
-                                horizontal-stretch: 1;
-                                border-radius: 6px;
-                                background: root.share-picker-tab == 1 ? Theme.card : transparent;
-                                border-width: root.share-picker-tab == 1 ? 1px : 0px;
-                                border-color: Theme.card-border;
-
-                                animate background { duration: 120ms; easing: ease-out; }
-
-                                Text {
-                                    width: 100%;
-                                    height: 100%;
-                                    text: "Window";
-                                    color: root.share-picker-tab == 1 ? Theme.text-primary : Theme.text-secondary;
-                                    font-size: 12.5px;
-                                    font-weight: 600;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
-                                }
-
-                                TouchArea {
-                                    clicked => { root.share-picker-tab = 1; }
+                                    clicked => { root.share-picker-tab = idx; }
                                 }
                             }
                         }
@@ -2397,7 +2337,7 @@ export component AppWindow inherits Window {
                             border-radius: 8px;
                             background: aud-hit.has-hover ? Theme.pill-btn-hover : Theme.pill-btn;
                             border-width: 1px;
-                            border-color: ((root.share-picker-tab == 0 && root.share-screen-audio) || (root.share-picker-tab == 1 && root.share-window-audio))
+                            border-color: root.share-audio
                                 ? Theme.sage-border
                                 : Theme.pill-border;
 
@@ -2418,7 +2358,7 @@ export component AppWindow inherits Window {
                                     y: (parent.height - self.height) / 2;
                                     viewbox-width: 24;
                                     viewbox-height: 24;
-                                    stroke: ((root.share-picker-tab == 0 && root.share-screen-audio) || (root.share-picker-tab == 1 && root.share-window-audio))
+                                    stroke: root.share-audio
                                         ? Theme.speaking
                                         : Theme.text-muted;
                                     stroke-width: 1.9px;
@@ -2439,7 +2379,7 @@ export component AppWindow inherits Window {
                                     height: 17px;
                                     y: (parent.height - self.height) / 2;
                                     border-radius: 8.5px;
-                                    background: ((root.share-picker-tab == 0 && root.share-screen-audio) || (root.share-picker-tab == 1 && root.share-window-audio))
+                                    background: root.share-audio
                                         ? Theme.speaking
                                         : Theme.input-border;
 
@@ -2448,7 +2388,7 @@ export component AppWindow inherits Window {
                                     Rectangle {
                                         width: 13px;
                                         height: 13px;
-                                        x: ((root.share-picker-tab == 0 && root.share-screen-audio) || (root.share-picker-tab == 1 && root.share-window-audio)) ? 15px : 2px;
+                                        x: root.share-audio ? 15px : 2px;
                                         y: 2px;
                                         border-radius: 6.5px;
                                         background: Theme.btn-primary-fg;
@@ -2472,65 +2412,32 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    if root.share-picker-tab == 0 : scr-list := Flickable {
+                    share-list := Flickable {
                         width: 100%;
                         vertical-stretch: 1;
                         property <length> card-gap: 10px;
                         property <length> card-w: max(120px, (self.width - self.card-gap) / 2);
                         property <length> card-h: 88px;
                         content-width: self.width;
-                        content-height: max(self.height, root.share-screens-rows * (self.card-h + self.card-gap));
+                        content-height: max(self.height, root.share-rows * (self.card-h + self.card-gap));
 
-                        for item in root.share-screens : ShareSourceCard {
-                            x: item.card-col * (scr-list.card-w + scr-list.card-gap);
-                            y: item.card-row * (scr-list.card-h + scr-list.card-gap);
-                            width: scr-list.card-w;
-                            height: scr-list.card-h;
+                        for item in root.share-items : ShareSourceCard {
+                            x: item.card-col * (share-list.card-w + share-list.card-gap);
+                            y: item.card-row * (share-list.card-h + share-list.card-gap);
+                            width: share-list.card-w;
+                            height: share-list.card-h;
                             item: item;
-                            selected: !root.share-selected-is-window && root.share-selected-id == item.id;
+                            selected: root.share-selected-is-window == (root.share-picker-tab == 1) && root.share-selected-id == item.id;
                             clicked-card(id, is-win) => {
                                 root.share-selected-id = id;
                                 root.share-selected-is-window = is-win;
                             }
                         }
 
-                        if root.share-screens.length == 0 : Text {
+                        if root.share-items.length == 0 : Text {
                             width: 100%;
                             height: 80px;
-                            text: "No screens detected";
-                            color: Theme.text-muted;
-                            font-size: 13px;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-                    }
-
-                    if root.share-picker-tab == 1 : win-list := Flickable {
-                        width: 100%;
-                        vertical-stretch: 1;
-                        property <length> card-gap: 10px;
-                        property <length> card-w: max(120px, (self.width - self.card-gap) / 2);
-                        property <length> card-h: 88px;
-                        content-width: self.width;
-                        content-height: max(self.height, root.share-windows-rows * (self.card-h + self.card-gap));
-
-                        for item in root.share-windows : ShareSourceCard {
-                            x: item.card-col * (win-list.card-w + win-list.card-gap);
-                            y: item.card-row * (win-list.card-h + win-list.card-gap);
-                            width: win-list.card-w;
-                            height: win-list.card-h;
-                            item: item;
-                            selected: root.share-selected-is-window && root.share-selected-id == item.id;
-                            clicked-card(id, is-win) => {
-                                root.share-selected-id = id;
-                                root.share-selected-is-window = is-win;
-                            }
-                        }
-
-                        if root.share-windows.length == 0 : Text {
-                            width: 100%;
-                            height: 80px;
-                            text: "No open windows";
+                            text: root.share-picker-tab == 0 ? "No screens detected" : "No open windows";
                             color: Theme.text-muted;
                             font-size: 13px;
                             horizontal-alignment: center;

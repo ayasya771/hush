@@ -197,11 +197,7 @@ fn random_scalar(seed: &[u8; P384_SEED_BYTES]) -> Result<Scalar, HybridKemError>
 }
 
 fn encode_element(point: &AffinePoint) -> [u8; P384_ELEMENT_BYTES] {
-    point
-        .to_uncompressed_point()
-        .as_slice()
-        .try_into()
-        .unwrap()
+    point.to_uncompressed_point().as_slice().try_into().unwrap()
 }
 
 fn decode_element(bytes: &[u8]) -> Option<PublicKey> {

@@ -107,16 +107,18 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
       - name: version check
+        if: github.ref_type == 'tag'
+        shell: bash
         run: |
-          tag="${GITHUB_REF_NAME}"
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
-          if [ -n "${tag}" ] && [ "${tag#v}" != "${version}" ]; then
-            echo "tag ${tag} does not match version ${version}"
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1 | tr -d '\r')
+          if [ "${GITHUB_REF_NAME#v}" != "${version}" ]; then
+            echo "tag ${GITHUB_REF_NAME} does not match version ${version}"
             exit 1
           fi
       - name: build
         run: cargo build --release --locked -p app-client -p core-relay --target ${{ matrix.target }}
       - name: stage
+        shell: bash
         run: |
           mkdir -p bundle
           cp LICENSE bundle/
@@ -124,6 +126,7 @@ jobs:
           cp target/${{ matrix.target }}/release/core-relay* bundle/ 2>/dev/null || true
           cargo tree --locked --prefix none > bundle/dependencies.txt
       - name: checksums
+        shell: bash
         run: |
           cd bundle
           sha256sum * > SHA256SUMS 2>/dev/null || shasum -a 256 * > SHA256SUMS

@@ -1,11 +1,15 @@
-#[cfg(target_os = "android")]
+#![cfg(target_os = "android")]
+
 mod android {
     use android_activity::AndroidApp;
     use jni::jni_sig;
     use jni::jni_str;
-    use jni::objects::JObject;
+    use jni::objects::{JObject, JString};
     use jni::refs::Global;
+    use jni::{Env, EnvUnowned};
+    use std::path::Path;
     use std::sync::OnceLock;
+    use std::sync::mpsc;
 
     static APP: OnceLock<AndroidApp> = OnceLock::new();
 
@@ -19,25 +23,60 @@ mod android {
         app_client::set_clipboard_clearer(clear_clipboard);
         app_client::share::set_sharer(android_share);
         app_client::protection::set_protector(android_protection);
+        app_client::set_android_installer(install_apk);
     }
 
     fn with_activity<F>(action: F)
     where
-        F: FnOnce(&mut jni::Env, &JObject) -> jni::errors::Result<()> + Send + 'static,
+        F: FnOnce(&mut Env, &JObject) -> jni::errors::Result<()> + Send + 'static,
     {
         let Some(app) = APP.get() else {
             return;
         };
-        let app = app.clone();
-        let handle = app.clone();
+        let vm = app.vm_as_ptr() as usize;
+        let activity = app.activity_as_ptr() as usize;
         app.run_on_java_main_thread(Box::new(move || {
-            let vm = unsafe { jni::JavaVM::from_raw(handle.vm_as_ptr() as _) };
-            let _ = vm.attach_current_thread(|env| {
-                let raw: jni::sys::jobject = handle.activity_as_ptr() as _;
-                let activity = unsafe { env.as_cast_raw::<Global<JObject<'static>>>(&raw)? };
-                action(env, activity.as_ref())
-            });
+            run_with_activity(vm, activity, action);
         }));
+    }
+
+    fn run_with_activity<F>(vm: usize, activity: usize, action: F)
+    where
+        F: FnOnce(&mut Env, &JObject) -> jni::errors::Result<()>,
+    {
+        let vm = unsafe { jni::JavaVM::from_raw(vm as _) };
+        let _ = vm.attach_current_thread(|env| {
+            let raw: jni::sys::jobject = activity as _;
+            let activity = unsafe { env.as_cast_raw::<Global<JObject<'static>>>(&raw)? };
+            action(env, activity.as_ref())
+        });
+    }
+
+    fn install_apk(path: &Path) -> bool {
+        let Some(app) = APP.get() else {
+            return false;
+        };
+        let path = path.to_string_lossy().into_owned();
+        let (tx, rx) = mpsc::channel();
+        let vm = app.vm_as_ptr() as usize;
+        let activity = app.activity_as_ptr() as usize;
+        app.run_on_java_main_thread(Box::new(move || {
+            let mut started = false;
+            run_with_activity(vm, activity, |env, activity| {
+                let path = env.new_string(&path)?;
+                started = env
+                    .call_method(
+                        activity,
+                        jni_str!("installApk"),
+                        jni_sig!("(Ljava/lang/String;)Z"),
+                        &[(&path).into()],
+                    )?
+                    .z()?;
+                Ok(())
+            });
+            let _ = tx.send(started);
+        }));
+        rx.recv().unwrap_or(false)
     }
 
     pub fn request_media_permissions() {
@@ -187,9 +226,77 @@ mod android {
             Ok(())
         });
     }
+
+    fn start_install(env: &mut Env, activity: &JObject, path: &str) -> jni::errors::Result<bool> {
+        let path = env.new_string(path)?;
+        let file = env.new_object(
+            jni_str!("java/io/File"),
+            jni_sig!("(Ljava/lang/String;)V"),
+            &[(&path).into()],
+        )?;
+        let authority = env.new_string("org.hush.client.fileprovider")?;
+        let uri = env
+            .call_static_method(
+                jni_str!("androidx/core/content/FileProvider"),
+                jni_str!("getUriForFile"),
+                jni_sig!(
+                    "(Landroid/content/Context;Ljava/lang/String;Ljava/io/File;)Landroid/net/Uri;"
+                ),
+                &[activity.into(), (&authority).into(), (&file).into()],
+            )?
+            .l()?;
+        let action = env
+            .get_static_field(
+                jni_str!("android/content/Intent"),
+                jni_str!("ACTION_VIEW"),
+                jni_sig!("Ljava/lang/String;"),
+            )?
+            .l()?;
+        let intent = env.new_object(
+            jni_str!("android/content/Intent"),
+            jni_sig!("(Ljava/lang/String;)V"),
+            &[(&action).into()],
+        )?;
+        let mime = env.new_string("application/vnd.android.package-archive")?;
+        env.call_method(
+            &intent,
+            jni_str!("setDataAndType"),
+            jni_sig!("(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;"),
+            &[(&uri).into(), (&mime).into()],
+        )?;
+        let flag = env.get_static_field(
+            jni_str!("android/content/Intent"),
+            jni_str!("FLAG_GRANT_READ_URI_PERMISSION"),
+            jni_sig!("I"),
+        )?;
+        env.call_method(
+            &intent,
+            jni_str!("addFlags"),
+            jni_sig!("(I)Landroid/content/Intent;"),
+            &[flag.i()?.into()],
+        )?;
+        env.call_method(
+            activity,
+            jni_str!("startActivity"),
+            jni_sig!("(Landroid/content/Intent;)V"),
+            &[(&intent).into()],
+        )?;
+        Ok(true)
+    }
+
+    pub fn install_from_jni<'local>(
+        mut env: EnvUnowned<'local>,
+        activity: JObject<'local>,
+        path: JString<'local>,
+    ) -> bool {
+        env.with_env(|env| -> jni::errors::Result<bool> {
+            let path = path.try_to_string(env)?;
+            start_install(env, &activity, &path)
+        })
+        .resolve::<jni::errors::LogErrorAndDefault>()
+    }
 }
 
-#[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 pub extern "Rust" fn android_main(app: slint::android::AndroidApp) {
     slint::android::init(app.clone()).expect("the hush Android platform starts");
@@ -197,26 +304,21 @@ pub extern "Rust" fn android_main(app: slint::android::AndroidApp) {
     app_client::run().expect("the hush application starts");
 }
 
-#[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_org_hush_client_MainActivity_nativePermissions(
     _env: *mut std::ffi::c_void,
     _activity: *mut std::ffi::c_void,
-    camera: u8,
-    microphone: u8,
+    camera: jni::sys::jboolean,
+    microphone: jni::sys::jboolean,
 ) {
-    app_client::set_media_permission_state(camera != 0, microphone != 0);
+    app_client::set_media_permission_state(camera, microphone);
 }
 
-#[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_org_hush_client_MainActivity_installApk(
-    _env: *mut std::ffi::c_void,
-    _class: *mut std::ffi::c_void,
-    _path: jni::sys::jstring,
-) {
-    let path = "/data/user/0/org.hush.client/cache/hush-update-hush-app.apk";
-    let _ = std::process::Command::new("sh")
-        .args(["-c", &format!("am install -r {}", path)])
-        .spawn();
+pub extern "system" fn Java_org_hush_client_MainActivity_installApk<'local>(
+    env: jni::EnvUnowned<'local>,
+    activity: jni::objects::JObject<'local>,
+    path: jni::objects::JString<'local>,
+) -> jni::sys::jboolean {
+    android::install_from_jni(env, activity, path)
 }

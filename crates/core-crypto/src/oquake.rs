@@ -380,8 +380,7 @@ pub fn oquake_init_derand(
     let z: &[u8; 32] = keygen_seed[32..].try_into().unwrap();
     let (sk, pk) = ml_bua_skem_keygen_derand(d, z, kemeleon_m);
     let ut = &pk[..MLBUA_NT];
-    let mut rho = [0u8; MLBUA_NRHO];
-    rho.copy_from_slice(&pk[MLBUA_NT..]);
+    let rho: [u8; MLBUA_NRHO] = pk[MLBUA_NT..].try_into().unwrap();
 
     let mut t_pad = Zeroizing::new([0u8; MLBUA_NT]);
     let hk_t = hkdf_extract(&eff[..], &[dst, b"OQUAKE", &rho, r]);

@@ -44,6 +44,14 @@ impl Drop for HushMeeting {
 }
 
 impl HushMeeting {
+    fn require_group(&self) -> Result<&MeetingGroup, HushMeetingError> {
+        self.group.as_ref().ok_or(HushMeetingError::FrameLength)
+    }
+
+    fn require_group_mut(&mut self) -> Result<&mut MeetingGroup, HushMeetingError> {
+        self.group.as_mut().ok_or(HushMeetingError::FrameLength)
+    }
+
     pub fn new(sender_id: u16) -> Result<Self, HushMeetingError> {
         Ok(Self {
             peer: MeetingPeer::new(sender_id)?,
@@ -98,31 +106,27 @@ impl HushMeeting {
         seq_num: u32,
         plaintext: &[u8],
     ) -> Result<Vec<u8>, HushMeetingError> {
-        let group = self.group.as_ref().ok_or(HushMeetingError::FrameLength)?;
+        let group = self.require_group()?;
         Ok(group.seal_media(room_id, stream_tier, media_kind, seq_num, plaintext)?)
     }
 
     pub fn open_media(&self, packet: &[u8]) -> Result<(MediaV3Header, Vec<u8>), HushMeetingError> {
-        let group = self.group.as_ref().ok_or(HushMeetingError::FrameLength)?;
-        Ok(group.open_media(packet)?)
+        Ok(self.require_group()?.open_media(packet)?)
     }
 
     pub fn security_code(&self) -> Result<(String, String), HushMeetingError> {
-        let group = self.group.as_ref().ok_or(HushMeetingError::FrameLength)?;
-        Ok(group.security_code()?)
+        Ok(self.require_group()?.security_code()?)
     }
 
     pub fn add_member(
         &mut self,
         key_package: &[u8],
     ) -> Result<(Vec<u8>, Vec<u8>), HushMeetingError> {
-        let group = self.group.as_mut().ok_or(HushMeetingError::FrameLength)?;
-        Ok(group.add_member(key_package)?)
+        Ok(self.require_group_mut()?.add_member(key_package)?)
     }
 
     pub fn process_commit(&mut self, commit: &[u8]) -> Result<bool, HushMeetingError> {
-        let group = self.group.as_mut().ok_or(HushMeetingError::FrameLength)?;
-        Ok(group.process_commit(commit)?)
+        Ok(self.require_group_mut()?.process_commit(commit)?)
     }
 
     pub fn member_count(&self) -> usize {
@@ -130,13 +134,11 @@ impl HushMeeting {
     }
 
     pub fn member_sender_ids(&self) -> Result<Vec<u16>, HushMeetingError> {
-        let group = self.group.as_ref().ok_or(HushMeetingError::FrameLength)?;
-        Ok(group.member_sender_ids()?)
+        Ok(self.require_group()?.member_sender_ids()?)
     }
 
     pub fn meeting_code_key(&self) -> Result<SessionKey, HushMeetingError> {
-        let group = self.group.as_ref().ok_or(HushMeetingError::FrameLength)?;
-        Ok(group.meeting_code_key())
+        Ok(self.require_group()?.meeting_code_key())
     }
 
     pub fn epoch(&self) -> Option<u64> {
@@ -144,8 +146,7 @@ impl HushMeeting {
     }
 
     pub fn remove_sender(&mut self, sender_id: u16) -> Result<Vec<u8>, HushMeetingError> {
-        let group = self.group.as_mut().ok_or(HushMeetingError::FrameLength)?;
-        Ok(group.remove_sender(sender_id)?)
+        Ok(self.require_group_mut()?.remove_sender(sender_id)?)
     }
 }
 
@@ -276,10 +277,7 @@ impl HushHost {
     ) -> Result<SessionKey, HushMeetingError> {
         let responder = self.responder.take().ok_or(HushMeetingError::FrameLength)?;
         let (key, _) = cpace_oquake_confirm(&DST_CPACEOQUAKE_P384_1024, &responder, msg3, rng)?;
-        let mut raw = [0u8; 32];
-        raw.copy_from_slice(key.as_bytes());
-        let live_key = SessionKey::from_bytes(raw);
-        raw.zeroize();
+        let live_key = oquake_key_to_session_key(&key);
         self.session.set_pake_key(live_key.clone());
         Ok(live_key)
     }
@@ -334,10 +332,7 @@ impl HushGuest {
             msg2,
             rng,
         )?;
-        let mut raw = [0u8; 32];
-        raw.copy_from_slice(key.as_bytes());
-        let live_key = SessionKey::from_bytes(raw);
-        raw.zeroize();
+        let live_key = oquake_key_to_session_key(&key);
         self.session.set_pake_key(live_key.clone());
         Ok((live_key, msg3))
     }

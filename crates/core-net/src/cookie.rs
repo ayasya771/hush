@@ -56,11 +56,9 @@ impl CookieFrame {
         if buf.len() != COOKIE_FRAME_LEN || buf[0..4] != CONTROL_MAGIC {
             return Err(NetError::InvalidControlFrame);
         }
-        let mut slot_id = [0u8; 8];
-        slot_id.copy_from_slice(&buf[5..13]);
+        let slot_id: [u8; 8] = crate::read_array(buf, 5);
         let sender_id = u16::from_be_bytes([buf[13], buf[14]]);
-        let mut tail = [0u8; COOKIE_LEN];
-        tail.copy_from_slice(&buf[15..]);
+        let tail: [u8; COOKIE_LEN] = crate::read_array(buf, 15);
         match buf[4] {
             COOKIE_REQUEST_TYPE if tail == [0u8; COOKIE_LEN] => {
                 Ok(Self::Request { slot_id, sender_id })

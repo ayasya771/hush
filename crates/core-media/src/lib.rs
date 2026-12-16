@@ -53,7 +53,7 @@ pub enum CaptureTarget {
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
     let mut out: String = s.chars().take(max_chars).collect();
-    if s.chars().count() > max_chars {
+    if s.chars().nth(max_chars).is_some() {
         out.push_str("...");
     }
     out
@@ -101,11 +101,14 @@ pub fn list_screen_sources() -> Vec<ScreenSourceInfo> {
             }
             let title = w.title().unwrap_or_default().trim().to_string();
             if title.is_empty()
-                || title == "Call"
-                || title == "Program Manager"
-                || title == "Default IME"
-                || title == "MSCTFIME UI"
-                || title == "Windows Input Experience"
+                || matches!(
+                    title.as_str(),
+                    "Call"
+                        | "Program Manager"
+                        | "Default IME"
+                        | "MSCTFIME UI"
+                        | "Windows Input Experience"
+                )
             {
                 continue;
             }
@@ -138,59 +141,42 @@ pub struct VideoProfile {
 }
 
 impl VideoProfile {
-    pub fn high_1to1() -> Self {
+    const fn preset(
+        tier: u8,
+        width: usize,
+        height: usize,
+        fps: u8,
+        bitrate_bps: u32,
+        fast_preset: bool,
+    ) -> Self {
         Self {
-            tier: 3,
-            width: 640,
-            height: 360,
-            fps: 30,
-            bitrate_bps: 680_000,
-            fast_preset: true,
+            tier,
+            width,
+            height,
+            fps,
+            bitrate_bps,
+            fast_preset,
         }
+    }
+
+    pub fn high_1to1() -> Self {
+        Self::preset(3, 640, 360, 30, 680_000, true)
     }
 
     pub fn medium_group() -> Self {
-        Self {
-            tier: 2,
-            width: 480,
-            height: 272,
-            fps: 20,
-            bitrate_bps: 380_000,
-            fast_preset: true,
-        }
+        Self::preset(2, 480, 272, 20, 380_000, true)
     }
 
     pub fn low_restricted() -> Self {
-        Self {
-            tier: 1,
-            width: 320,
-            height: 176,
-            fps: 15,
-            bitrate_bps: 150_000,
-            fast_preset: true,
-        }
+        Self::preset(1, 320, 176, 15, 150_000, true)
     }
 
     pub fn screen_high() -> Self {
-        Self {
-            tier: 5,
-            width: 1280,
-            height: 720,
-            fps: 12,
-            bitrate_bps: 2_400_000,
-            fast_preset: false,
-        }
+        Self::preset(5, 1280, 720, 12, 2_400_000, false)
     }
 
     pub fn screen_compact() -> Self {
-        Self {
-            tier: 4,
-            width: 960,
-            height: 544,
-            fps: 10,
-            bitrate_bps: 1_400_000,
-            fast_preset: false,
-        }
+        Self::preset(4, 960, 544, 10, 1_400_000, false)
     }
 
     pub fn select(participant_count: usize, available_kbps: u32, ema_encode_ms: f32) -> Self {
@@ -209,36 +195,31 @@ impl VideoProfile {
         available_kbps: u32,
         ema_encode_ms: f32,
     ) -> Self {
-        match current.tier {
-            1 => {
-                if participant_count < 6 && available_kbps >= 260 && ema_encode_ms < 22.0 {
-                    if participant_count < 3 && available_kbps >= 560 && ema_encode_ms < 16.0 {
-                        Self::high_1to1()
-                    } else {
-                        Self::medium_group()
-                    }
-                } else {
-                    Self::low_restricted()
-                }
+        if current.tier == 1
+            && !(participant_count < 6 && available_kbps >= 260 && ema_encode_ms < 22.0)
+        {
+            return Self::low_restricted();
+        }
+        let high = participant_count < 3 && available_kbps >= 560;
+        if current.tier == 1 {
+            if high && ema_encode_ms < 16.0 {
+                return Self::high_1to1();
             }
-            2 => {
-                if available_kbps < 200 || ema_encode_ms > 42.0 || participant_count >= 6 {
-                    Self::low_restricted()
-                } else if participant_count < 3 && available_kbps >= 560 && ema_encode_ms < 18.0 {
-                    Self::high_1to1()
-                } else {
-                    Self::medium_group()
-                }
+            return Self::medium_group();
+        }
+        if available_kbps < 200 || ema_encode_ms > 42.0 || participant_count >= 6 {
+            return Self::low_restricted();
+        }
+        if current.tier == 2 {
+            if high && ema_encode_ms < 18.0 {
+                Self::high_1to1()
+            } else {
+                Self::medium_group()
             }
-            _ => {
-                if available_kbps < 200 || ema_encode_ms > 42.0 || participant_count >= 6 {
-                    Self::low_restricted()
-                } else if participant_count >= 3 || available_kbps < 450 || ema_encode_ms > 30.0 {
-                    Self::medium_group()
-                } else {
-                    Self::high_1to1()
-                }
-            }
+        } else if participant_count >= 3 || available_kbps < 450 || ema_encode_ms > 30.0 {
+            Self::medium_group()
+        } else {
+            Self::high_1to1()
         }
     }
 
@@ -371,8 +352,7 @@ impl OpusVoiceDecoder {
 
     pub fn decode_20ms(&mut self, packet: &[u8]) -> Result<[f32; VOICE_FRAME_SAMPLES], MediaError> {
         let mut out = [0.0f32; VOICE_FRAME_SAMPLES];
-        let _ = self
-            .dec
+        self.dec
             .decode(packet, VOICE_FRAME_SAMPLES, &mut out)
             .map_err(|_| MediaError::OpusFailure)?;
         self.last_pcm = out;
@@ -517,6 +497,18 @@ pub struct VoiceRecoveryStats {
     pub dtx_keepalives: u64,
 }
 
+fn read_frames<'a>(payload: &'a [u8], count: usize, cursor: &mut usize) -> Option<Vec<&'a [u8]>> {
+    let mut frames = Vec::with_capacity(count);
+    for _ in 0..count {
+        let len = *payload.get(*cursor)? as usize;
+        let start = *cursor + 1;
+        let end = start + len;
+        frames.push(payload.get(start..end)?);
+        *cursor = end;
+    }
+    Some(frames)
+}
+
 pub struct VoicePacketUnpacker {
     next_play_idx: Option<u32>,
     pending: BTreeMap<u32, (Vec<u8>, bool)>,
@@ -569,33 +561,12 @@ impl VoicePacketUnpacker {
         }
 
         let mut cursor = 5usize;
-        let mut red_frames = Vec::with_capacity(red_count);
-        for _ in 0..red_count {
-            if cursor >= payload.len() {
-                return;
-            }
-            let len = payload[cursor] as usize;
-            cursor += 1;
-            if cursor + len > payload.len() {
-                return;
-            }
-            red_frames.push(&payload[cursor..cursor + len]);
-            cursor += len;
-        }
-
-        let mut primary_frames = Vec::with_capacity(primary_count);
-        for _ in 0..primary_count {
-            if cursor >= payload.len() {
-                return;
-            }
-            let len = payload[cursor] as usize;
-            cursor += 1;
-            if cursor + len > payload.len() {
-                return;
-            }
-            primary_frames.push(&payload[cursor..cursor + len]);
-            cursor += len;
-        }
+        let Some(red_frames) = read_frames(payload, red_count, &mut cursor) else {
+            return;
+        };
+        let Some(primary_frames) = read_frames(payload, primary_count, &mut cursor) else {
+            return;
+        };
 
         let cur_next = match self.next_play_idx {
             Some(n) => {
@@ -776,6 +747,150 @@ impl OutputResampler {
     }
 }
 
+struct InputState {
+    muted: Option<Arc<AtomicBool>>,
+    gain: f32,
+    resampler: InputResampler,
+    tx: ringbuf::HeapProd<f32>,
+}
+
+fn input_stream<T, F>(
+    dev: &cpal::Device,
+    cfg: &StreamConfig,
+    channels: usize,
+    state: InputState,
+    to_f32: F,
+) -> Option<Stream>
+where
+    T: cpal::SizedSample + Copy + 'static,
+    F: Fn(T) -> f32 + Copy + Send + 'static,
+{
+    let InputState {
+        muted,
+        gain,
+        mut resampler,
+        mut tx,
+    } = state;
+    dev.build_input_stream(
+        cfg,
+        move |data: &[T], _| {
+            if muted.as_ref().is_some_and(|m| m.load(Ordering::Relaxed)) {
+                return;
+            }
+            for frame in data.chunks(channels) {
+                let sum: f32 = frame.iter().copied().map(to_f32).sum();
+                resampler.push_sample(sum / channels as f32 * gain, &mut tx);
+            }
+        },
+        |_| {},
+        None,
+    )
+    .ok()
+}
+
+fn open_input(
+    dev: &cpal::Device,
+    cfg: cpal::SupportedStreamConfig,
+    muted: Option<Arc<AtomicBool>>,
+    gain: f32,
+    tx: ringbuf::HeapProd<f32>,
+) -> Option<Stream> {
+    let channels = cfg.channels().max(1) as usize;
+    let resampler = InputResampler::new(cfg.sample_rate().0, SAMPLE_RATE_HZ);
+    let format = cfg.sample_format();
+    let stream_cfg: StreamConfig = cfg.into();
+    let state = InputState {
+        muted,
+        gain,
+        resampler,
+        tx,
+    };
+    match format {
+        SampleFormat::F32 => input_stream(dev, &stream_cfg, channels, state, |s: f32| s),
+        SampleFormat::I16 => input_stream(dev, &stream_cfg, channels, state, |s: i16| {
+            s as f32 / 32768.0
+        }),
+        SampleFormat::I32 => input_stream(dev, &stream_cfg, channels, state, |s: i32| {
+            s as f32 / 2_147_483_648.0
+        }),
+        SampleFormat::U16 => input_stream(dev, &stream_cfg, channels, state, |s: u16| {
+            (s as f32 - 32768.0) / 32768.0
+        }),
+        _ => None,
+    }
+}
+
+struct OutputState {
+    resampler: OutputResampler,
+    rx: ringbuf::HeapCons<f32>,
+}
+
+fn output_stream<T, F>(
+    dev: &cpal::Device,
+    cfg: &StreamConfig,
+    channels: usize,
+    state: OutputState,
+    from_f32: F,
+) -> Option<Stream>
+where
+    T: cpal::SizedSample + Copy + 'static,
+    F: Fn(f32) -> T + Send + 'static,
+{
+    let OutputState {
+        mut resampler,
+        mut rx,
+    } = state;
+    dev.build_output_stream(
+        cfg,
+        move |data: &mut [T], _| {
+            for frame in data.chunks_mut(channels) {
+                let sample = from_f32(resampler.next_sample(&mut rx).clamp(-1.0, 1.0));
+                frame.fill(sample);
+            }
+        },
+        |_| {},
+        None,
+    )
+    .ok()
+}
+
+fn open_output(
+    dev: &cpal::Device,
+    cfg: cpal::SupportedStreamConfig,
+    prime_frames: Arc<AtomicUsize>,
+    rx: ringbuf::HeapCons<f32>,
+) -> Option<Stream> {
+    let channels = cfg.channels().max(1) as usize;
+    let resampler = OutputResampler::new(SAMPLE_RATE_HZ, cfg.sample_rate().0, prime_frames);
+    let format = cfg.sample_format();
+    let stream_cfg: StreamConfig = cfg.into();
+    let state = OutputState { resampler, rx };
+    match format {
+        SampleFormat::F32 => output_stream(dev, &stream_cfg, channels, state, |s: f32| s),
+        SampleFormat::I16 => output_stream(dev, &stream_cfg, channels, state, |s: f32| {
+            (s * 32767.0) as i16
+        }),
+        SampleFormat::I32 => output_stream(dev, &stream_cfg, channels, state, |s: f32| {
+            (s * 2_147_483_647.0) as i32
+        }),
+        SampleFormat::U16 => output_stream(dev, &stream_cfg, channels, state, |s: f32| {
+            (s * 32767.0 + 32768.0) as u16
+        }),
+        _ => None,
+    }
+}
+
+fn pop_voice_frame(rx: &mut ringbuf::HeapCons<f32>) -> Option<[f32; VOICE_FRAME_SAMPLES]> {
+    if rx.occupied_len() < VOICE_FRAME_SAMPLES {
+        return None;
+    }
+    let mut frame = [0.0f32; VOICE_FRAME_SAMPLES];
+    for slot in &mut frame {
+        *slot = rx.try_pop().unwrap_or(0.0);
+    }
+    Some(frame)
+}
+
 pub struct LockFreeAudioEngine {
     _in_stream: Option<Stream>,
     _out_stream: Option<Stream>,
@@ -788,86 +903,13 @@ pub struct LockFreeAudioEngine {
 impl LockFreeAudioEngine {
     pub fn start(muted: Arc<AtomicBool>) -> Self {
         let host = cpal::default_host();
-        let (mut mic_tx, mic_rx) = HeapRb::<f32>::new(VOICE_FRAME_SAMPLES * 24).split();
-        let (spk_tx, mut spk_rx) = HeapRb::<f32>::new(VOICE_FRAME_SAMPLES * 24).split();
+        let (mic_tx, mic_rx) = HeapRb::<f32>::new(VOICE_FRAME_SAMPLES * 24).split();
+        let (spk_tx, spk_rx) = HeapRb::<f32>::new(VOICE_FRAME_SAMPLES * 24).split();
         let prime_frames = Arc::new(AtomicUsize::new(1));
 
         let in_stream = host.default_input_device().and_then(|dev| {
             let cfg = dev.default_input_config().ok()?;
-            let in_rate = cfg.sample_rate().0;
-            let channels = cfg.channels().max(1) as usize;
-            let muted_flag = Arc::clone(&muted);
-            let stream_cfg: StreamConfig = cfg.clone().into();
-            let mut resampler = InputResampler::new(in_rate, SAMPLE_RATE_HZ);
-            match cfg.sample_format() {
-                SampleFormat::F32 => dev
-                    .build_input_stream(
-                        &stream_cfg,
-                        move |data: &[f32], _| {
-                            if muted_flag.load(Ordering::Relaxed) {
-                                return;
-                            }
-                            for frame in data.chunks(channels) {
-                                let sum: f32 = frame.iter().copied().sum();
-                                resampler.push_sample(sum / channels as f32, &mut mic_tx);
-                            }
-                        },
-                        |_| {},
-                        None,
-                    )
-                    .ok(),
-                SampleFormat::I16 => dev
-                    .build_input_stream(
-                        &stream_cfg,
-                        move |data: &[i16], _| {
-                            if muted_flag.load(Ordering::Relaxed) {
-                                return;
-                            }
-                            for frame in data.chunks(channels) {
-                                let sum: f32 = frame.iter().map(|&s| s as f32 / 32768.0).sum();
-                                resampler.push_sample(sum / channels as f32, &mut mic_tx);
-                            }
-                        },
-                        |_| {},
-                        None,
-                    )
-                    .ok(),
-                SampleFormat::I32 => dev
-                    .build_input_stream(
-                        &stream_cfg,
-                        move |data: &[i32], _| {
-                            if muted_flag.load(Ordering::Relaxed) {
-                                return;
-                            }
-                            for frame in data.chunks(channels) {
-                                let sum: f32 =
-                                    frame.iter().map(|&s| s as f32 / 2_147_483_648.0).sum();
-                                resampler.push_sample(sum / channels as f32, &mut mic_tx);
-                            }
-                        },
-                        |_| {},
-                        None,
-                    )
-                    .ok(),
-                SampleFormat::U16 => dev
-                    .build_input_stream(
-                        &stream_cfg,
-                        move |data: &[u16], _| {
-                            if muted_flag.load(Ordering::Relaxed) {
-                                return;
-                            }
-                            for frame in data.chunks(channels) {
-                                let sum: f32 =
-                                    frame.iter().map(|&s| (s as f32 - 32768.0) / 32768.0).sum();
-                                resampler.push_sample(sum / channels as f32, &mut mic_tx);
-                            }
-                        },
-                        |_| {},
-                        None,
-                    )
-                    .ok(),
-                _ => None,
-            }
+            open_input(&dev, cfg, Some(Arc::clone(&muted)), 1.0, mic_tx)
         });
         if let Some(ref s) = in_stream {
             let _ = s.play();
@@ -875,79 +917,7 @@ impl LockFreeAudioEngine {
 
         let out_stream = host.default_output_device().and_then(|dev| {
             let cfg = dev.default_output_config().ok()?;
-            let out_rate = cfg.sample_rate().0;
-            let channels = cfg.channels().max(1) as usize;
-            let stream_cfg: StreamConfig = cfg.clone().into();
-            let mut resampler =
-                OutputResampler::new(SAMPLE_RATE_HZ, out_rate, Arc::clone(&prime_frames));
-            match cfg.sample_format() {
-                SampleFormat::F32 => dev
-                    .build_output_stream(
-                        &stream_cfg,
-                        move |data: &mut [f32], _| {
-                            for frame in data.chunks_mut(channels) {
-                                let sample = resampler.next_sample(&mut spk_rx).clamp(-1.0, 1.0);
-                                for ch in frame {
-                                    *ch = sample;
-                                }
-                            }
-                        },
-                        |_| {},
-                        None,
-                    )
-                    .ok(),
-                SampleFormat::I16 => dev
-                    .build_output_stream(
-                        &stream_cfg,
-                        move |data: &mut [i16], _| {
-                            for frame in data.chunks_mut(channels) {
-                                let sample = (resampler.next_sample(&mut spk_rx).clamp(-1.0, 1.0)
-                                    * 32767.0) as i16;
-                                for ch in frame {
-                                    *ch = sample;
-                                }
-                            }
-                        },
-                        |_| {},
-                        None,
-                    )
-                    .ok(),
-                SampleFormat::I32 => dev
-                    .build_output_stream(
-                        &stream_cfg,
-                        move |data: &mut [i32], _| {
-                            for frame in data.chunks_mut(channels) {
-                                let sample = (resampler.next_sample(&mut spk_rx).clamp(-1.0, 1.0)
-                                    * 2_147_483_647.0)
-                                    as i32;
-                                for ch in frame {
-                                    *ch = sample;
-                                }
-                            }
-                        },
-                        |_| {},
-                        None,
-                    )
-                    .ok(),
-                SampleFormat::U16 => dev
-                    .build_output_stream(
-                        &stream_cfg,
-                        move |data: &mut [u16], _| {
-                            for frame in data.chunks_mut(channels) {
-                                let sample = ((resampler.next_sample(&mut spk_rx).clamp(-1.0, 1.0)
-                                    * 32767.0)
-                                    + 32768.0) as u16;
-                                for ch in frame {
-                                    *ch = sample;
-                                }
-                            }
-                        },
-                        |_| {},
-                        None,
-                    )
-                    .ok(),
-                _ => None,
-            }
+            open_output(&dev, cfg, Arc::clone(&prime_frames), spk_rx)
         });
         if let Some(ref s) = out_stream {
             let _ = s.play();
@@ -983,14 +953,7 @@ impl LockFreeAudioEngine {
                 let _ = rx.try_pop();
             }
         }
-        if rx.occupied_len() < VOICE_FRAME_SAMPLES {
-            return None;
-        }
-        let mut frame = [0.0f32; VOICE_FRAME_SAMPLES];
-        for slot in &mut frame {
-            *slot = rx.try_pop().unwrap_or(0.0);
-        }
-        Some(frame)
+        pop_voice_frame(rx)
     }
 
     pub fn push_playback(&mut self, samples: &[f32]) {
@@ -1011,78 +974,12 @@ pub struct SystemAudioCapture {
 impl SystemAudioCapture {
     pub fn start() -> Self {
         let host = cpal::default_host();
-        let (mut tx, rx) = HeapRb::<f32>::new(VOICE_FRAME_SAMPLES * 8).split();
-
+        let (tx, rx) = HeapRb::<f32>::new(VOICE_FRAME_SAMPLES * 8).split();
         let stream = host.default_output_device().and_then(|dev| {
             let cfg = dev.default_output_config().ok()?;
-            let in_rate = cfg.sample_rate().0;
-            let channels = cfg.channels().max(1) as usize;
-            let stream_cfg: StreamConfig = cfg.clone().into();
-            let mut resampler = InputResampler::new(in_rate, SAMPLE_RATE_HZ);
-            match cfg.sample_format() {
-                SampleFormat::F32 => dev
-                    .build_input_stream(
-                        &stream_cfg,
-                        move |data: &[f32], _| {
-                            for frame in data.chunks(channels) {
-                                let sum: f32 = frame.iter().copied().sum();
-                                resampler.push_sample((sum / channels as f32) * 0.85, &mut tx);
-                            }
-                        },
-                        |_| {},
-                        None,
-                    )
-                    .ok(),
-                SampleFormat::I16 => dev
-                    .build_input_stream(
-                        &stream_cfg,
-                        move |data: &[i16], _| {
-                            for frame in data.chunks(channels) {
-                                let sum: f32 = frame.iter().map(|&s| s as f32 / 32768.0).sum();
-                                resampler.push_sample((sum / channels as f32) * 0.85, &mut tx);
-                            }
-                        },
-                        |_| {},
-                        None,
-                    )
-                    .ok(),
-                SampleFormat::I32 => dev
-                    .build_input_stream(
-                        &stream_cfg,
-                        move |data: &[i32], _| {
-                            for frame in data.chunks(channels) {
-                                let sum: f32 =
-                                    frame.iter().map(|&s| s as f32 / 2_147_483_648.0).sum();
-                                resampler.push_sample((sum / channels as f32) * 0.85, &mut tx);
-                            }
-                        },
-                        |_| {},
-                        None,
-                    )
-                    .ok(),
-                SampleFormat::U16 => dev
-                    .build_input_stream(
-                        &stream_cfg,
-                        move |data: &[u16], _| {
-                            for frame in data.chunks(channels) {
-                                let sum: f32 =
-                                    frame.iter().map(|&s| (s as f32 - 32768.0) / 32768.0).sum();
-                                resampler.push_sample((sum / channels as f32) * 0.85, &mut tx);
-                            }
-                        },
-                        |_| {},
-                        None,
-                    )
-                    .ok(),
-                _ => None,
-            }
+            open_input(&dev, cfg, None, 0.85, tx)
         });
-
-        let active = if let Some(ref s) = stream {
-            s.play().is_ok()
-        } else {
-            false
-        };
+        let active = stream.as_ref().is_some_and(|s| s.play().is_ok());
 
         Self {
             _stream: stream,
@@ -1100,14 +997,7 @@ impl SystemAudioCapture {
         while rx.occupied_len() > VOICE_FRAME_SAMPLES * 3 {
             let _ = rx.try_pop();
         }
-        if rx.occupied_len() < VOICE_FRAME_SAMPLES {
-            return None;
-        }
-        let mut frame = [0.0f32; VOICE_FRAME_SAMPLES];
-        for slot in &mut frame {
-            *slot = rx.try_pop().unwrap_or(0.0);
-        }
-        Some(frame)
+        pop_voice_frame(rx)
     }
 }
 
@@ -1573,8 +1463,78 @@ fn rgb_crop_direct_to_yuv_i420(
     }
 }
 
-fn rgb_buffer_to_yuv_i420(scaled_rgb: &[u8], dst_w: usize, dst_h: usize) -> YuvI420Frame {
-    rgb_crop_direct_to_yuv_i420(scaled_rgb, dst_w, 0, 0, dst_w, dst_h)
+#[derive(Clone, Copy)]
+struct ScaleSpec {
+    bpp: usize,
+    src_x: usize,
+    src_y: usize,
+    src_w: usize,
+    src_h: usize,
+    dst_x: usize,
+    dst_y: usize,
+    dst_w: usize,
+    dst_h: usize,
+    out_w: usize,
+    out_h: usize,
+    fill: Option<[u8; 3]>,
+}
+
+fn scale_rgb_bilinear(
+    src: &[u8],
+    src_w: usize,
+    src_h: usize,
+    spec: ScaleSpec,
+    scaled_rgb: &mut Vec<u8>,
+    x_lut: &mut Vec<(usize, usize, i32)>,
+) {
+    scaled_rgb.resize(spec.out_w * spec.out_h * 3, 0);
+    if let Some(fill) = spec.fill {
+        for px in scaled_rgb.as_chunks_mut::<3>().0 {
+            px.copy_from_slice(&fill);
+        }
+    }
+    let scale_x = spec.src_w as f32 / spec.dst_w as f32;
+    let scale_y = spec.src_h as f32 / spec.dst_h as f32;
+    let max_sx = src_w - 1;
+    let max_sy = src_h - 1;
+
+    x_lut.clear();
+    x_lut.reserve(spec.dst_w);
+    for dx in 0..spec.dst_w {
+        let fx = spec.src_x as f32 + (dx as f32 + 0.5) * scale_x - 0.5;
+        let x0 = (fx.floor().max(0.0) as usize).min(max_sx);
+        let x1 = (x0 + 1).min(max_sx);
+        let wx = ((fx - x0 as f32).clamp(0.0, 1.0) * 256.0) as i32;
+        x_lut.push((x0 * spec.bpp, x1 * spec.bpp, wx));
+    }
+
+    let src_stride = src_w * spec.bpp;
+    for dy in 0..spec.dst_h {
+        let fy = spec.src_y as f32 + (dy as f32 + 0.5) * scale_y - 0.5;
+        let y0 = (fy.floor().max(0.0) as usize).min(max_sy);
+        let y1 = (y0 + 1).min(max_sy);
+        let wy = ((fy - y0 as f32).clamp(0.0, 1.0) * 256.0) as i32;
+        let iwy = 256 - wy;
+
+        let row0 = y0 * src_stride;
+        let row1 = y1 * src_stride;
+        let out_row = (spec.dst_y + dy) * spec.out_w;
+
+        for (dx, &(x0_off, x1_off, wx)) in x_lut.iter().enumerate() {
+            let iwx = 256 - wx;
+            let i00 = row0 + x0_off;
+            let i10 = row0 + x1_off;
+            let i01 = row1 + x0_off;
+            let i11 = row1 + x1_off;
+            let dst = (out_row + spec.dst_x + dx) * 3;
+
+            for ch in 0..3 {
+                let top = src[i00 + ch] as i32 * iwx + src[i10 + ch] as i32 * wx;
+                let bot = src[i01 + ch] as i32 * iwx + src[i11 + ch] as i32 * wx;
+                scaled_rgb[dst + ch] = ((top * iwy + bot * wy + 32768) >> 16) as u8;
+            }
+        }
+    }
 }
 
 fn rgb8_crop_bilinear_to_yuv_i420_scratch(
@@ -1605,57 +1565,28 @@ fn rgb8_crop_bilinear_to_yuv_i420_scratch(
         return rgb_crop_direct_to_yuv_i420(rgb, src_w, crop_x, crop_y, dst_w, dst_h);
     }
 
-    scaled_rgb.resize(dst_w * dst_h * 3, 0);
-    let scale_x = crop_w as f32 / dst_w as f32;
-    let scale_y = crop_h as f32 / dst_h as f32;
-    let max_sx = src_w - 1;
-    let max_sy = src_h - 1;
-
-    x_lut.clear();
-    x_lut.reserve(dst_w);
-    for dx in 0..dst_w {
-        let fx = crop_x as f32 + (dx as f32 + 0.5) * scale_x - 0.5;
-        let x0 = (fx.floor().max(0.0) as usize).min(max_sx);
-        let x1 = (x0 + 1).min(max_sx);
-        let wx = ((fx - x0 as f32).clamp(0.0, 1.0) * 256.0) as i32;
-        x_lut.push((x0 * 3, x1 * 3, wx));
-    }
-
-    let src_stride = src_w * 3;
-    for dy in 0..dst_h {
-        let fy = crop_y as f32 + (dy as f32 + 0.5) * scale_y - 0.5;
-        let y0 = (fy.floor().max(0.0) as usize).min(max_sy);
-        let y1 = (y0 + 1).min(max_sy);
-        let wy = ((fy - y0 as f32).clamp(0.0, 1.0) * 256.0) as i32;
-        let iwy = 256 - wy;
-
-        let row0 = y0 * src_stride;
-        let row1 = y1 * src_stride;
-        let dst_row = dy * dst_w * 3;
-
-        for (dx, &(x0_off, x1_off, wx)) in x_lut.iter().enumerate() {
-            let iwx = 256 - wx;
-            let i00 = row0 + x0_off;
-            let i10 = row0 + x1_off;
-            let i01 = row1 + x0_off;
-            let i11 = row1 + x1_off;
-            let dst = dst_row + dx * 3;
-
-            let top0 = rgb[i00] as i32 * iwx + rgb[i10] as i32 * wx;
-            let bot0 = rgb[i01] as i32 * iwx + rgb[i11] as i32 * wx;
-            scaled_rgb[dst] = ((top0 * iwy + bot0 * wy + 32768) >> 16) as u8;
-
-            let top1 = rgb[i00 + 1] as i32 * iwx + rgb[i10 + 1] as i32 * wx;
-            let bot1 = rgb[i01 + 1] as i32 * iwx + rgb[i11 + 1] as i32 * wx;
-            scaled_rgb[dst + 1] = ((top1 * iwy + bot1 * wy + 32768) >> 16) as u8;
-
-            let top2 = rgb[i00 + 2] as i32 * iwx + rgb[i10 + 2] as i32 * wx;
-            let bot2 = rgb[i01 + 2] as i32 * iwx + rgb[i11 + 2] as i32 * wx;
-            scaled_rgb[dst + 2] = ((top2 * iwy + bot2 * wy + 32768) >> 16) as u8;
-        }
-    }
-
-    rgb_buffer_to_yuv_i420(scaled_rgb, dst_w, dst_h)
+    scale_rgb_bilinear(
+        rgb,
+        src_w,
+        src_h,
+        ScaleSpec {
+            bpp: 3,
+            src_x: crop_x,
+            src_y: crop_y,
+            src_w: crop_w,
+            src_h: crop_h,
+            dst_x: 0,
+            dst_y: 0,
+            dst_w,
+            dst_h,
+            out_w: dst_w,
+            out_h: dst_h,
+            fill: None,
+        },
+        scaled_rgb,
+        x_lut,
+    );
+    rgb_crop_direct_to_yuv_i420(scaled_rgb, dst_w, 0, 0, dst_w, dst_h)
 }
 
 fn rgba8_fit_bilinear_to_yuv_i420_scratch(
@@ -1684,63 +1615,28 @@ fn rgba8_fit_bilinear_to_yuv_i420_scratch(
     let off_x = (dst_w - fit_w) / 2;
     let off_y = (dst_h - fit_h) / 2;
 
-    scaled_rgb.resize(dst_w * dst_h * 3, 14);
-    for px in scaled_rgb.as_chunks_mut::<3>().0 {
-        px[0] = 14;
-        px[1] = 15;
-        px[2] = 17;
-    }
-
-    let scale_x = src_w as f32 / fit_w as f32;
-    let scale_y = src_h as f32 / fit_h as f32;
-    let max_sx = src_w - 1;
-    let max_sy = src_h - 1;
-
-    x_lut.clear();
-    x_lut.reserve(fit_w);
-    for dx in 0..fit_w {
-        let fx = (dx as f32 + 0.5) * scale_x - 0.5;
-        let x0 = (fx.floor().max(0.0) as usize).min(max_sx);
-        let x1 = (x0 + 1).min(max_sx);
-        let wx = ((fx - x0 as f32).clamp(0.0, 1.0) * 256.0) as i32;
-        x_lut.push((x0 * 4, x1 * 4, wx));
-    }
-
-    let src_stride = src_w * 4;
-    for dy in 0..fit_h {
-        let fy = (dy as f32 + 0.5) * scale_y - 0.5;
-        let y0 = (fy.floor().max(0.0) as usize).min(max_sy);
-        let y1 = (y0 + 1).min(max_sy);
-        let wy = ((fy - y0 as f32).clamp(0.0, 1.0) * 256.0) as i32;
-        let iwy = 256 - wy;
-
-        let row0 = y0 * src_stride;
-        let row1 = y1 * src_stride;
-        let out_row = (off_y + dy) * dst_w;
-
-        for (dx, &(x0_off, x1_off, wx)) in x_lut.iter().enumerate() {
-            let iwx = 256 - wx;
-            let i00 = row0 + x0_off;
-            let i10 = row0 + x1_off;
-            let i01 = row1 + x0_off;
-            let i11 = row1 + x1_off;
-            let dst = (out_row + off_x + dx) * 3;
-
-            let top0 = rgba[i00] as i32 * iwx + rgba[i10] as i32 * wx;
-            let bot0 = rgba[i01] as i32 * iwx + rgba[i11] as i32 * wx;
-            scaled_rgb[dst] = ((top0 * iwy + bot0 * wy + 32768) >> 16) as u8;
-
-            let top1 = rgba[i00 + 1] as i32 * iwx + rgba[i10 + 1] as i32 * wx;
-            let bot1 = rgba[i01 + 1] as i32 * iwx + rgba[i11 + 1] as i32 * wx;
-            scaled_rgb[dst + 1] = ((top1 * iwy + bot1 * wy + 32768) >> 16) as u8;
-
-            let top2 = rgba[i00 + 2] as i32 * iwx + rgba[i10 + 2] as i32 * wx;
-            let bot2 = rgba[i01 + 2] as i32 * iwx + rgba[i11 + 2] as i32 * wx;
-            scaled_rgb[dst + 2] = ((top2 * iwy + bot2 * wy + 32768) >> 16) as u8;
-        }
-    }
-
-    rgb_buffer_to_yuv_i420(scaled_rgb, dst_w, dst_h)
+    scale_rgb_bilinear(
+        rgba,
+        src_w,
+        src_h,
+        ScaleSpec {
+            bpp: 4,
+            src_x: 0,
+            src_y: 0,
+            src_w,
+            src_h,
+            dst_x: off_x,
+            dst_y: off_y,
+            dst_w: fit_w,
+            dst_h: fit_h,
+            out_w: dst_w,
+            out_h: dst_h,
+            fill: Some([14, 15, 17]),
+        },
+        scaled_rgb,
+        x_lut,
+    );
+    rgb_crop_direct_to_yuv_i420(scaled_rgb, dst_w, 0, 0, dst_w, dst_h)
 }
 
 pub struct H264VideoEncoder {
@@ -1753,32 +1649,25 @@ pub struct H264VideoEncoder {
 impl H264VideoEncoder {
     pub fn new(profile: VideoProfile) -> Result<Self, MediaError> {
         let enc = build_h264_encoder(profile)?;
-        let gop_size = if profile.tier >= 4 {
-            (profile.fps as u32 * 3).max(24)
-        } else {
-            (profile.fps as u32 * 2).max(20)
-        };
         Ok(Self {
             profile,
             enc,
-            gop_size,
+            gop_size: video_gop_size(profile),
             frames_encoded: 0,
         })
     }
 
     pub fn reconfigure(&mut self, next: VideoProfile) {
-        if self.profile != next
-            && let Ok(fresh) = build_h264_encoder(next)
-        {
-            self.profile = next;
-            self.enc = fresh;
-            self.gop_size = if next.tier >= 4 {
-                (next.fps as u32 * 3).max(24)
-            } else {
-                (next.fps as u32 * 2).max(20)
-            };
-            self.frames_encoded = 0;
+        if self.profile == next {
+            return;
         }
+        let Ok(fresh) = build_h264_encoder(next) else {
+            return;
+        };
+        self.profile = next;
+        self.enc = fresh;
+        self.gop_size = video_gop_size(next);
+        self.frames_encoded = 0;
     }
 
     pub fn force_keyframe(&mut self) {
@@ -1799,6 +1688,14 @@ impl H264VideoEncoder {
             v: frame.v,
         };
         self.enc.encode(&yuv)
+    }
+}
+
+fn video_gop_size(profile: VideoProfile) -> u32 {
+    if profile.tier >= 4 {
+        (profile.fps as u32 * 3).max(24)
+    } else {
+        (profile.fps as u32 * 2).max(20)
     }
 }
 
@@ -1998,12 +1895,8 @@ impl VideoEncodeWorker {
                     }
 
                     let mut effective_profile = job.profile;
-                    if job.frame.width != effective_profile.width
-                        || job.frame.height != effective_profile.height
-                    {
-                        effective_profile.width = job.frame.width;
-                        effective_profile.height = job.frame.height;
-                    }
+                    effective_profile.width = job.frame.width;
+                    effective_profile.height = job.frame.height;
                     encoder.reconfigure(effective_profile);
                     if kf_bg.swap(false, Ordering::AcqRel) {
                         encoder.force_keyframe();
@@ -2017,9 +1910,7 @@ impl VideoEncodeWorker {
                         if !chunks.is_empty()
                             && let Ok(mut q) = out_bg.lock()
                         {
-                            while !q.is_empty() {
-                                q.pop_front();
-                            }
+                            q.clear();
                             q.push_back((
                                 job.gen_id,
                                 EncodedVideoPacket {
@@ -2132,7 +2023,7 @@ fn is_h264_keyframe(au: &[u8]) -> bool {
         if au[i] == 0 && au[i + 1] == 0 {
             let nal_pos = if au[i + 2] == 1 {
                 Some(i + 3)
-            } else if au[i + 2] == 0 && au[i + 3] == 1 && i + 4 < au.len() {
+            } else if au[i + 2] == 0 && au[i + 3] == 1 {
                 Some(i + 4)
             } else {
                 None
@@ -2219,8 +2110,7 @@ impl VideoDecodeWorker {
                 if let Some((peer_id, item_gen, tier, au)) = item {
                     let reset_needed = decoders
                         .get(&peer_id)
-                        .map(|(old_tier, _)| *old_tier != tier)
-                        .unwrap_or(true);
+                        .is_none_or(|(old_tier, _)| *old_tier != tier);
                     if reset_needed {
                         decoders.insert(peer_id, (tier, H264VideoDecoder::new()));
                     }
@@ -2376,7 +2266,6 @@ pub fn chunk_compressed_frame(frame_id: u32, payload: &[u8]) -> Vec<Vec<u8>> {
 }
 
 struct PartialFrame {
-    total_chunks: usize,
     received: usize,
     chunks: Vec<Option<Vec<u8>>>,
     updated_at: Instant,
@@ -2433,7 +2322,6 @@ impl FrameReassembler {
             .pending
             .entry(frame_id)
             .or_insert_with(|| PartialFrame {
-                total_chunks,
                 received: 0,
                 chunks: vec![None; total_chunks],
                 updated_at: now,
@@ -2446,13 +2334,10 @@ impl FrameReassembler {
             entry.updated_at = now;
         }
 
-        if entry.received == entry.total_chunks {
+        if entry.received == entry.chunks.len() {
             let completed = self.pending.remove(&frame_id).unwrap();
             self.latest_frame_id = self.latest_frame_id.max(frame_id);
-            let mut full = Vec::new();
-            for part in completed.chunks.into_iter().flatten() {
-                full.extend_from_slice(&part);
-            }
+            let full: Vec<u8> = completed.chunks.into_iter().flatten().flatten().collect();
             return Ok(Some((frame_id, full)));
         }
 
@@ -2467,7 +2352,7 @@ impl FrameReassembler {
             }
             for (idx, chunk) in entry.chunks.iter().enumerate() {
                 if chunk.is_none() {
-                    out.push((id, idx as u16, entry.total_chunks as u16));
+                    out.push((id, idx as u16, entry.chunks.len() as u16));
                 }
             }
         }

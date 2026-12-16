@@ -1,5 +1,3 @@
-flatpak-builder --install --user --force-clean build-dir dev.hush.Hush.yml
-
 app-id: dev.hush.Hush
 runtime: org.freedesktop.Platform
 runtime-version: '24.08'
@@ -43,13 +41,11 @@ modules:
       - install -Dm644 CHANGELOG.md /app/share/doc/hush/CHANGELOG.md
     sources:
       - type: file
-        path: ../../../target/x86_64-unknown-linux-gnu/release/app-client
+        path: ../../target/x86_64-unknown-linux-gnu/release/app-client
         dest-filename: hush
       - type: file
-        path: ../../../target/x86_64-unknown-linux-gnu/release/core-relay
+        path: ../../target/x86_64-unknown-linux-gnu/release/core-relay
         dest-filename: hush-relay
-      - type: file
-        path: ../../../crates/app-client/ui/app.slint
       - type: script
         dest-filename: hush.desktop
         commands:
@@ -84,8 +80,8 @@ modules:
                 <ul>
                   <li>End-to-end encrypted calls</li>
                   <li>No accounts, no phone numbers, no email required</li>
-                  <li>Nothing stored - when everyone leaves, the call is gone</li>
-                  <li>Open source and free for personal use</li>
+                  <li>No call history, no recordings, no saved media</li>
+                  <li>Personal-use license, not open source</li>
                 </ul>
               </description>
               <url type="homepage">https://github.com/ayasya771/hush</url>
@@ -99,7 +95,7 @@ modules:
               </provides>
               <screenshots>
                 <screenshot type="default">
-                  <image>https://raw.githubusercontent.com/ayasya771/hush/main/landing/preview-desktop.png</image>
+                  <image>https://raw.githubusercontent.com/ayasya771/hush/main/docs/preview-desktop.png</image>
                   <caption>Main call window</caption>
                 </screenshot>
               </screenshots>
@@ -109,11 +105,11 @@ modules:
             </component>
             EOF
       - type: file
-        path: ../../../landing/assets/logo/hush-app-icon.svg
+        path: ../../docs/assets/logo/hush-app-icon.svg
         dest-filename: hush.svg
       - type: file
-        path: ../../../LICENSE
+        path: ../../LICENSE
       - type: file
-        path: ../../../README.md
+        path: ../../README.md
       - type: file
-        path: ../../../CHANGELOG.md
+        path: ../../CHANGELOG.md

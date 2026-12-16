@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::fmt::Write as _;
 pub mod cpace_oquake;
 pub mod cpace_p384;
 pub mod mlkem1024_p384;
@@ -194,14 +193,8 @@ pub fn derive_room_peer_tag(device_key: &[u8; 32], room_id: u32) -> [u8; 8] {
 
 pub(crate) fn format_security_code(bytes: &[u8; 32]) -> (String, String) {
     let group = |chunks: &[[u8; 4]]| {
-        let mut out = String::with_capacity(26);
-        for (i, chunk) in chunks.iter().enumerate() {
-            if i != 0 {
-                out.push_str("  ");
-            }
-            let _ = write!(out, "{:05}", u32::from_be_bytes(*chunk) % 100_000);
-        }
-        out
+        let num = |i: usize| u32::from_be_bytes(chunks[i]) % 100_000;
+        format!("{:05}  {:05}  {:05}  {:05}", num(0), num(1), num(2), num(3))
     };
     let chunks = bytes.as_chunks::<4>().0;
     (group(&chunks[..4]), group(&chunks[4..]))

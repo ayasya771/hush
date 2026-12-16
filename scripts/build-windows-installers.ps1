@@ -60,7 +60,7 @@ function Get-MingwBin {
     if (-not (Test-Path -LiteralPath $Archive)) {
         Invoke-Checked "curl.exe" @("-L", "--fail", "-o", $Archive, $MingwUrl)
     }
-    $Extracted = Join-Path $Cache "llvm-mingw-20251104-ucrt-aarch64\bin"
+    $Extracted = Join-Path $Cache "llvm-mingw-20251104-ucrt-x86_64\bin"
     if (-not (Test-Path -LiteralPath $Extracted)) {
         Invoke-Checked "tar.exe" @("-xf", $Archive, "-C", $Cache)
     }

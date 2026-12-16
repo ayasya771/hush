@@ -1,10 +1,10 @@
 #![no_main]
 
+use core_crypto::pq_mlkem1024::OsEntropy;
 use core_group::v3::{
     HushGuest, HushHost, bind_public_context, open_key_package, open_welcome, seal_key_package,
     seal_welcome,
 };
-use core_crypto::pq_mlkem1024::OsEntropy;
 use libfuzzer_sys::fuzz_target;
 
 const SLOT: [u8; 8] = [0x51; 8];
@@ -31,7 +31,8 @@ fuzz_target!(|data: &[u8]| {
     let Ok(answer) = host.respond(b"fuzz-meeting-code", &context, b"", &offer, &mut rng) else {
         return;
     };
-    let Ok((guest_key, seal)) = guest.finish(b"fuzz-meeting-code", &context, &answer, &mut rng) else {
+    let Ok((guest_key, seal)) = guest.finish(b"fuzz-meeting-code", &context, &answer, &mut rng)
+    else {
         return;
     };
     let Ok(host_key) = host.finish(&seal, &mut rng) else {
@@ -45,7 +46,8 @@ fuzz_target!(|data: &[u8]| {
     let Ok(sealed) = seal_key_package(&guest_key, &SLOT, GUEST_ID, &key_package) else {
         return;
     };
-    let opened = open_key_package(&host_key, &SLOT, GUEST_ID, &sealed).expect("the sealed package opens");
+    let opened =
+        open_key_package(&host_key, &SLOT, GUEST_ID, &sealed).expect("the sealed package opens");
     assert_eq!(opened, key_package);
     assert!(open_key_package(&guest_key, &SLOT, HOST_ID, &sealed).is_err());
 

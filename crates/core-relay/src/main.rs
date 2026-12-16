@@ -12,32 +12,22 @@ use std::time::{Duration, Instant};
 
 const MEMBER_ALIVE_WINDOW: Duration = Duration::from_secs(12);
 const ROOM_IDLE_TTL: Duration = Duration::from_secs(18);
+const MEMBER_FORWARD_WINDOW: Duration = Duration::from_secs(15);
 const MAX_LIVE_SLOTS: usize = 4_096;
 const RELAY_VERSION: &str = env!("CARGO_PKG_VERSION");
 const RELAY_KEY_LEN: usize = 32;
 
 fn read_relay_key() -> Option<[u8; RELAY_KEY_LEN]> {
-    match std::env::var("HUSH_RELAY_KEY") {
-        Ok(value) => {
-            let trimmed = value.trim();
-            if trimmed.is_empty() {
-                return None;
-            }
-            let mut key = [0u8; RELAY_KEY_LEN];
-            let mut written = 0usize;
-            for chunk in trimmed.as_bytes().chunks(2) {
-                if written >= RELAY_KEY_LEN {
-                    break;
-                }
-                let high = hex_nibble(chunk[0])?;
-                let low = hex_nibble(chunk[1])?;
-                key[written] = (high << 4) | low;
-                written += 1;
-            }
-            (written == RELAY_KEY_LEN).then_some(key)
-        }
-        Err(_) => None,
+    let value = std::env::var("HUSH_RELAY_KEY").ok()?;
+    let bytes = value.trim().as_bytes();
+    if bytes.len() != RELAY_KEY_LEN * 2 {
+        return None;
     }
+    let mut key = [0u8; RELAY_KEY_LEN];
+    for (byte, pair) in key.iter_mut().zip(bytes.as_chunks::<2>().0) {
+        *byte = (hex_nibble(pair[0])? << 4) | hex_nibble(pair[1])?;
+    }
+    Some(key)
 }
 
 fn hex_nibble(b: u8) -> Option<u8> {
@@ -135,6 +125,19 @@ fn slot_is_alive(entry: &SlotEntry, room: Option<&RoomState>, now: Instant) -> b
                 .values()
                 .any(|m| now.duration_since(m.last_seen) < MEMBER_ALIVE_WINDOW)
         })
+}
+
+fn broadcast_to_members(
+    room: &RoomState,
+    sender_id: u16,
+    now: Instant,
+    mut send: impl FnMut(SocketAddr),
+) {
+    for (&member_id, member) in &room.members {
+        if member_id != sender_id && now.duration_since(member.last_seen) < MEMBER_FORWARD_WINDOW {
+            send(member.addr);
+        }
+    }
 }
 
 fn main() -> std::io::Result<()> {
@@ -246,13 +249,9 @@ fn main() -> std::io::Result<()> {
             {
                 sender.last_seen = now;
                 room.last_active = now;
-                for (&member_id, member) in &room.members {
-                    if member_id != hdr.sender_id
-                        && now.duration_since(member.last_seen) < Duration::from_secs(15)
-                    {
-                        let _ = socket.send_to(packet, member.addr);
-                    }
-                }
+                broadcast_to_members(room, hdr.sender_id, now, |addr| {
+                    let _ = socket.send_to(packet, addr);
+                });
             }
         }
 
@@ -356,6 +355,11 @@ fn send_authenticated(socket: &UdpSocket, key: &Option<[u8; 32]>, dst: SocketAdd
     let _ = socket.send_to(&payload, dst);
 }
 
+fn send_signal(socket: &UdpSocket, key: &Option<[u8; 32]>, dst: SocketAddr, signal: ControlSignal) {
+    let bytes = signal.encode();
+    send_authenticated(socket, key, dst, &bytes);
+}
+
 fn send_challenge(
     socket: &UdpSocket,
     key: &Option<[u8; 32]>,
@@ -372,6 +376,55 @@ fn send_challenge(
     }
     .encode();
     send_authenticated(socket, key, src, &challenge);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn forward_join(
+    socket: &UdpSocket,
+    key: &Option<[u8; 32]>,
+    src: SocketAddr,
+    sender_id: u16,
+    raw: &[u8],
+    entry: &mut SlotEntry,
+    rooms: &HashMap<u32, RoomState>,
+    now: Instant,
+) -> bool {
+    if let Some(pending) = entry.pending_joiners.get(&sender_id)
+        && pending.broker_answered
+    {
+        let broker_addr = pending.broker_addr;
+        entry.pending_joiners.insert(
+            sender_id,
+            PendingJoiner {
+                joiner_addr: src,
+                broker_addr,
+                broker_answered: true,
+                seen_at: now,
+            },
+        );
+        send_authenticated(socket, key, broker_addr, raw);
+        return true;
+    }
+    let prev_broker = entry
+        .pending_joiners
+        .get(&sender_id)
+        .map(|pending| pending.broker_addr);
+    let Some(broker_addr) =
+        pick_alive_broker(entry, rooms.get(&entry.room_id), src, prev_broker, now)
+    else {
+        return false;
+    };
+    entry.pending_joiners.insert(
+        sender_id,
+        PendingJoiner {
+            joiner_addr: src,
+            broker_addr,
+            broker_answered: false,
+            seen_at: now,
+        },
+    );
+    send_authenticated(socket, key, broker_addr, raw);
+    true
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -405,8 +458,7 @@ fn handle_control(
                 .get(&slot_id)
                 .is_some_and(|existing| slot_is_alive(existing, rooms.get(&existing.room_id), now))
             {
-                let taken = ControlSignal::SlotTaken { slot_id }.encode();
-                send_authenticated(socket, key, src, &taken);
+                send_signal(socket, key, src, ControlSignal::SlotTaken { slot_id });
                 return;
             } else {
                 if slots.len() >= slot_cap {
@@ -464,56 +516,24 @@ fn handle_control(
                     return;
                 }
                 if entry.guard.check().is_err() {
-                    let locked = ControlSignal::SlotLocked { slot_id }.encode();
-                    send_authenticated(socket, key, src, &locked);
+                    send_signal(socket, key, src, ControlSignal::SlotLocked { slot_id });
                     return;
                 }
-                if let Some(pending) = entry.pending_joiners.get(&sender_id)
-                    && pending.broker_answered
-                {
-                    let broker_addr = pending.broker_addr;
-                    entry.pending_joiners.insert(
-                        sender_id,
-                        PendingJoiner {
-                            joiner_addr: src,
-                            broker_addr,
-                            broker_answered: true,
-                            seen_at: now,
-                        },
-                    );
-                    send_authenticated(socket, key, broker_addr, raw);
-                    return;
-                }
-                let prev_broker = entry
-                    .pending_joiners
-                    .get(&sender_id)
-                    .map(|pending| pending.broker_addr);
-                let Some(broker_addr) =
-                    pick_alive_broker(entry, rooms.get(&entry.room_id), src, prev_broker, now)
-                else {
-                    let expired = ControlSignal::SlotExpired { slot_id }.encode();
-                    send_authenticated(socket, key, src, &expired);
+                if !forward_join(socket, key, src, sender_id, raw, entry, rooms, now) {
+                    send_signal(socket, key, src, ControlSignal::SlotExpired { slot_id });
                     slots.remove(&slot_id);
-                    return;
-                };
-
-                entry.pending_joiners.insert(
-                    sender_id,
-                    PendingJoiner {
-                        joiner_addr: src,
-                        broker_addr,
-                        broker_answered: false,
-                        seen_at: now,
-                    },
-                );
-                send_authenticated(socket, key, broker_addr, raw);
+                }
             } else {
-                let expired = ControlSignal::SlotExpired { slot_id }.encode();
-                send_authenticated(socket, key, src, &expired);
+                send_signal(socket, key, src, ControlSignal::SlotExpired { slot_id });
             }
         }
         ControlSignal::Spake2Reply {
             slot_id, sender_id, ..
+        }
+        | ControlSignal::PakeResp {
+            slot_id,
+            target_sender_id: sender_id,
+            ..
         } => {
             if let Some(entry) = slots.get_mut(&slot_id)
                 && let Some(pending) = entry.pending_joiners.get_mut(&sender_id)
@@ -525,6 +545,12 @@ fn handle_control(
         }
         ControlSignal::KeyConfirm {
             slot_id, sender_id, ..
+        }
+        | ControlSignal::PakeFin {
+            slot_id, sender_id, ..
+        }
+        | ControlSignal::KeyPackage {
+            slot_id, sender_id, ..
         } => {
             if let Some(entry) = slots.get(&slot_id)
                 && let Some(pending) = entry.pending_joiners.get(&sender_id)
@@ -535,6 +561,12 @@ fn handle_control(
             }
         }
         ControlSignal::HostConfirm {
+            slot_id,
+            target_sender_id,
+            room_id,
+            ..
+        }
+        | ControlSignal::Welcome {
             slot_id,
             target_sender_id,
             room_id,
@@ -599,10 +631,7 @@ fn handle_control(
             }
         }
         ControlSignal::PakeInit {
-            slot_id,
-            room_id: _,
-            sender_id,
-            ..
+            slot_id, sender_id, ..
         } => {
             if !guards.allow_join(src, now) {
                 return;
@@ -611,125 +640,18 @@ fn handle_control(
                 return;
             };
             if entry.guard.check().is_err() {
-                let locked = ControlSignal::SlotLocked { slot_id }.encode();
-                send_authenticated(socket, key, src, &locked);
+                send_signal(socket, key, src, ControlSignal::SlotLocked { slot_id });
                 return;
             }
-            if let Some(pending) = entry.pending_joiners.get(&sender_id)
-                && pending.broker_answered
-            {
-                let broker_addr = pending.broker_addr;
-                entry.pending_joiners.insert(
-                    sender_id,
-                    PendingJoiner {
-                        joiner_addr: src,
-                        broker_addr,
-                        broker_answered: true,
-                        seen_at: now,
-                    },
-                );
-                send_authenticated(socket, key, broker_addr, raw);
-                return;
-            }
-            let prev_broker = entry
-                .pending_joiners
-                .get(&sender_id)
-                .map(|pending| pending.broker_addr);
-            let Some(broker_addr) =
-                pick_alive_broker(entry, rooms.get(&entry.room_id), src, prev_broker, now)
-            else {
-                let expired = ControlSignal::SlotExpired { slot_id }.encode();
-                send_authenticated(socket, key, src, &expired);
+            if !forward_join(socket, key, src, sender_id, raw, entry, rooms, now) {
+                send_signal(socket, key, src, ControlSignal::SlotExpired { slot_id });
                 slots.remove(&slot_id);
-                return;
-            };
-            entry.pending_joiners.insert(
-                sender_id,
-                PendingJoiner {
-                    joiner_addr: src,
-                    broker_addr,
-                    broker_answered: false,
-                    seen_at: now,
-                },
-            );
-            send_authenticated(socket, key, broker_addr, raw);
-        }
-        ControlSignal::PakeResp {
-            slot_id,
-            target_sender_id,
-            ..
-        } => {
-            if let Some(entry) = slots.get_mut(&slot_id)
-                && let Some(pending) = entry.pending_joiners.get_mut(&target_sender_id)
-                && src == pending.broker_addr
-            {
-                pending.broker_answered = true;
-                send_authenticated(socket, key, pending.joiner_addr, raw);
-            }
-        }
-        ControlSignal::Welcome {
-            slot_id,
-            room_id,
-            target_sender_id,
-            ..
-        } => {
-            if let Some(entry) = slots.get_mut(&slot_id)
-                && entry.room_id == room_id
-                && let Some(pending) = entry.pending_joiners.get(&target_sender_id)
-                && pending.broker_answered
-                && src == pending.broker_addr
-            {
-                let joiner_addr = pending.joiner_addr;
-                entry.pending_joiners.remove(&target_sender_id);
-                entry.guard = AttemptGuard::new();
-                let room = rooms.entry(room_id).or_insert_with(|| RoomState {
-                    members: HashMap::new(),
-                    last_active: now,
-                });
-                room.members.insert(
-                    target_sender_id,
-                    MemberEntry {
-                        addr: joiner_addr,
-                        last_seen: now,
-                    },
-                );
-                room.last_active = now;
-                send_authenticated(socket, key, joiner_addr, raw);
-            }
-        }
-        ControlSignal::PakeFin {
-            slot_id, sender_id, ..
-        }
-        | ControlSignal::KeyPackage {
-            slot_id, sender_id, ..
-        } => {
-            if let Some(entry) = slots.get_mut(&slot_id)
-                && let Some(pending) = entry.pending_joiners.get(&sender_id)
-                && pending.broker_answered
-                && src == pending.joiner_addr
-            {
-                send_authenticated(socket, key, pending.broker_addr, raw);
             }
         }
         ControlSignal::Commit {
             room_id, sender_id, ..
-        } => {
-            if let Some(room) = rooms.get_mut(&room_id)
-                && let Some(sender) = room.members.get_mut(&sender_id)
-                && sender.addr == src
-            {
-                sender.last_seen = now;
-                room.last_active = now;
-                for (&member_id, member) in &room.members {
-                    if member_id != sender_id
-                        && now.duration_since(member.last_seen) < Duration::from_secs(15)
-                    {
-                        send_authenticated(socket, key, member.addr, raw);
-                    }
-                }
-            }
         }
-        ControlSignal::PunchProbe { room_id, sender_id }
+        | ControlSignal::PunchProbe { room_id, sender_id }
         | ControlSignal::PunchAck { room_id, sender_id } => {
             if let Some(room) = rooms.get_mut(&room_id)
                 && let Some(sender) = room.members.get_mut(&sender_id)
@@ -737,13 +659,9 @@ fn handle_control(
             {
                 sender.last_seen = now;
                 room.last_active = now;
-                for (&member_id, member) in &room.members {
-                    if member_id != sender_id
-                        && now.duration_since(member.last_seen) < Duration::from_secs(15)
-                    {
-                        send_authenticated(socket, key, member.addr, raw);
-                    }
-                }
+                broadcast_to_members(room, sender_id, now, |addr| {
+                    send_authenticated(socket, key, addr, raw);
+                });
             }
         }
         ControlSignal::SlotLocked { .. }

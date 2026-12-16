@@ -26,7 +26,6 @@ EOF
 
 cd "$ROOT"
 
-
 for TARGET_ENTRY in "${TARGETS[@]}"; do
     IFS="|" read -r TARGET DEB_ARCH RPM_ARCH <<< "$TARGET_ENTRY"
     if [ -n "$TARGET_FILTER" ] && [[ "$TARGET" != "$TARGET_FILTER"* ]]; then continue; fi

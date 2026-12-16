@@ -57,23 +57,13 @@ VIAddVersionKey "LegalCopyright" "${APP_PUBLISHER}"
 !insertmacro MUI_UNPAGE_FINISH
 !insertmacro MUI_LANGUAGE "English"
 
-Function .onInit
-  InitPluginsDir
-  File /oname=$PLUGINSDIR\installer-header.bmp "assets\installer-header.bmp"
-  File /oname=$PLUGINSDIR\installer-header-dark.bmp "assets\installer-header-dark.bmp"
-  File /oname=$PLUGINSDIR\installer-welcome.bmp "assets\installer-welcome.bmp"
-  File /oname=$PLUGINSDIR\installer-welcome-dark.bmp "assets\installer-welcome-dark.bmp"
-FunctionEnd
-
 Function HushGuiInit
   ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" "AppsUseLightTheme"
-  StrCmp $0 "1" HushGuiLight
+  StrCmp $0 "0" HushGuiDark HushGuiDone
+HushGuiDark:
+  File /oname=$PLUGINSDIR\installer-header-dark.bmp "assets\installer-header-dark.bmp"
   SetBrandingImage /IMGID=1046 /RESIZETOFIT "$PLUGINSDIR\installer-header-dark.bmp"
   File /oname=$PLUGINSDIR\modern-wizard.bmp "assets\installer-welcome-dark.bmp"
-  Goto HushGuiDone
-HushGuiLight:
-  SetBrandingImage /IMGID=1046 /RESIZETOFIT "$PLUGINSDIR\installer-header.bmp"
-  File /oname=$PLUGINSDIR\modern-wizard.bmp "assets\installer-welcome.bmp"
 HushGuiDone:
 FunctionEnd
 

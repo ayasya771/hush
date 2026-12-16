@@ -385,9 +385,8 @@ impl VoiceEnhancer {
                 0.0
             };
             let wet_mix = 1.0 - dry_mix;
-            for i in 0..FRAME_10MS_SAMPLES {
-                let denoised = (nn_out[i] * inv_scale).clamp(-1.0, 1.0);
-                stage_out[i] = denoised * wet_mix + pre[i] * dry_mix;
+            for ((dst, &out), &src) in stage_out.iter_mut().zip(nn_out.iter()).zip(pre.iter()) {
+                *dst = (out * inv_scale).clamp(-1.0, 1.0) * wet_mix + src * dry_mix;
             }
             prob
         } else {
@@ -736,8 +735,7 @@ impl LocalCameraEnhancer {
             }
             if low_light {
                 self.prev_dims = dims;
-                self.prev_y.clear();
-                self.prev_y.extend_from_slice(&frame.y);
+                self.prev_y.clone_from(&frame.y);
             } else {
                 self.prev_y.clear();
             }

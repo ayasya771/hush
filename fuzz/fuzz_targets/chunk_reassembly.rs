@@ -67,10 +67,10 @@ fuzz_target!(|steps: Vec<Step>| {
                     chunks.reverse();
                 }
                 for (position, chunk) in chunks.into_iter().enumerate() {
-                    if deliver & (1 << position) == 0 {
+                    if deliver & (1 << (position % 8)) == 0 {
                         continue;
                     }
-                    let repeat = if deliver & 8 != 0 { 2 } else { 1 };
+                    let repeat = 1 + usize::from(deliver & 8 != 0);
                     for _ in 0..repeat {
                         if let Some(done) = reassembler.accept(source(from), chunk.clone(), now) {
                             assert_eq!(done.len(), total);

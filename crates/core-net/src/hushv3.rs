@@ -85,8 +85,7 @@ pub fn decode(buf: &[u8]) -> Option<HushFrame<'_>> {
     {
         return None;
     }
-    let mut slot_id = [0u8; 8];
-    slot_id.copy_from_slice(&buf[5..13]);
+    let slot_id = crate::read_array(buf, 5);
     let room_id = u32::from_be_bytes([buf[13], buf[14], buf[15], buf[16]]);
     let sender_id = u16::from_be_bytes([buf[17], buf[18]]);
     let target_sender_id = u16::from_be_bytes([buf[19], buf[20]]);

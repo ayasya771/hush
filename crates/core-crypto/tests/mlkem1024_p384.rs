@@ -179,62 +179,38 @@ fn kdf(parts: &[&[u8]]) -> [u8; 32] {
     libcrux_sha3::sha256(&parts.concat())
 }
 
-fn p256_scalar(bytes: &[u8]) -> Option<p256::Scalar> {
-    use p256::elliptic_curve::Field;
-    let repr = p256::FieldBytes::try_from(bytes).ok()?;
-    let scalar = Option::<p256::Scalar>::from(
-        <p256::Scalar as p256::elliptic_curve::ff::PrimeField>::from_repr(repr),
-    )?;
-    (!bool::from(scalar.is_zero())).then_some(scalar)
+macro_rules! curve {
+    ($module:ident, $scalar:ident, $public:ident, $shared:ident, $point_len:literal) => {
+        fn $scalar(bytes: &[u8]) -> Option<$module::Scalar> {
+            let repr = $module::FieldBytes::try_from(bytes).ok()?;
+            let scalar = Option::<$module::Scalar>::from(
+                <$module::Scalar as $module::elliptic_curve::ff::PrimeField>::from_repr(repr),
+            )?;
+            (!bool::from(<$module::Scalar as $module::elliptic_curve::ff::Field>::is_zero(&scalar)))
+                .then_some(scalar)
+        }
+
+        fn $public(scalar: &[u8]) -> Vec<u8> {
+            use $module::elliptic_curve::sec1::ToSec1Point;
+            let point =
+                ($module::ProjectivePoint::GENERATOR * $scalar(scalar).unwrap()).to_affine();
+            point.to_uncompressed_point().to_vec()
+        }
+
+        fn $shared(element: &[u8], scalar: &[u8]) -> Option<Vec<u8>> {
+            use $module::elliptic_curve::point::AffineCoordinates;
+            if element.len() != $point_len || element[0] != 0x04 {
+                return None;
+            }
+            let point = $module::PublicKey::from_sec1_bytes(element).ok()?;
+            let product = (point.to_projective() * $scalar(scalar)?).to_affine();
+            Some(product.x().to_vec())
+        }
+    };
 }
 
-fn p256_accept(bytes: &[u8]) -> bool {
-    p256_scalar(bytes).is_some()
-}
-
-fn p256_public(scalar: &[u8]) -> Vec<u8> {
-    use p256::elliptic_curve::sec1::ToSec1Point;
-    let point = (p256::ProjectivePoint::GENERATOR * p256_scalar(scalar).unwrap()).to_affine();
-    point.to_uncompressed_point().to_vec()
-}
-
-fn p256_shared(element: &[u8], scalar: &[u8]) -> Option<Vec<u8>> {
-    use p256::elliptic_curve::point::AffineCoordinates;
-    if element.len() != 65 || element[0] != 0x04 {
-        return None;
-    }
-    let point = p256::PublicKey::from_sec1_bytes(element).ok()?;
-    let product = (point.to_projective() * p256_scalar(scalar)?).to_affine();
-    Some(product.x().to_vec())
-}
-
-fn p384_scalar(bytes: &[u8]) -> Option<p384::Scalar> {
-    let repr = p384::FieldBytes::try_from(bytes).ok()?;
-    let scalar = Option::<p384::Scalar>::from(
-        <p384::Scalar as p384::elliptic_curve::ff::PrimeField>::from_repr(repr),
-    )?;
-    (!bool::from(scalar.is_zero())).then_some(scalar)
-}
-
-fn p384_accept(bytes: &[u8]) -> bool {
-    p384_scalar(bytes).is_some()
-}
-
-fn p384_public(scalar: &[u8]) -> Vec<u8> {
-    use p384::elliptic_curve::sec1::ToSec1Point;
-    let point = (p384::ProjectivePoint::GENERATOR * p384_scalar(scalar).unwrap()).to_affine();
-    point.to_uncompressed_point().to_vec()
-}
-
-fn p384_shared(element: &[u8], scalar: &[u8]) -> Option<Vec<u8>> {
-    use p384::elliptic_curve::point::AffineCoordinates;
-    if element.len() != 97 || element[0] != 0x04 {
-        return None;
-    }
-    let point = p384::PublicKey::from_sec1_bytes(element).ok()?;
-    let product = (point.to_projective() * p384_scalar(scalar)?).to_affine();
-    Some(product.x().to_vec())
-}
+curve!(p256, p256_scalar, p256_public, p256_shared, 65);
+curve!(p384, p384_scalar, p384_public, p384_shared, 97);
 
 fn mlkem768_public(seed: &[u8; 64]) -> Vec<u8> {
     lc768::generate_key_pair(*seed)
@@ -287,7 +263,7 @@ fn mlkem768_p256() -> Reference {
         group: Group {
             seed_bytes: 128,
             scalar_bytes: 32,
-            accept: p256_accept,
+            accept: |bytes: &[u8]| p256_scalar(bytes).is_some(),
             public: p256_public,
             shared: p256_shared,
         },
@@ -307,7 +283,7 @@ fn mlkem1024_p384() -> Reference {
         group: Group {
             seed_bytes: 48,
             scalar_bytes: 48,
-            accept: p384_accept,
+            accept: |bytes: &[u8]| p384_scalar(bytes).is_some(),
             public: p384_public,
             shared: p384_shared,
         },

@@ -46,18 +46,17 @@ class MainActivity : NativeActivity() {
         }
     }
 
+    private fun warn(message: String) {
+        if (!isFinishing && !isDestroyed) {
+            Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun registerCaptureWarning() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val callback = object : ScreenCaptureCallback {
                 override fun onScreenCaptured() {
-                    if (isFinishing || isDestroyed) {
-                        return
-                    }
-                    Toast.makeText(
-                        this@MainActivity,
-                        "Screenshots are blocked during a meeting.",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    warn("Screenshots are blocked during a meeting.")
                 }
             }
             captureCallback = callback
@@ -67,12 +66,8 @@ class MainActivity : NativeActivity() {
             try {
                 val manager = getSystemService(Context.WINDOW_SERVICE)
                 val callback = java.util.function.Consumer<Int> { state ->
-                    if (state == 1 && !isFinishing && !isDestroyed) {
-                        Toast.makeText(
-                            this@MainActivity,
-                            "Screen recording is blocked during a meeting.",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                    if (state == 1) {
+                        warn("Screen recording is blocked during a meeting.")
                     }
                 }
                 val method = manager.javaClass.getMethod(
@@ -83,7 +78,6 @@ class MainActivity : NativeActivity() {
                 recordingCallback = callback
                 method.invoke(manager, mainExecutor, callback)
             } catch (_: Throwable) {
-                // Screen-recording detection needs Android 15 or newer.
             }
         }
     }
@@ -154,16 +148,19 @@ class MainActivity : NativeActivity() {
         }
     }
 
+    private fun isGranted(permission: String): Boolean {
+        return checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+    }
+
     private fun reportPermissions() {
         nativePermissions(
-            checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED,
-            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            isGranted(Manifest.permission.CAMERA),
+            isGranted(Manifest.permission.RECORD_AUDIO)
         )
     }
 
     private fun hasMediaPermissions(): Boolean {
-        return checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED &&
-            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        return isGranted(Manifest.permission.CAMERA) && isGranted(Manifest.permission.RECORD_AUDIO)
     }
 
     private fun showBlockedDialog() {
@@ -187,7 +184,7 @@ class MainActivity : NativeActivity() {
         )
     }
 
-    external fun installApk(path: String)
+    external fun installApk(path: String): Boolean
 
     companion object {
         private const val REQUEST_CODE = 7101
