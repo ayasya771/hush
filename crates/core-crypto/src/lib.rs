@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fmt::Write as _;
 pub mod cpace_oquake;
 pub mod cpace_p384;
 pub mod mlkem1024_p384;
@@ -191,6 +192,21 @@ pub fn derive_room_peer_tag(device_key: &[u8; 32], room_id: u32) -> [u8; 8] {
     tag
 }
 
+pub(crate) fn format_security_code(bytes: &[u8; 32]) -> (String, String) {
+    let group = |chunks: &[[u8; 4]]| {
+        let mut out = String::with_capacity(26);
+        for (i, chunk) in chunks.iter().enumerate() {
+            if i != 0 {
+                out.push_str("  ");
+            }
+            let _ = write!(out, "{:05}", u32::from_be_bytes(*chunk) % 100_000);
+        }
+        out
+    };
+    let chunks = bytes.as_chunks::<4>().0;
+    (group(&chunks[..4]), group(&chunks[4..]))
+}
+
 pub fn derive_security_code_from_material(
     salt: &[u8],
     info: &[u8],
@@ -199,13 +215,7 @@ pub fn derive_security_code_from_material(
     let hk = Hkdf::<Sha384>::new(Some(salt), material);
     let mut okm = Zeroizing::new([0u8; 32]);
     let _ = hk.expand(info, &mut okm[..]);
-    let groups: Vec<String> = okm
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|c| format!("{:05}", u32::from_be_bytes(*c) % 100_000))
-        .collect();
-    (groups[0..4].join("  "), groups[4..8].join("  "))
+    format_security_code(&okm)
 }
 
 pub fn derive_security_code(live_key: &SessionKey) -> (String, String) {
@@ -418,17 +428,16 @@ pub fn open_pake_payload(
 
 pub fn derive_second_pin(live_key: &SessionKey, epoch: u64) -> Result<PinCode, CryptoError> {
     let hk = Hkdf::<Sha384>::new(Some(b"hush-mutual-pin-p384-salt"), live_key.as_bytes());
-    let mut info = Vec::with_capacity(23);
-    info.extend_from_slice(b"mutual-pin-p384");
-    info.extend_from_slice(&epoch.to_be_bytes());
+    let mut info = [0u8; 23];
+    info[..15].copy_from_slice(b"mutual-pin-p384");
+    info[15..].copy_from_slice(&epoch.to_be_bytes());
     let mut okm = Zeroizing::new([0u8; 12]);
     hk.expand(&info, &mut okm[..])
         .map_err(|_| CryptoError::KdfFailure)?;
 
     let mut out = String::with_capacity(PIN_LEN);
-    for i in 0..PIN_LEN {
-        let word = u16::from_be_bytes([okm[i * 2], okm[i * 2 + 1]]);
-        out.push(pin_char((word % 78) as u8) as char);
+    for pair in okm.as_chunks::<2>().0 {
+        out.push(pin_char((u16::from_be_bytes(*pair) % 78) as u8) as char);
     }
     Ok(PinCode(out))
 }

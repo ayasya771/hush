@@ -196,16 +196,14 @@ pub fn cpace_oquake_session_len() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::oquake::DST_CPACEOQUAKE_P384_1024;
+    use crate::oquake::{DST_CPACEOQUAKE_P384_1024, bind_public_context};
     use crate::pq_mlkem1024::OsEntropy;
 
     fn contexts() -> (Vec<u8>, Vec<u8>) {
-        let mut public_context = Vec::new();
-        for field in [&b"sid"[..], &b"client"[..], &b"server"[..]] {
-            public_context.extend_from_slice(&(field.len() as u32).to_be_bytes());
-            public_context.extend_from_slice(field);
-        }
-        (public_context, b"shared-secret".to_vec())
+        (
+            bind_public_context(b"sid", b"client", b"server"),
+            b"shared-secret".to_vec(),
+        )
     }
 
     #[test]

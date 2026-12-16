@@ -219,10 +219,8 @@ impl<const RATE: usize, const DOMAIN: u8> KeccakSponge<RATE, DOMAIN> {
             self.pos = 0;
         }
 
-        let lanes_per_rate = RATE / 8;
-
         while input.len() >= RATE {
-            for (lane, &bytes) in self.state[..lanes_per_rate]
+            for (lane, &bytes) in self.state[..Self::LANES]
                 .iter_mut()
                 .zip(input[..RATE].as_chunks::<8>().0)
             {
@@ -264,18 +262,12 @@ impl<const RATE: usize, const DOMAIN: u8> KeccakSponge<RATE, DOMAIN> {
                 keccak_f1600(&mut self.state);
                 self.pos = 0;
             }
-            if self.pos == 0 && out.len() >= RATE {
-                for lane in 0..Self::LANES {
-                    out[lane * 8..lane * 8 + 8].copy_from_slice(&self.state[lane].to_le_bytes());
+            if self.pos == 0 && out.len() >= 8 {
+                let lanes = (out.len().min(RATE) / 8).min(Self::LANES);
+                for (dst, lane) in out.chunks_exact_mut(8).zip(&self.state[..lanes]) {
+                    dst.copy_from_slice(&lane.to_le_bytes());
                 }
-                self.pos = RATE;
-                out = &mut out[RATE..];
-            } else if self.pos == 0 && out.len() >= 8 {
-                let full_lanes = out.len() / 8;
-                for lane in 0..full_lanes {
-                    out[lane * 8..lane * 8 + 8].copy_from_slice(&self.state[lane].to_le_bytes());
-                }
-                self.pos = full_lanes * 8;
+                self.pos = lanes * 8;
                 out = &mut out[self.pos..];
             } else {
                 let take = (RATE - self.pos).min(out.len());
@@ -289,77 +281,56 @@ impl<const RATE: usize, const DOMAIN: u8> KeccakSponge<RATE, DOMAIN> {
     }
 }
 
-pub fn sha3_256(parts: &[&[u8]]) -> [u8; 32] {
-    let mut sponge = KeccakSponge::<136, 0x06>::new();
+fn sha3_digest<const RATE: usize, const OUT: usize>(parts: &[&[u8]]) -> [u8; OUT] {
+    let mut sponge = KeccakSponge::<RATE, 0x06>::new();
     for p in parts {
         sponge.absorb(p);
     }
-    let mut out = [0u8; 32];
+    let mut out = [0u8; OUT];
     sponge.squeeze(&mut out);
     out
+}
+
+pub fn sha3_256(parts: &[&[u8]]) -> [u8; 32] {
+    sha3_digest::<136, 32>(parts)
 }
 
 pub fn sha3_512(parts: &[&[u8]]) -> [u8; 64] {
-    let mut sponge = KeccakSponge::<72, 0x06>::new();
-    for p in parts {
-        sponge.absorb(p);
-    }
-    let mut out = [0u8; 64];
-    sponge.squeeze(&mut out);
-    out
+    sha3_digest::<72, 64>(parts)
 }
 
-pub struct Shake128 {
-    inner: KeccakSponge<168, 0x1F>,
-}
-
-impl Shake128 {
-    pub fn new() -> Self {
-        Self {
-            inner: KeccakSponge::new(),
+macro_rules! shake {
+    ($name:ident, $rate:literal) => {
+        pub struct $name {
+            inner: KeccakSponge<$rate, 0x1F>,
         }
-    }
 
-    pub fn absorb(&mut self, data: &[u8]) {
-        self.inner.absorb(data);
-    }
+        impl $name {
+            pub fn new() -> Self {
+                Self {
+                    inner: KeccakSponge::new(),
+                }
+            }
 
-    pub fn squeeze(&mut self, out: &mut [u8]) {
-        self.inner.squeeze(out);
-    }
-}
+            pub fn absorb(&mut self, data: &[u8]) {
+                self.inner.absorb(data);
+            }
 
-impl Default for Shake128 {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-pub struct Shake256 {
-    inner: KeccakSponge<136, 0x1F>,
-}
-
-impl Shake256 {
-    pub fn new() -> Self {
-        Self {
-            inner: KeccakSponge::new(),
+            pub fn squeeze(&mut self, out: &mut [u8]) {
+                self.inner.squeeze(out);
+            }
         }
-    }
 
-    pub fn absorb(&mut self, data: &[u8]) {
-        self.inner.absorb(data);
-    }
-
-    pub fn squeeze(&mut self, out: &mut [u8]) {
-        self.inner.squeeze(out);
-    }
+        impl Default for $name {
+            fn default() -> Self {
+                Self::new()
+            }
+        }
+    };
 }
 
-impl Default for Shake256 {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+shake!(Shake128, 168);
+shake!(Shake256, 136);
 
 pub fn shake256_fill(parts: &[&[u8]], out: &mut [u8]) {
     let mut xof = Shake256::new();
@@ -526,16 +497,16 @@ fn poly_basemul_acc_mont(acc: &mut Poly, f: &Poly, g: &Poly) {
 
 #[inline]
 fn poly_add_assign(dst: &mut Poly, rhs: &Poly) {
-    for i in 0..N {
-        dst[i] = barrett_reduce_i16(dst[i] + rhs[i]);
+    for (d, &r) in dst.iter_mut().zip(rhs) {
+        *d = barrett_reduce_i16(*d + r);
     }
 }
 
 #[inline]
 fn poly_sub(a: &Poly, b: &Poly) -> Poly {
     let mut out = [0i16; N];
-    for i in 0..N {
-        out[i] = barrett_reduce_i16(a[i] - b[i]);
+    for ((o, &x), &y) in out.iter_mut().zip(a).zip(b) {
+        *o = barrett_reduce_i16(x - y);
     }
     out
 }
@@ -564,16 +535,20 @@ fn byte_encode_12(poly: &Poly, out: &mut [u8]) {
     }
 }
 
+#[inline]
+fn unpack_12(input: &[u8], i: usize) -> (u16, u16) {
+    let b0 = input[3 * i] as u16;
+    let b1 = input[3 * i + 1] as u16;
+    let b2 = input[3 * i + 2] as u16;
+    (b0 | ((b1 & 0x0F) << 8), (b1 >> 4) | (b2 << 4))
+}
+
 fn byte_decode_12_checked(input: &[u8]) -> Result<Poly, PqError> {
     debug_assert_eq!(input.len(), 384);
     let mut poly = [0i16; N];
     let mut any_invalid = Choice::from(0u8);
     for i in 0..128 {
-        let b0 = input[3 * i] as u16;
-        let b1 = input[3 * i + 1] as u16;
-        let b2 = input[3 * i + 2] as u16;
-        let c0 = b0 | ((b1 & 0x0F) << 8);
-        let c1 = (b1 >> 4) | (b2 << 4);
+        let (c0, c1) = unpack_12(input, i);
         let bad0 = Choice::from(((3328u32.wrapping_sub(c0 as u32)) >> 31) as u8);
         let bad1 = Choice::from(((3328u32.wrapping_sub(c1 as u32)) >> 31) as u8);
         any_invalid |= bad0 | bad1;
@@ -591,139 +566,45 @@ fn byte_decode_12_mod_q(input: &[u8]) -> Poly {
     debug_assert_eq!(input.len(), 384);
     let mut poly = [0i16; N];
     for i in 0..128 {
-        let b0 = input[3 * i] as u16;
-        let b1 = input[3 * i + 1] as u16;
-        let b2 = input[3 * i + 2] as u16;
-        let c0 = (b0 | ((b1 & 0x0F) << 8)) as i16;
-        let c1 = ((b1 >> 4) | (b2 << 4)) as i16;
-        poly[2 * i] = barrett_reduce_i16(c0);
-        poly[2 * i + 1] = barrett_reduce_i16(c1);
+        let (c0, c1) = unpack_12(input, i);
+        poly[2 * i] = barrett_reduce_i16(c0 as i16);
+        poly[2 * i + 1] = barrett_reduce_i16(c1 as i16);
     }
     poly
 }
 
-fn poly_compress_encode_11(poly: &Poly, out: &mut [u8]) {
-    debug_assert_eq!(out.len(), 352);
-    for i in 0..32 {
-        let base = i * 8;
-        let c0 = compress_coeff(11, poly[base]);
-        let c1 = compress_coeff(11, poly[base + 1]);
-        let c2 = compress_coeff(11, poly[base + 2]);
-        let c3 = compress_coeff(11, poly[base + 3]);
-        let c4 = compress_coeff(11, poly[base + 4]);
-        let c5 = compress_coeff(11, poly[base + 5]);
-        let c6 = compress_coeff(11, poly[base + 6]);
-        let c7 = compress_coeff(11, poly[base + 7]);
-
-        let o = i * 11;
-        out[o] = c0 as u8;
-        out[o + 1] = ((c0 >> 8) | (c1 << 3)) as u8;
-        out[o + 2] = ((c1 >> 5) | (c2 << 6)) as u8;
-        out[o + 3] = (c2 >> 2) as u8;
-        out[o + 4] = ((c2 >> 10) | (c3 << 1)) as u8;
-        out[o + 5] = ((c3 >> 7) | (c4 << 4)) as u8;
-        out[o + 6] = ((c4 >> 4) | (c5 << 7)) as u8;
-        out[o + 7] = (c5 >> 1) as u8;
-        out[o + 8] = ((c5 >> 9) | (c6 << 2)) as u8;
-        out[o + 9] = ((c6 >> 6) | (c7 << 5)) as u8;
-        out[o + 10] = (c7 >> 3) as u8;
-    }
-}
-
-fn poly_decode_decompress_11(input: &[u8]) -> Poly {
-    debug_assert_eq!(input.len(), 352);
-    let mut poly = [0i16; N];
-    for i in 0..32 {
-        let b = &input[i * 11..i * 11 + 11];
-        let base = i * 8;
-        let c0 = ((b[0] as u16) | ((b[1] as u16) << 8)) & 0x7FF;
-        let c1 = (((b[1] >> 3) as u16) | ((b[2] as u16) << 5)) & 0x7FF;
-        let c2 = (((b[2] >> 6) as u16) | ((b[3] as u16) << 2) | ((b[4] as u16) << 10)) & 0x7FF;
-        let c3 = (((b[4] >> 1) as u16) | ((b[5] as u16) << 7)) & 0x7FF;
-        let c4 = (((b[5] >> 4) as u16) | ((b[6] as u16) << 4)) & 0x7FF;
-        let c5 = (((b[6] >> 7) as u16) | ((b[7] as u16) << 1) | ((b[8] as u16) << 9)) & 0x7FF;
-        let c6 = (((b[8] >> 2) as u16) | ((b[9] as u16) << 6)) & 0x7FF;
-        let c7 = (((b[9] >> 5) as u16) | ((b[10] as u16) << 3)) & 0x7FF;
-
-        poly[base] = decompress_coeff(11, c0);
-        poly[base + 1] = decompress_coeff(11, c1);
-        poly[base + 2] = decompress_coeff(11, c2);
-        poly[base + 3] = decompress_coeff(11, c3);
-        poly[base + 4] = decompress_coeff(11, c4);
-        poly[base + 5] = decompress_coeff(11, c5);
-        poly[base + 6] = decompress_coeff(11, c6);
-        poly[base + 7] = decompress_coeff(11, c7);
-    }
-    poly
-}
-
-fn poly_compress_encode_5(poly: &Poly, out: &mut [u8]) {
-    debug_assert_eq!(out.len(), 160);
-    for i in 0..32 {
-        let base = i * 8;
-        let c0 = compress_coeff(5, poly[base]);
-        let c1 = compress_coeff(5, poly[base + 1]);
-        let c2 = compress_coeff(5, poly[base + 2]);
-        let c3 = compress_coeff(5, poly[base + 3]);
-        let c4 = compress_coeff(5, poly[base + 4]);
-        let c5 = compress_coeff(5, poly[base + 5]);
-        let c6 = compress_coeff(5, poly[base + 6]);
-        let c7 = compress_coeff(5, poly[base + 7]);
-
-        let o = i * 5;
-        out[o] = (c0 | (c1 << 5)) as u8;
-        out[o + 1] = ((c1 >> 3) | (c2 << 2) | (c3 << 7)) as u8;
-        out[o + 2] = ((c3 >> 1) | (c4 << 4)) as u8;
-        out[o + 3] = ((c4 >> 4) | (c5 << 1) | (c6 << 6)) as u8;
-        out[o + 4] = ((c6 >> 2) | (c7 << 3)) as u8;
-    }
-}
-
-fn poly_decode_decompress_5(input: &[u8]) -> Poly {
-    debug_assert_eq!(input.len(), 160);
-    let mut poly = [0i16; N];
-    for i in 0..32 {
-        let b = &input[i * 5..i * 5 + 5];
-        let base = i * 8;
-        let c0 = (b[0] as u16) & 0x1F;
-        let c1 = (((b[0] >> 5) as u16) | ((b[1] as u16) << 3)) & 0x1F;
-        let c2 = ((b[1] >> 2) as u16) & 0x1F;
-        let c3 = (((b[1] >> 7) as u16) | ((b[2] as u16) << 1)) & 0x1F;
-        let c4 = (((b[2] >> 4) as u16) | ((b[3] as u16) << 4)) & 0x1F;
-        let c5 = ((b[3] >> 1) as u16) & 0x1F;
-        let c6 = (((b[3] >> 6) as u16) | ((b[4] as u16) << 2)) & 0x1F;
-        let c7 = ((b[4] >> 3) as u16) & 0x1F;
-
-        poly[base] = decompress_coeff(5, c0);
-        poly[base + 1] = decompress_coeff(5, c1);
-        poly[base + 2] = decompress_coeff(5, c2);
-        poly[base + 3] = decompress_coeff(5, c3);
-        poly[base + 4] = decompress_coeff(5, c4);
-        poly[base + 5] = decompress_coeff(5, c5);
-        poly[base + 6] = decompress_coeff(5, c6);
-        poly[base + 7] = decompress_coeff(5, c7);
-    }
-    poly
-}
-
-fn poly_compress_encode_1(poly: &Poly, out: &mut [u8; 32]) {
-    for i in 0..32 {
-        let mut byte = 0u8;
-        for b in 0..8 {
-            byte |= (compress_coeff(1, poly[8 * i + b]) as u8) << b;
+fn compress_pack<const D: usize>(poly: &Poly, out: &mut [u8]) {
+    debug_assert_eq!(out.len(), N * D / 8);
+    let mut acc = 0u64;
+    let mut bits = 0usize;
+    let mut pos = 0usize;
+    for &c in poly {
+        acc |= u64::from(compress_coeff(D, c)) << bits;
+        bits += D;
+        while bits >= 8 {
+            out[pos] = acc as u8;
+            acc >>= 8;
+            bits -= 8;
+            pos += 1;
         }
-        out[i] = byte;
     }
 }
 
-fn poly_decode_decompress_1(msg: &[u8; 32]) -> Poly {
+fn decompress_unpack<const D: usize>(input: &[u8]) -> Poly {
+    debug_assert_eq!(input.len(), N * D / 8);
     let mut poly = [0i16; N];
-    for i in 0..32 {
-        let byte = msg[i];
-        for b in 0..8 {
-            let bit = Choice::from((byte >> b) & 1);
-            poly[8 * i + b] = i16::conditional_select(&0i16, &1665i16, bit);
+    let mut acc = 0u64;
+    let mut bits = 0usize;
+    let mut pos = 0usize;
+    for c in &mut poly {
+        while bits < D {
+            acc |= u64::from(input[pos]) << bits;
+            pos += 1;
+            bits += 8;
         }
+        *c = decompress_coeff(D, (acc & ((1u64 << D) - 1)) as u16);
+        acc >>= D;
+        bits -= D;
     }
     poly
 }
@@ -789,13 +670,7 @@ fn kpke_keygen(d: &[u8; 32]) -> ([u8; EK_BYTES], [u8; DK_PKE_BYTES]) {
     let mut e_hat = [[0i16; N]; K];
     let mut nonce = 0u8;
 
-    for slot in &mut s_hat {
-        prf_eta2(&sigma, nonce, &mut prf_buf);
-        nonce += 1;
-        *slot = sample_poly_cbd_2(&prf_buf);
-        poly_ntt(slot);
-    }
-    for slot in &mut e_hat {
+    for slot in s_hat.iter_mut().chain(e_hat.iter_mut()) {
         prf_eta2(&sigma, nonce, &mut prf_buf);
         nonce += 1;
         *slot = sample_poly_cbd_2(&prf_buf);
@@ -866,10 +741,10 @@ fn kpke_encrypt_validated(
         }
         poly_inv_ntt_scaled(&mut acc, INV128_MONT2);
         poly_add_assign(&mut acc, &e1[i]);
-        poly_compress_encode_11(&acc, &mut ct[i * 352..(i + 1) * 352]);
+        compress_pack::<11>(&acc, &mut ct[i * 352..(i + 1) * 352]);
     }
 
-    let mut mu = poly_decode_decompress_1(msg);
+    let mut mu = decompress_unpack::<1>(msg);
     let mut v_acc = [0i16; N];
     for i in 0..K {
         poly_basemul_acc_mont(&mut v_acc, &t_hat[i], &y_hat[i]);
@@ -877,7 +752,7 @@ fn kpke_encrypt_validated(
     poly_inv_ntt_scaled(&mut v_acc, INV128_MONT2);
     poly_add_assign(&mut v_acc, &e2);
     poly_add_assign(&mut v_acc, &mu);
-    poly_compress_encode_5(&v_acc, &mut ct[1408..1568]);
+    compress_pack::<5>(&v_acc, &mut ct[1408..1568]);
 
     y_hat.zeroize();
     e1.zeroize();
@@ -889,19 +764,19 @@ fn kpke_encrypt_validated(
 fn kpke_decrypt(dk_pke: &[u8; DK_PKE_BYTES], ct: &[u8; CT_BYTES]) -> [u8; 32] {
     let mut inner = [0i16; N];
     for i in 0..K {
-        let mut u_hat_i = poly_decode_decompress_11(&ct[i * 352..(i + 1) * 352]);
+        let mut u_hat_i = decompress_unpack::<11>(&ct[i * 352..(i + 1) * 352]);
         poly_ntt(&mut u_hat_i);
         let mut s_hat_i = byte_decode_12_mod_q(&dk_pke[i * 384..(i + 1) * 384]);
         poly_basemul_acc_mont(&mut inner, &s_hat_i, &u_hat_i);
         s_hat_i.zeroize();
     }
     poly_inv_ntt_scaled(&mut inner, INV128_MONT2);
-    let v = poly_decode_decompress_5(&ct[1408..1568]);
+    let v = decompress_unpack::<5>(&ct[1408..1568]);
     let mut w = poly_sub(&v, &inner);
     inner.zeroize();
 
     let mut msg = [0u8; 32];
-    poly_compress_encode_1(&w, &mut msg);
+    compress_pack::<1>(&w, &mut msg);
     w.zeroize();
     msg
 }
@@ -958,9 +833,11 @@ impl MlKem1024DecapsKey {
     }
 
     pub fn encapsulation_key(&self) -> MlKem1024EncapsKey {
-        let mut ek = [0u8; EK_BYTES];
-        ek.copy_from_slice(&self.bytes[DK_PKE_BYTES..DK_PKE_BYTES + EK_BYTES]);
-        MlKem1024EncapsKey { bytes: ek }
+        MlKem1024EncapsKey {
+            bytes: self.bytes[DK_PKE_BYTES..DK_PKE_BYTES + EK_BYTES]
+                .try_into()
+                .unwrap(),
+        }
     }
 }
 
@@ -1052,14 +929,11 @@ fn keygen_unscrubbed(d: &[u8; 32], z: &[u8; 32]) -> (MlKem1024EncapsKey, MlKem10
 pub fn mlkem1024_keygen<R: EntropySource>(
     rng: &mut R,
 ) -> Result<(MlKem1024EncapsKey, MlKem1024DecapsKey), PqError> {
-    let mut d = [0u8; 32];
-    let mut z = [0u8; 32];
-    rng.fill_bytes(&mut d)?;
-    rng.fill_bytes(&mut z)?;
-    let pair = mlkem1024_keygen_internal(&d, &z);
-    d.zeroize();
-    z.zeroize();
-    Ok(pair)
+    let mut d = Zeroizing::new([0u8; 32]);
+    let mut z = Zeroizing::new([0u8; 32]);
+    rng.fill_bytes(&mut d[..])?;
+    rng.fill_bytes(&mut z[..])?;
+    Ok(mlkem1024_keygen_internal(&d, &z))
 }
 
 pub fn mlkem1024_encaps_internal(
@@ -1074,17 +948,9 @@ fn encaps_unscrubbed(
     m: &[u8; 32],
 ) -> (MlKem1024Ciphertext, MlKem1024SharedSecret) {
     let h_ek = sha3_256(&[ek.as_bytes()]);
-    let mut kr = sha3_512(&[m, &h_ek]);
-
-    let mut k_shared = [0u8; 32];
-    let mut r_coins = [0u8; 32];
-    k_shared.copy_from_slice(&kr[0..32]);
-    r_coins.copy_from_slice(&kr[32..64]);
-    kr.zeroize();
-
+    let kr = Zeroizing::new(sha3_512(&[m, &h_ek]));
+    let k_shared: [u8; 32] = kr[..32].try_into().unwrap();
     let ct = kpke_encrypt_validated(ek.as_bytes(), m, &r_coins);
-    r_coins.zeroize();
-
     (
         MlKem1024Ciphertext { bytes: ct },
         MlKem1024SharedSecret { bytes: k_shared },
@@ -1095,11 +961,9 @@ pub fn mlkem1024_encaps<R: EntropySource>(
     ek: &MlKem1024EncapsKey,
     rng: &mut R,
 ) -> Result<(MlKem1024Ciphertext, MlKem1024SharedSecret), PqError> {
-    let mut m = [0u8; 32];
-    rng.fill_bytes(&mut m)?;
-    let res = mlkem1024_encaps_internal(ek, &m);
-    m.zeroize();
-    Ok(res)
+    let mut m = Zeroizing::new([0u8; 32]);
+    rng.fill_bytes(&mut m[..])?;
+    Ok(mlkem1024_encaps_internal(ek, &m))
 }
 
 pub fn mlkem1024_decaps(
@@ -1110,43 +974,30 @@ pub fn mlkem1024_decaps(
 }
 
 fn decaps_unscrubbed(dk: &MlKem1024DecapsKey, ct: &MlKem1024Ciphertext) -> MlKem1024SharedSecret {
-    let mut dk_pke = [0u8; DK_PKE_BYTES];
-    let mut ek_pke = [0u8; EK_BYTES];
-    let mut h_ek = [0u8; 32];
-    let mut z = [0u8; 32];
+    let dk_pke: &[u8; DK_PKE_BYTES] = dk.bytes[..DK_PKE_BYTES].try_into().unwrap();
+    let ek_pke: &[u8; EK_BYTES] = dk.bytes[DK_PKE_BYTES..DK_PKE_BYTES + EK_BYTES]
+        .try_into()
+        .unwrap();
+    let h_ek: &[u8; 32] = dk.bytes[DK_PKE_BYTES + EK_BYTES..DK_PKE_BYTES + EK_BYTES + 32]
+        .try_into()
+        .unwrap();
+    let z: &[u8; 32] = dk.bytes[DK_PKE_BYTES + EK_BYTES + 32..].try_into().unwrap();
 
-    dk_pke.copy_from_slice(&dk.bytes[0..1536]);
-    ek_pke.copy_from_slice(&dk.bytes[1536..3104]);
-    h_ek.copy_from_slice(&dk.bytes[3104..3136]);
-    z.copy_from_slice(&dk.bytes[3136..3168]);
+    let m_prime = Zeroizing::new(kpke_decrypt(dk_pke, ct.as_bytes()));
+    let kr_prime = Zeroizing::new(sha3_512(&[&m_prime[..], h_ek]));
+    let k_prime: &[u8; 32] = kr_prime[..32].try_into().unwrap();
+    let r_prime: &[u8; 32] = kr_prime[32..].try_into().unwrap();
 
-    let mut m_prime = kpke_decrypt(&dk_pke, ct.as_bytes());
-    let mut kr_prime = sha3_512(&[&m_prime, &h_ek]);
+    let mut k_bar = Zeroizing::new([0u8; 32]);
+    shake256_fill(&[z, ct.as_bytes()], &mut k_bar[..]);
 
-    let mut k_prime = [0u8; 32];
-    let mut r_prime = [0u8; 32];
-    k_prime.copy_from_slice(&kr_prime[0..32]);
-    r_prime.copy_from_slice(&kr_prime[32..64]);
-
-    let mut k_bar = [0u8; 32];
-    shake256_fill(&[&z, ct.as_bytes()], &mut k_bar);
-
-    let mut ct_prime = kpke_encrypt_validated(&ek_pke, &m_prime, &r_prime);
-    let valid = ct.as_bytes().ct_eq(&ct_prime);
+    let ct_prime = Zeroizing::new(kpke_encrypt_validated(ek_pke, &m_prime, r_prime));
+    let valid = ct.as_bytes().ct_eq(&ct_prime[..]);
 
     let mut final_ss = [0u8; 32];
-    for i in 0..32 {
-        final_ss[i] = u8::conditional_select(&k_bar[i], &k_prime[i], valid);
+    for ((out, &bar), &prime) in final_ss.iter_mut().zip(k_bar.iter()).zip(k_prime.iter()) {
+        *out = u8::conditional_select(&bar, &prime, valid);
     }
-
-    dk_pke.zeroize();
-    z.zeroize();
-    m_prime.zeroize();
-    kr_prime.zeroize();
-    k_prime.zeroize();
-    r_prime.zeroize();
-    k_bar.zeroize();
-    ct_prime.zeroize();
 
     MlKem1024SharedSecret { bytes: final_ss }
 }
@@ -1193,12 +1044,7 @@ pub fn combine_hybrid_mlkem1024_p384(
     fp_bytes.copy_from_slice(&okm[192..224]);
     okm.zeroize();
 
-    let mut groups = Vec::with_capacity(8);
-    for chunk in fp_bytes.as_chunks::<4>().0 {
-        let num = u32::from_be_bytes(*chunk) % 100_000;
-        groups.push(format!("{num:05}"));
-    }
-    let security_code = (groups[0..4].join("  "), groups[4..8].join("  "));
+    let security_code = crate::format_security_code(&fp_bytes);
 
     HybridSessionBundle {
         media_aead_key,
@@ -1233,13 +1079,16 @@ impl PqSymmetricRatchet {
 
     fn advance_unscrubbed(&mut self) -> Zeroizing<[u8; 32]> {
         let epoch_be = self.epoch.to_be_bytes();
-        let mut digest = sha3_512(&[b"HUSH-PQ-RATCHET-SHA3-512-V1", &epoch_be, &self.chain_key]);
+        let digest = Zeroizing::new(sha3_512(&[
+            b"HUSH-PQ-RATCHET-SHA3-512-V1",
+            &epoch_be,
+            &self.chain_key,
+        ]));
 
         let mut epoch_key = Zeroizing::new([0u8; 32]);
         epoch_key.copy_from_slice(&digest[32..64]);
         self.chain_key.copy_from_slice(&digest[0..32]);
         self.epoch = self.epoch.saturating_add(1);
-        digest.zeroize();
 
         epoch_key
     }

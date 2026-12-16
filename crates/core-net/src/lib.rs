@@ -3,6 +3,7 @@ pub mod cookie;
 pub mod hushv3;
 pub mod relay_link;
 
+use crate::chunk::UDP_IP_OVERHEAD_BYTES;
 use core_crypto::{
     CONFIRM_MAC_LEN, MAX_AUTH_ATTEMPTS, ORG_REJOIN_SECRET_LEN, PinCode, SPAKE2_SHARE_LEN,
     SessionKey, WRAPPED_KEY_LEN, compute_slot_id, derive_second_pin,
@@ -158,6 +159,7 @@ impl ReceiverTelemetry {
     }
 }
 
+#[derive(Default)]
 struct StreamSeqTracker {
     highest_seq: u32,
     seen_mask: u64,
@@ -167,16 +169,6 @@ struct StreamSeqTracker {
 }
 
 impl StreamSeqTracker {
-    fn new() -> Self {
-        Self {
-            highest_seq: 0,
-            seen_mask: 0,
-            initialized: false,
-            window_received: 0,
-            window_expected: 0,
-        }
-    }
-
     fn observe(&mut self, seq: u32) {
         if !self.initialized {
             self.initialized = true;
@@ -252,15 +244,15 @@ impl RxLinkMonitor {
     ) {
         self.rx_wire_bytes = self
             .rx_wire_bytes
-            .saturating_add((udp_payload_len + 28) as u64);
+            .saturating_add((udp_payload_len + UDP_IP_OVERHEAD_BYTES) as u64);
         self.highest_seq = self.highest_seq.max(seq_num);
-        if media_kind == 1 || media_kind == 7 {
+        if matches!(media_kind, 1 | 7) {
             self.video_observed = true;
         }
-        if media_kind == 0 || media_kind == 1 || media_kind == 6 || media_kind == 7 {
+        if matches!(media_kind, 0 | 1 | 6 | 7) {
             self.streams
                 .entry((sender_id, media_kind))
-                .or_insert_with(StreamSeqTracker::new)
+                .or_default()
                 .observe(seq_num);
         }
         if media_kind == 0 {
@@ -303,9 +295,11 @@ impl RxLinkMonitor {
             total_exp += e as u64;
         }
         let lost = total_exp.saturating_sub(total_rx);
-        let loss_bps = (lost * 10_000)
-            .checked_div(total_exp)
-            .map_or(10_000, |v| v.min(10_000)) as u16;
+        let loss_bps = if total_exp == 0 {
+            10_000
+        } else {
+            (lost * 10_000 / total_exp).min(10_000) as u16
+        };
         let flags = if self.video_observed { 1 } else { 0 };
 
         self.window_start = now;
@@ -544,7 +538,7 @@ impl NetworkImpairment {
 
     pub fn enqueue(&mut self, pkt: Vec<u8>, dst: SocketAddr, now: Instant) -> bool {
         self.packets_submitted += 1;
-        let wire_bytes = pkt.len() + 28;
+        let wire_bytes = pkt.len() + UDP_IP_OVERHEAD_BYTES;
         let ser_secs = (wire_bytes as f64 * 8.0) / self.profile.bitrate_bps() as f64;
         let ser_dur = Duration::from_secs_f64(ser_secs);
 
@@ -559,13 +553,11 @@ impl NetworkImpairment {
 
         let (p_g2b, p_b2g) = self.profile.loss_params();
         let u = self.next_f64();
-        if self.in_bad_state {
-            if u < p_b2g {
-                self.in_bad_state = false;
-            }
-        } else if u < p_g2b {
-            self.in_bad_state = true;
-        }
+        self.in_bad_state = if self.in_bad_state {
+            u >= p_b2g
+        } else {
+            u < p_g2b
+        };
         if self.in_bad_state {
             self.packets_dropped_loss += 1;
             return false;
@@ -640,12 +632,7 @@ pub struct ActiveSpeakerTracker {
 
 impl ActiveSpeakerTracker {
     pub fn new() -> Self {
-        Self {
-            ema_energy: 0.0,
-            sustained_ms: 0,
-            hold_remaining_ms: 0,
-            active: false,
-        }
+        Self::default()
     }
 
     pub fn update_20ms(&mut self, frame_rms: f32, voice_threshold: f32) -> bool {
@@ -784,6 +771,18 @@ pub enum ControlSignal {
 
 impl ControlSignal {
     pub fn encode(&self) -> Vec<u8> {
+        if let Some((frame_type, slot_id, room_id, sender_id, target_sender_id, payload)) =
+            self.v3_parts()
+        {
+            return hushv3::encode(
+                frame_type,
+                slot_id,
+                room_id,
+                sender_id,
+                target_sender_id,
+                payload,
+            );
+        }
         let mut out = Vec::with_capacity(136);
         out.extend_from_slice(&CONTROL_MAGIC);
         match self {
@@ -892,104 +891,99 @@ impl ControlSignal {
                 out.extend_from_slice(&sender_id.to_be_bytes());
                 out.push(*version);
             }
+            _ => unreachable!(),
+        }
+        out
+    }
+
+    fn v3_parts(&self) -> Option<(u8, &[u8; 8], u32, u16, u16, &[u8])> {
+        Some(match self {
             Self::PakeInit {
                 slot_id,
                 room_id,
                 sender_id,
                 target_sender_id,
                 payload,
-            } => {
-                return hushv3::encode(
-                    hushv3::HUSH_FRAME_PAKE_OFFER,
-                    slot_id,
-                    *room_id,
-                    *sender_id,
-                    *target_sender_id,
-                    payload,
-                );
-            }
+            } => (
+                hushv3::HUSH_FRAME_PAKE_OFFER,
+                slot_id,
+                *room_id,
+                *sender_id,
+                *target_sender_id,
+                payload,
+            ),
             Self::PakeResp {
                 slot_id,
                 room_id,
                 sender_id,
                 target_sender_id,
                 payload,
-            } => {
-                return hushv3::encode(
-                    hushv3::HUSH_FRAME_PAKE_ANSWER,
-                    slot_id,
-                    *room_id,
-                    *sender_id,
-                    *target_sender_id,
-                    payload,
-                );
-            }
+            } => (
+                hushv3::HUSH_FRAME_PAKE_ANSWER,
+                slot_id,
+                *room_id,
+                *sender_id,
+                *target_sender_id,
+                payload,
+            ),
             Self::PakeFin {
                 slot_id,
                 room_id,
                 sender_id,
                 target_sender_id,
                 payload,
-            } => {
-                return hushv3::encode(
-                    hushv3::HUSH_FRAME_PAKE_SEAL,
-                    slot_id,
-                    *room_id,
-                    *sender_id,
-                    *target_sender_id,
-                    payload,
-                );
-            }
+            } => (
+                hushv3::HUSH_FRAME_PAKE_SEAL,
+                slot_id,
+                *room_id,
+                *sender_id,
+                *target_sender_id,
+                payload,
+            ),
             Self::KeyPackage {
                 slot_id,
                 room_id,
                 sender_id,
                 target_sender_id,
                 payload,
-            } => {
-                return hushv3::encode(
-                    hushv3::HUSH_FRAME_KEY_PACKAGE,
-                    slot_id,
-                    *room_id,
-                    *sender_id,
-                    *target_sender_id,
-                    payload,
-                );
-            }
+            } => (
+                hushv3::HUSH_FRAME_KEY_PACKAGE,
+                slot_id,
+                *room_id,
+                *sender_id,
+                *target_sender_id,
+                payload,
+            ),
             Self::Welcome {
                 slot_id,
                 room_id,
                 sender_id,
                 target_sender_id,
                 payload,
-            } => {
-                return hushv3::encode(
-                    hushv3::HUSH_FRAME_WELCOME,
-                    slot_id,
-                    *room_id,
-                    *sender_id,
-                    *target_sender_id,
-                    payload,
-                );
-            }
+            } => (
+                hushv3::HUSH_FRAME_WELCOME,
+                slot_id,
+                *room_id,
+                *sender_id,
+                *target_sender_id,
+                payload,
+            ),
             Self::Commit {
                 slot_id,
                 room_id,
                 sender_id,
                 target_sender_id,
                 payload,
-            } => {
-                return hushv3::encode(
-                    hushv3::HUSH_FRAME_COMMIT,
-                    slot_id,
-                    *room_id,
-                    *sender_id,
-                    *target_sender_id,
-                    payload,
-                );
-            }
-        }
-        out
+            } => (
+                hushv3::HUSH_FRAME_COMMIT,
+                slot_id,
+                *room_id,
+                *sender_id,
+                *target_sender_id,
+                payload,
+            ),
+            _ => return None,
+        })
     }
 
     pub fn decode(buf: &[u8]) -> Result<Self, NetError> {
@@ -1010,34 +1004,30 @@ impl ControlSignal {
                     version,
                 })
             }
-            2 if buf.len() >= 15 + SPAKE2_SHARE_LEN => {
+            2 | 3 if buf.len() >= 15 + SPAKE2_SHARE_LEN => {
                 let mut slot_id = [0u8; 8];
                 let mut spake2_share = [0u8; SPAKE2_SHARE_LEN];
                 slot_id.copy_from_slice(&buf[5..13]);
                 let sender_id = u16::from_be_bytes([buf[13], buf[14]]);
                 spake2_share.copy_from_slice(&buf[15..15 + SPAKE2_SHARE_LEN]);
-                let version = buf
-                    .get(15 + SPAKE2_SHARE_LEN)
-                    .copied()
-                    .unwrap_or(LEGACY_PROTOCOL_VERSION);
-                Ok(Self::JoinSlot {
-                    slot_id,
-                    sender_id,
-                    spake2_share,
-                    version,
-                })
-            }
-            3 if buf.len() >= 15 + SPAKE2_SHARE_LEN => {
-                let mut slot_id = [0u8; 8];
-                let mut spake2_share = [0u8; SPAKE2_SHARE_LEN];
-                slot_id.copy_from_slice(&buf[5..13]);
-                let sender_id = u16::from_be_bytes([buf[13], buf[14]]);
-                spake2_share.copy_from_slice(&buf[15..15 + SPAKE2_SHARE_LEN]);
-                Ok(Self::Spake2Reply {
-                    slot_id,
-                    sender_id,
-                    spake2_share,
-                })
+                if buf[4] == 2 {
+                    let version = buf
+                        .get(15 + SPAKE2_SHARE_LEN)
+                        .copied()
+                        .unwrap_or(LEGACY_PROTOCOL_VERSION);
+                    Ok(Self::JoinSlot {
+                        slot_id,
+                        sender_id,
+                        spake2_share,
+                        version,
+                    })
+                } else {
+                    Ok(Self::Spake2Reply {
+                        slot_id,
+                        sender_id,
+                        spake2_share,
+                    })
+                }
             }
             4 if buf.len() >= 15 + CONFIRM_MAC_LEN => {
                 let mut slot_id = [0u8; 8];
@@ -1051,25 +1041,24 @@ impl ControlSignal {
                     mac,
                 })
             }
-            5 if buf.len() >= 13 => {
+            5 | 6 | 10 | 15 if buf.len() >= 13 => {
                 let mut slot_id = [0u8; 8];
                 slot_id.copy_from_slice(&buf[5..13]);
-                Ok(Self::BurnSlot { slot_id })
+                Ok(match buf[4] {
+                    5 => Self::BurnSlot { slot_id },
+                    6 => Self::SlotLocked { slot_id },
+                    10 => Self::SlotExpired { slot_id },
+                    _ => Self::SlotTaken { slot_id },
+                })
             }
-            6 if buf.len() >= 13 => {
-                let mut slot_id = [0u8; 8];
-                slot_id.copy_from_slice(&buf[5..13]);
-                Ok(Self::SlotLocked { slot_id })
-            }
-            7 if buf.len() >= 11 => {
+            7 | 8 if buf.len() >= 11 => {
                 let room_id = u32::from_be_bytes([buf[5], buf[6], buf[7], buf[8]]);
                 let sender_id = u16::from_be_bytes([buf[9], buf[10]]);
-                Ok(Self::PunchProbe { room_id, sender_id })
-            }
-            8 if buf.len() >= 11 => {
-                let room_id = u32::from_be_bytes([buf[5], buf[6], buf[7], buf[8]]);
-                let sender_id = u16::from_be_bytes([buf[9], buf[10]]);
-                Ok(Self::PunchAck { room_id, sender_id })
+                Ok(if buf[4] == 7 {
+                    Self::PunchProbe { room_id, sender_id }
+                } else {
+                    Self::PunchAck { room_id, sender_id }
+                })
             }
             9 if buf.len() >= 31 + CONFIRM_MAC_LEN + WRAPPED_KEY_LEN => {
                 let mut slot_id = [0u8; 8];
@@ -1097,21 +1086,11 @@ impl ControlSignal {
                     wrapped_room_key,
                 })
             }
-            10 if buf.len() >= 13 => {
-                let mut slot_id = [0u8; 8];
-                slot_id.copy_from_slice(&buf[5..13]);
-                Ok(Self::SlotExpired { slot_id })
-            }
             11 if buf.len() >= 15 => {
                 let mut slot_id = [0u8; 8];
                 slot_id.copy_from_slice(&buf[5..13]);
                 let sender_id = u16::from_be_bytes([buf[13], buf[14]]);
                 Ok(Self::AuthFailed { slot_id, sender_id })
-            }
-            15 if buf.len() >= 13 => {
-                let mut slot_id = [0u8; 8];
-                slot_id.copy_from_slice(&buf[5..13]);
-                Ok(Self::SlotTaken { slot_id })
             }
             16 if buf.len() >= 16 => {
                 let mut slot_id = [0u8; 8];
@@ -1379,14 +1358,18 @@ impl MeetingSession {
         LayoutMode::for_participant_count(self.participant_count)
     }
 
-    pub fn sync_participant_count(&mut self, total_count: usize) {
-        self.participant_count = total_count.max(1);
+    fn sync_transport_path(&mut self) {
         if self.participant_count >= 3 {
             self.transport_path = TransportPath::BlindMicroSfu;
         } else if self.participant_count == 2 && self.transport_path == TransportPath::BlindMicroSfu
         {
             self.transport_path = TransportPath::TurnRelay;
         }
+    }
+
+    pub fn sync_participant_count(&mut self, total_count: usize) {
+        self.participant_count = total_count.max(1);
+        self.sync_transport_path();
     }
 
     pub fn sync_epoch(
@@ -1397,12 +1380,20 @@ impl MeetingSession {
         if remote_epoch <= self.epoch {
             return Ok(None);
         }
+        self.advance_second_pin(remote_epoch, now)
+    }
+
+    fn advance_second_pin(
+        &mut self,
+        epoch: u64,
+        now: Instant,
+    ) -> Result<Option<[u8; 8]>, NetError> {
         let Some(ref key) = self.live_key else {
             return Ok(None);
         };
         let old_slot = self.second_pin.as_ref().map(compute_slot_id);
-        self.epoch = remote_epoch;
-        self.second_pin = Some(derive_second_pin(key, self.epoch)?);
+        self.epoch = epoch;
+        self.second_pin = Some(derive_second_pin(key, epoch)?);
         self.last_rotation = now;
         self.reset_code_tries(old_slot);
         Ok(old_slot)
@@ -1486,29 +1477,17 @@ impl MeetingSession {
     pub fn on_participant_joined(&mut self, sender_id: u16) {
         self.participant_count = self.participant_count.saturating_add(1);
         self.speakers.insert(sender_id, ActiveSpeakerTracker::new());
-        if self.participant_count >= 3 {
-            self.transport_path = TransportPath::BlindMicroSfu;
-        }
+        self.sync_transport_path();
     }
 
     pub fn on_participant_left(&mut self, sender_id: u16) {
         self.speakers.remove(&sender_id);
         self.participant_count = self.participant_count.saturating_sub(1).max(1);
-        if self.participant_count == 2 && self.transport_path == TransportPath::BlindMicroSfu {
-            self.transport_path = TransportPath::TurnRelay;
-        }
+        self.sync_transport_path();
     }
 
     pub fn rotate_second_pin(&mut self, now: Instant) -> Result<Option<[u8; 8]>, NetError> {
-        let Some(ref key) = self.live_key else {
-            return Ok(None);
-        };
-        let old_slot = self.second_pin.as_ref().map(compute_slot_id);
-        self.epoch = self.epoch.saturating_add(1);
-        self.second_pin = Some(derive_second_pin(key, self.epoch)?);
-        self.last_rotation = now;
-        self.reset_code_tries(old_slot);
-        Ok(old_slot)
+        self.advance_second_pin(self.epoch.saturating_add(1), now)
     }
 
     pub fn note_sender_id(&mut self, sender_id: u16) {
@@ -1520,6 +1499,13 @@ impl MeetingSession {
     }
 }
 
+fn udp_socket(domain: Domain) -> Result<Socket, NetError> {
+    let sock = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
+    let _ = sock.set_send_buffer_size(UDP_SOCKET_BUF_BYTES);
+    let _ = sock.set_recv_buffer_size(UDP_SOCKET_BUF_BYTES);
+    Ok(sock)
+}
+
 pub fn bind_udp_for_target(target: SocketAddr, port: u16) -> Result<UdpSocket, NetError> {
     let (domain, bind_addr) = match target {
         SocketAddr::V4(_) => (Domain::IPV4, SocketAddr::from(([0, 0, 0, 0], port))),
@@ -1528,9 +1514,7 @@ pub fn bind_udp_for_target(target: SocketAddr, port: u16) -> Result<UdpSocket, N
             SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 0], port)),
         ),
     };
-    let sock = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
-    let _ = sock.set_send_buffer_size(UDP_SOCKET_BUF_BYTES);
-    let _ = sock.set_recv_buffer_size(UDP_SOCKET_BUF_BYTES);
+    let sock = udp_socket(domain)?;
     sock.set_nonblocking(true)?;
     sock.bind(&bind_addr.into())?;
     let socket: UdpSocket = sock.into();
@@ -1549,9 +1533,7 @@ pub fn bind_relay_udp(bind_addr: &str) -> Result<UdpSocket, NetError> {
         SocketAddr::V4(_) => Domain::IPV4,
         SocketAddr::V6(_) => Domain::IPV6,
     };
-    let sock = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
-    let _ = sock.set_send_buffer_size(UDP_SOCKET_BUF_BYTES);
-    let _ = sock.set_recv_buffer_size(UDP_SOCKET_BUF_BYTES);
+    let sock = udp_socket(domain)?;
     sock.bind(&addr.into())?;
     let socket: UdpSocket = sock.into();
     socket.set_read_timeout(Some(Duration::from_millis(250)))?;

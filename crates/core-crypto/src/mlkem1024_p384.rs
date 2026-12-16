@@ -6,7 +6,7 @@ use p384::elliptic_curve::point::AffineCoordinates;
 use p384::elliptic_curve::sec1::ToSec1Point;
 use p384::{AffinePoint, FieldBytes, ProjectivePoint, PublicKey, Scalar};
 use subtle::ConstantTimeEq;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::pq_mlkem1024::{
     CT_BYTES as MLKEM_CT_BYTES, EK_BYTES as MLKEM_EK_BYTES, EntropySource, MlKem1024Ciphertext,
@@ -191,17 +191,17 @@ fn with_scrubbed_stack<R>(operation: impl FnOnce() -> R) -> R {
 }
 
 fn random_scalar(seed: &[u8; P384_SEED_BYTES]) -> Result<Scalar, HybridKemError> {
-    let candidate = Option::<Scalar>::from(Scalar::from_repr(FieldBytes::from(*seed)));
-    match candidate {
-        Some(scalar) if !bool::from(scalar.is_zero()) => Ok(scalar),
-        _ => Err(HybridKemError::ScalarRejected),
-    }
+    Option::<Scalar>::from(Scalar::from_repr(FieldBytes::from(*seed)))
+        .filter(|scalar| !bool::from(scalar.is_zero()))
+        .ok_or(HybridKemError::ScalarRejected)
 }
 
 fn encode_element(point: &AffinePoint) -> [u8; P384_ELEMENT_BYTES] {
-    let mut out = [0u8; P384_ELEMENT_BYTES];
-    out.copy_from_slice(point.to_uncompressed_point().as_slice());
-    out
+    point
+        .to_uncompressed_point()
+        .as_slice()
+        .try_into()
+        .unwrap()
 }
 
 fn decode_element(bytes: &[u8]) -> Option<PublicKey> {
@@ -212,9 +212,7 @@ fn decode_element(bytes: &[u8]) -> Option<PublicKey> {
 }
 
 fn element_to_shared_secret(point: &AffinePoint) -> [u8; P384_SHARED_SECRET_BYTES] {
-    let mut out = [0u8; P384_SHARED_SECRET_BYTES];
-    out.copy_from_slice(point.x().as_slice());
-    out
+    point.x().as_slice().try_into().unwrap()
 }
 
 fn combine(
@@ -230,13 +228,10 @@ pub fn mlkem1024_p384_keygen<R: EntropySource>(
     rng: &mut R,
 ) -> Result<(MlKem1024P384EncapsKey, MlKem1024P384DecapsKey), HybridKemError> {
     with_scrubbed_stack(|| {
-        let mut seed = [0u8; SEED_BYTES];
-        let result = rng
-            .fill_bytes(&mut seed)
-            .map_err(|_| HybridKemError::EntropyFailure)
-            .and_then(|()| derive_key_pair_unscrubbed(&seed));
-        seed.zeroize();
-        result
+        let mut seed = Zeroizing::new([0u8; SEED_BYTES]);
+        rng.fill_bytes(&mut seed[..])
+            .map_err(|_| HybridKemError::EntropyFailure)?;
+        derive_key_pair_unscrubbed(&seed)
     })
 }
 
@@ -249,37 +244,17 @@ pub fn mlkem1024_p384_derive_key_pair(
 fn derive_key_pair_unscrubbed(
     seed: &[u8; SEED_BYTES],
 ) -> Result<(MlKem1024P384EncapsKey, MlKem1024P384DecapsKey), HybridKemError> {
-    let mut expanded = [0u8; EXPANDED_SEED_BYTES];
-    shake256_fill(&[seed], &mut expanded);
-    let mut d = [0u8; 32];
-    let mut z = [0u8; 32];
-    let mut t = [0u8; P384_SEED_BYTES];
-    d.copy_from_slice(&expanded[..32]);
-    z.copy_from_slice(&expanded[32..MLKEM_SEED_BYTES]);
+    let mut expanded = Zeroizing::new([0u8; EXPANDED_SEED_BYTES]);
+    shake256_fill(&[seed], &mut expanded[..]);
+    let d: &[u8; 32] = expanded[..32].try_into().unwrap();
+    let z: &[u8; 32] = expanded[32..MLKEM_SEED_BYTES].try_into().unwrap();
+    let mut t = Zeroizing::new([0u8; P384_SEED_BYTES]);
     t.copy_from_slice(&expanded[MLKEM_SEED_BYTES..]);
-    expanded.zeroize();
-
-    let static_scalar = match random_scalar(&t) {
-        Ok(scalar) => scalar,
-        Err(error) => {
-            d.zeroize();
-            z.zeroize();
-            t.zeroize();
-            return Err(error);
-        }
-    };
-    let (pq_ek, pq_dk) = mlkem1024_keygen_internal(&d, &z);
-    d.zeroize();
-    z.zeroize();
-
+    let static_scalar = random_scalar(&t)?;
+    let (pq_ek, pq_dk) = mlkem1024_keygen_internal(d, z);
     let static_point = (ProjectivePoint::GENERATOR * static_scalar).to_affine();
-    let static_public = match PublicKey::from_affine(static_point) {
-        Ok(public) => public,
-        Err(_) => {
-            t.zeroize();
-            return Err(HybridKemError::ScalarRejected);
-        }
-    };
+    let static_public =
+        PublicKey::from_affine(static_point).map_err(|_| HybridKemError::ScalarRejected)?;
     let mut bytes = [0u8; EK_BYTES];
     bytes[..MLKEM_EK_BYTES].copy_from_slice(pq_ek.as_bytes());
     bytes[MLKEM_EK_BYTES..].copy_from_slice(&encode_element(&static_point));
@@ -292,7 +267,7 @@ fn derive_key_pair_unscrubbed(
     let dk = MlKem1024P384DecapsKey {
         seed: *seed,
         pq: pq_dk,
-        t,
+        t: *t,
         ek: ek.clone(),
     };
     Ok((ek, dk))
@@ -303,13 +278,10 @@ pub fn mlkem1024_p384_encaps<R: EntropySource>(
     rng: &mut R,
 ) -> Result<(MlKem1024P384Ciphertext, MlKem1024P384SharedSecret), HybridKemError> {
     with_scrubbed_stack(|| {
-        let mut randomness = [0u8; ENCAPS_RANDOMNESS_BYTES];
-        let result = rng
-            .fill_bytes(&mut randomness)
-            .map_err(|_| HybridKemError::EntropyFailure)
-            .and_then(|()| encaps_unscrubbed(ek, &randomness));
-        randomness.zeroize();
-        result
+        let mut randomness = Zeroizing::new([0u8; ENCAPS_RANDOMNESS_BYTES]);
+        rng.fill_bytes(&mut randomness[..])
+            .map_err(|_| HybridKemError::EntropyFailure)?;
+        encaps_unscrubbed(ek, &randomness)
     })
 }
 
@@ -324,27 +296,17 @@ fn encaps_unscrubbed(
     ek: &MlKem1024P384EncapsKey,
     randomness: &[u8; ENCAPS_RANDOMNESS_BYTES],
 ) -> Result<(MlKem1024P384Ciphertext, MlKem1024P384SharedSecret), HybridKemError> {
-    let mut m = [0u8; MLKEM_MESSAGE_BYTES];
-    let mut ephemeral_seed = [0u8; P384_SEED_BYTES];
-    m.copy_from_slice(&randomness[..MLKEM_MESSAGE_BYTES]);
-    ephemeral_seed.copy_from_slice(&randomness[MLKEM_MESSAGE_BYTES..]);
-    let ephemeral = random_scalar(&ephemeral_seed);
-    ephemeral_seed.zeroize();
-    let ephemeral = match ephemeral {
-        Ok(scalar) => scalar,
-        Err(error) => {
-            m.zeroize();
-            return Err(error);
-        }
-    };
-
-    let (pq_ct, pq_ss) = mlkem1024_encaps_internal(&ek.pq, &m);
-    m.zeroize();
+    let m: &[u8; MLKEM_MESSAGE_BYTES] = randomness[..MLKEM_MESSAGE_BYTES].try_into().unwrap();
+    let ephemeral_seed: &[u8; P384_SEED_BYTES] =
+        randomness[MLKEM_MESSAGE_BYTES..].try_into().unwrap();
+    let ephemeral = random_scalar(ephemeral_seed)?;
+    let (pq_ct, pq_ss) = mlkem1024_encaps_internal(&ek.pq, m);
 
     let ct_t = encode_element(&(ProjectivePoint::GENERATOR * ephemeral).to_affine());
-    let mut ss_t = element_to_shared_secret(&(ek.t.to_projective() * ephemeral).to_affine());
+    let ss_t = Zeroizing::new(element_to_shared_secret(
+        &(ek.t.to_projective() * ephemeral).to_affine(),
+    ));
     let ss = combine(pq_ss.as_bytes(), &ss_t, &ct_t, ek.t_bytes());
-    ss_t.zeroize();
 
     let mut bytes = [0u8; CT_BYTES];
     bytes[..MLKEM_CT_BYTES].copy_from_slice(pq_ct.as_bytes());
@@ -371,9 +333,9 @@ fn decaps_unscrubbed(
     let pq_ct = MlKem1024Ciphertext::from_bytes(&ct.bytes[..MLKEM_CT_BYTES])?;
     let pq_ss = mlkem1024_decaps(&dk.pq, &pq_ct);
     let static_scalar = random_scalar(&dk.t)?;
-    let mut ss_t =
-        element_to_shared_secret(&(ephemeral_public.to_projective() * static_scalar).to_affine());
+    let ss_t = Zeroizing::new(element_to_shared_secret(
+        &(ephemeral_public.to_projective() * static_scalar).to_affine(),
+    ));
     let ss = combine(pq_ss.as_bytes(), &ss_t, ct_t, dk.ek.t_bytes());
-    ss_t.zeroize();
     Ok(MlKem1024P384SharedSecret { bytes: ss })
 }

@@ -8,7 +8,7 @@ use p384::{
 };
 use sha2::{Digest, Sha384};
 use subtle::ConstantTimeEq;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::oquake::OquakeError;
 use crate::pq_mlkem1024::EntropySource;
@@ -157,7 +157,7 @@ fn prepend_len(bytes: &[u8]) -> Vec<u8> {
 }
 
 fn lv_cat(parts: &[&[u8]]) -> Vec<u8> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(parts.iter().map(|part| part.len() + 2).sum());
     for part in parts {
         out.extend_from_slice(&prepend_len(part));
     }
@@ -171,20 +171,15 @@ fn generator_string(dsi: &[u8], prs: &[u8], ci: &[u8], sid: &[u8], s_in_bytes: u
 }
 
 fn transcript_ir(ya: &[u8], ada: &[u8], yb: &[u8], adb: &[u8]) -> Vec<u8> {
-    let mut out = lv_cat(&[ya, ada]);
-    out.extend_from_slice(&lv_cat(&[yb, adb]));
-    out
+    lv_cat(&[ya, ada, yb, adb])
 }
 
 fn o_cat(a: &[u8], b: &[u8]) -> Vec<u8> {
-    let mut out = b"oc".to_vec();
-    if a > b {
-        out.extend_from_slice(a);
-        out.extend_from_slice(b);
-    } else {
-        out.extend_from_slice(b);
-        out.extend_from_slice(a);
-    }
+    let (first, second) = if a > b { (a, b) } else { (b, a) };
+    let mut out = Vec::with_capacity(2 + first.len() + second.len());
+    out.extend_from_slice(b"oc");
+    out.extend_from_slice(first);
+    out.extend_from_slice(second);
     out
 }
 
@@ -193,17 +188,19 @@ fn transcript_oc(ya: &[u8], ada: &[u8], yb: &[u8], adb: &[u8]) -> Vec<u8> {
 }
 
 fn point_to_bytes(point: &ProjectivePoint) -> [u8; CPACE_P384_POINT_BYTES] {
-    let encoded = AffinePoint::from(*point).to_uncompressed_point();
-    let mut out = [0u8; CPACE_P384_POINT_BYTES];
-    out.copy_from_slice(encoded.as_slice());
-    out
+    AffinePoint::from(*point)
+        .to_uncompressed_point()
+        .as_slice()
+        .try_into()
+        .unwrap()
 }
 
 fn point_to_x(point: &ProjectivePoint) -> [u8; CPACE_P384_SCALAR_BYTES] {
-    let encoded = AffinePoint::from(*point).to_uncompressed_point();
-    let mut out = [0u8; CPACE_P384_SCALAR_BYTES];
-    out.copy_from_slice(&encoded.as_slice()[1..=CPACE_P384_SCALAR_BYTES]);
-    out
+    AffinePoint::from(*point)
+        .to_uncompressed_point()
+        .as_slice()[1..=CPACE_P384_SCALAR_BYTES]
+        .try_into()
+        .unwrap()
 }
 
 fn calculate_generator(
@@ -217,12 +214,11 @@ fn calculate_generator(
 }
 
 fn sample_scalar<R: EntropySource>(rng: &mut R) -> Result<Scalar, CpaceP384Error> {
-    let mut buf = [0u8; CPACE_P384_SCALAR_BYTES];
+    let mut buf = Zeroizing::new([0u8; CPACE_P384_SCALAR_BYTES]);
     for _ in 0..64 {
-        rng.fill_bytes(&mut buf)
+        rng.fill_bytes(&mut buf[..])
             .map_err(|_| CpaceP384Error::EntropyFailure)?;
-        let candidate = Option::<Scalar>::from(Scalar::from_repr(FieldBytes::from(buf)));
-        buf.zeroize();
+        let candidate = Option::<Scalar>::from(Scalar::from_repr(FieldBytes::from(*buf)));
         if let Some(scalar) = candidate
             && !bool::from(scalar.is_zero())
         {
@@ -253,16 +249,17 @@ fn scalar_mult_vfy(
 }
 
 fn derive_isk(sid: &[u8], k: &[u8; CPACE_P384_SCALAR_BYTES], transcript: &[u8]) -> CpaceP384Secret {
-    let mut input = lv_cat(&[CPACE_P384_DSI_ISK, sid, k]);
-    input.extend_from_slice(transcript);
-    CpaceP384Secret(Sha384::digest(&input).into())
+    let mut hasher = Sha384::new();
+    hasher.update(lv_cat(&[CPACE_P384_DSI_ISK, sid, k]));
+    hasher.update(transcript);
+    CpaceP384Secret(hasher.finalize().into())
 }
 
-pub fn cpace_p384_offer<R: EntropySource>(
+fn begin_exchange<R: EntropySource>(
     prs: &[u8],
     ci: &[u8],
     sid: &[u8],
-    ada: &[u8],
+    ad: &[u8],
     rng: &mut R,
 ) -> Result<(CpaceP384Exchange, [u8; CPACE_P384_POINT_BYTES]), CpaceP384Error> {
     let generator = calculate_generator(prs, ci, sid)?;
@@ -272,9 +269,19 @@ pub fn cpace_p384_offer<R: EntropySource>(
         scalar,
         sid: sid.to_vec(),
         public_share,
-        associated_data: ada.to_vec(),
+        associated_data: ad.to_vec(),
     };
     Ok((state, public_share))
+}
+
+pub fn cpace_p384_offer<R: EntropySource>(
+    prs: &[u8],
+    ci: &[u8],
+    sid: &[u8],
+    ada: &[u8],
+    rng: &mut R,
+) -> Result<(CpaceP384Exchange, [u8; CPACE_P384_POINT_BYTES]), CpaceP384Error> {
+    begin_exchange(prs, ci, sid, ada, rng)
 }
 
 pub fn cpace_p384_answer<R: EntropySource>(
@@ -293,22 +300,29 @@ pub fn cpace_p384_answer<R: EntropySource>(
     ),
     CpaceP384Error,
 > {
-    let generator = calculate_generator(prs, ci, sid)?;
-    let scalar = sample_scalar(rng)?;
-    let public_share = point_to_bytes(&scalar_mult(&scalar, &generator)?);
-    let k = scalar_mult_vfy(&scalar, peer_share)?;
-    let isk = derive_isk(
-        sid,
-        &k,
-        &transcript_ir(peer_share, peer_ad, &public_share, adb),
-    );
-    let state = CpaceP384Exchange {
-        scalar,
-        sid: sid.to_vec(),
-        public_share,
-        associated_data: adb.to_vec(),
-    };
+    let (state, public_share) = begin_exchange(prs, ci, sid, adb, rng)?;
+    let k = scalar_mult_vfy(&state.scalar, peer_share)?;
+    let isk = derive_isk(sid, &k, &transcript_ir(peer_share, peer_ad, &public_share, adb));
     Ok((state, public_share, isk))
+}
+
+fn seal_with(
+    state: &CpaceP384Exchange,
+    peer_share: &[u8],
+    peer_ad: &[u8],
+    transcript: fn(&[u8], &[u8], &[u8], &[u8]) -> Vec<u8>,
+) -> Result<CpaceP384Secret, CpaceP384Error> {
+    let k = scalar_mult_vfy(&state.scalar, peer_share)?;
+    Ok(derive_isk(
+        &state.sid,
+        &k,
+        &transcript(
+            &state.public_share,
+            &state.associated_data,
+            peer_share,
+            peer_ad,
+        ),
+    ))
 }
 
 pub fn cpace_p384_seal(
@@ -316,17 +330,7 @@ pub fn cpace_p384_seal(
     peer_share: &[u8],
     peer_ad: &[u8],
 ) -> Result<CpaceP384Secret, CpaceP384Error> {
-    let k = scalar_mult_vfy(&state.scalar, peer_share)?;
-    Ok(derive_isk(
-        &state.sid,
-        &k,
-        &transcript_ir(
-            &state.public_share,
-            &state.associated_data,
-            peer_share,
-            peer_ad,
-        ),
-    ))
+    seal_with(state, peer_share, peer_ad, transcript_ir)
 }
 
 pub fn cpace_p384_seal_ordered(
@@ -334,17 +338,14 @@ pub fn cpace_p384_seal_ordered(
     peer_share: &[u8],
     peer_ad: &[u8],
 ) -> Result<CpaceP384Secret, CpaceP384Error> {
-    let k = scalar_mult_vfy(&state.scalar, peer_share)?;
-    Ok(derive_isk(
-        &state.sid,
-        &k,
-        &transcript_oc(
-            &state.public_share,
-            &state.associated_data,
-            peer_share,
-            peer_ad,
-        ),
-    ))
+    seal_with(state, peer_share, peer_ad, transcript_oc)
+}
+
+fn session_id(transcript: Vec<u8>) -> [u8; CPACE_P384_ISK_BYTES] {
+    let mut hasher = Sha384::new();
+    hasher.update(b"CPaceSidOutput");
+    hasher.update(transcript);
+    hasher.finalize().into()
 }
 
 pub fn cpace_p384_session_id_in_order(
@@ -353,9 +354,7 @@ pub fn cpace_p384_session_id_in_order(
     yb: &[u8],
     adb: &[u8],
 ) -> [u8; CPACE_P384_ISK_BYTES] {
-    let mut input = b"CPaceSidOutput".to_vec();
-    input.extend_from_slice(&transcript_ir(ya, ada, yb, adb));
-    Sha384::digest(&input).into()
+    session_id(transcript_ir(ya, ada, yb, adb))
 }
 
 pub fn cpace_p384_session_id_ordered(
@@ -364,9 +363,7 @@ pub fn cpace_p384_session_id_ordered(
     yb: &[u8],
     adb: &[u8],
 ) -> [u8; CPACE_P384_ISK_BYTES] {
-    let mut input = b"CPaceSidOutput".to_vec();
-    input.extend_from_slice(&transcript_oc(ya, ada, yb, adb));
-    Sha384::digest(&input).into()
+    session_id(transcript_oc(ya, ada, yb, adb))
 }
 
 #[cfg(test)]

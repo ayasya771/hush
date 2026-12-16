@@ -112,37 +112,29 @@ Hush retries the join a few times while you wait. If the other side never
 answers, it stops and tells you the call was missed. Nothing is kept and no
 one is called back later.
 
-## Running your own helper
+## Running your own relay
 
-Sometimes two people cannot find each other on their own, usually because one
-of them is behind a strict home or office network. A helper, called a relay,
-solves that.
+Sometimes two people cannot connect directly, usually because one of them is
+behind a strict home or office network. A relay helps them connect by forwarding
+encrypted meeting traffic. It cannot read the call or recover the meeting keys.
 
-If you want to help two people connect, you can run one yourself on a computer
-that stays switched on:
+The **hush-relay** program is included in the Windows installer and the Linux
+packages. It listens on UDP 3478 by default. For Internet calls, run it on a
+computer with a reachable numeric public IP address and allow UDP 3478 through
+the firewall.
 
-```
-hush-relay
-```
+Set the same private `HUSH_RELAY_KEY` on the relay and every desktop client.
+The key is 64 hexadecimal characters and protects relay control messages; call
+audio and video are end-to-end encrypted either way. Point each desktop client
+at the relay with `HUSH_RELAY_ADDR`, using a numeric `IP:port` address.
 
-The relay listens on UDP 3478 and prints one startup line with its address.
-Then give that computer's address to both people. If you do not want to deal
-with this, ask a friend who is comfortable with it, or use a relay that
-someone else is already looking after.
+For the complete beginner-friendly walkthrough, including Windows and Linux
+commands, key generation, firewall setup, a systemd service, upgrades, and
+troubleshooting, read the **[relay guide](DEPLOYMENT.md)**. The Android app
+currently has no custom relay-address or relay-key setting.
 
-To keep relay traffic unreadable and to keep unauthenticated frames out, set the same
-`HUSH_RELAY_KEY` on the relay and on every client. The value is 64 hex
-characters (32 bytes), for example:
-
-```
-HUSH_RELAY_KEY=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff hush-relay
-HUSH_RELAY_ADDR=relay.example.net:3478 HUSH_RELAY_KEY=<the same key> hush
-```
-
-When the key is not set, hush uses the older relay mode, where frames are not
-authenticated on the path. Anyone who can observe that traffic can see who is
-talking to whom and when. See [DEPLOYMENT.md](DEPLOYMENT.md) for the relay
-guide and [SECURITY.md](SECURITY.md) for the full threat model.
+Self-hosting is for personal, non-commercial calls with invited people. See
+[SECURITY.md](SECURITY.md) for the full threat model.
 
 ## What Hush does not do
 

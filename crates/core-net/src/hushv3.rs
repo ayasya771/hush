@@ -67,7 +67,7 @@ pub fn encode(
 }
 
 pub fn payload_fits(payload_len: usize) -> bool {
-    payload_len <= HUSH_FRAME_MAX_PAYLOAD && payload_len <= usize::from(u16::MAX)
+    payload_len <= HUSH_FRAME_MAX_PAYLOAD
 }
 
 pub fn decode(buf: &[u8]) -> Option<HushFrame<'_>> {

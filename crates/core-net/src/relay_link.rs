@@ -5,7 +5,6 @@ use crate::cookie::CookieFrame;
 use crate::{ControlSignal, NetError};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
-use getrandom;
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -44,6 +43,9 @@ pub struct RelayLink {
 impl Drop for RelayLink {
     fn drop(&mut self) {
         self.cookie.zeroize();
+        if let Some(key) = &mut self.key {
+            key.zeroize();
+        }
     }
 }
 
@@ -88,12 +90,8 @@ impl RelayLink {
 
     pub fn new_with_key(relay: SocketAddr, sender_id: u16, key: [u8; 32]) -> Self {
         Self {
-            relay,
-            sender_id,
             key: Some(key),
-            cookie: None,
-            next_message_id: 0,
-            recent: VecDeque::new(),
+            ..Self::new(relay, sender_id)
         }
     }
 
@@ -119,41 +117,17 @@ impl RelayLink {
     }
 
     fn seal_datagram(&self, datagram: Vec<u8>) -> Vec<u8> {
-        let Some(key) = self.key else { return datagram };
-        let mut nonce = [0u8; RELAY_NONCE_LEN];
-        getrandom::fill(&mut nonce).expect("relay envelope nonce");
-        let ciphertext = ChaCha20Poly1305::new(Key::from_slice(&key))
-            .encrypt(
-                Nonce::from_slice(&nonce),
-                Payload {
-                    msg: &datagram,
-                    aad: &[],
-                },
-            )
-            .expect("chacha20poly1305 seal");
-        let mut out = Vec::with_capacity(RELAY_NONCE_LEN + ciphertext.len());
-        out.extend_from_slice(&nonce);
-        out.extend_from_slice(&ciphertext);
-        out
+        match self.key {
+            Some(key) => seal_envelope(&key, &datagram),
+            None => datagram,
+        }
     }
 
     pub fn open_inbound(&self, envelope: &[u8]) -> Option<Vec<u8>> {
-        let Some(key) = self.key else {
-            return Some(envelope.to_vec());
-        };
-        if envelope.len() < RELAY_NONCE_LEN {
-            return None;
+        match self.key {
+            Some(key) => open_envelope(&key, envelope),
+            None => Some(envelope.to_vec()),
         }
-        let (nonce, ciphertext) = envelope.split_at(RELAY_NONCE_LEN);
-        ChaCha20Poly1305::new(Key::from_slice(&key))
-            .decrypt(
-                Nonce::from_slice(nonce),
-                Payload {
-                    msg: ciphertext,
-                    aad: &[],
-                },
-            )
-            .ok()
     }
 
     pub fn datagrams(
@@ -241,6 +215,14 @@ impl RelayLink {
 }
 
 pub fn relay_seal(key: &[u8; 32], plaintext: &[u8]) -> Vec<u8> {
+    seal_envelope(key, plaintext)
+}
+
+pub fn relay_open(key: &[u8; 32], envelope: &[u8]) -> Option<Vec<u8>> {
+    open_envelope(key, envelope)
+}
+
+fn seal_envelope(key: &[u8; 32], plaintext: &[u8]) -> Vec<u8> {
     let mut nonce = [0u8; RELAY_NONCE_LEN];
     getrandom::fill(&mut nonce).expect("relay envelope nonce");
     let ciphertext = ChaCha20Poly1305::new(Key::from_slice(key))
@@ -258,7 +240,7 @@ pub fn relay_seal(key: &[u8; 32], plaintext: &[u8]) -> Vec<u8> {
     out
 }
 
-pub fn relay_open(key: &[u8; 32], envelope: &[u8]) -> Option<Vec<u8>> {
+fn open_envelope(key: &[u8; 32], envelope: &[u8]) -> Option<Vec<u8>> {
     if envelope.len() < RELAY_NONCE_LEN {
         return None;
     }

@@ -44,9 +44,6 @@ fn chunk_count(total_len: usize) -> usize {
 }
 
 fn part_len(total_len: usize, count: usize, index: usize) -> usize {
-    if count <= 1 {
-        return total_len;
-    }
     let base = total_len.div_ceil(count);
     if index + 1 < count {
         base
@@ -65,9 +62,6 @@ pub fn split_message(
         return Err(NetError::InvalidControlFrame);
     }
     let count = chunk_count(message.len());
-    if count > MAX_CHUNKS {
-        return Err(NetError::InvalidControlFrame);
-    }
     let mut datagrams = Vec::with_capacity(count);
     let mut offset = 0;
     for index in 0..count {
@@ -95,7 +89,6 @@ impl Chunk {
         total > 0
             && total <= MAX_MESSAGE_BYTES
             && (1..=MAX_CHUNKS).contains(&count)
-            && count <= MAX_CHUNKS
             && count == chunk_count(total)
             && index < count
             && self.payload.len() == part_len(total, count, index)
@@ -354,17 +347,15 @@ impl PacedQueue {
     }
 
     pub fn pop_due(&mut self, now: Instant) -> Vec<(SocketAddr, Vec<u8>)> {
-        let mut due = Vec::new();
-        while self
+        let count = self
             .queue
-            .front()
-            .is_some_and(|(send_at, _, _)| *send_at <= now)
-        {
-            if let Some((_, destination, datagram)) = self.queue.pop_front() {
-                due.push((destination, datagram));
-            }
-        }
-        due
+            .iter()
+            .take_while(|(send_at, _, _)| *send_at <= now)
+            .count();
+        self.queue
+            .drain(..count)
+            .map(|(_, destination, datagram)| (destination, datagram))
+            .collect()
     }
 
     pub fn len(&self) -> usize {

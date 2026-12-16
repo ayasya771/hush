@@ -43,16 +43,19 @@ struct Biquad64 {
 }
 
 impl Biquad64 {
-    fn highpass(fs: f64, fc: f64, q: f64) -> Self {
+    fn components(fs: f64, fc: f64, q: f64) -> (f64, f64) {
         let w0 = 2.0 * PI * fc / fs;
-        let cos_w = w0.cos();
-        let sin_w = w0.sin();
-        let alpha = sin_w / (2.0 * q);
+        (w0.cos(), w0.sin() / (2.0 * q))
+    }
+
+    fn highpass(fs: f64, fc: f64, q: f64) -> Self {
+        let (cos_w, alpha) = Self::components(fs, fc, q);
         let a0 = 1.0 + alpha;
+        let b0 = ((1.0 + cos_w) * 0.5) / a0;
         Self {
-            b0: ((1.0 + cos_w) * 0.5) / a0,
+            b0,
             b1: -(1.0 + cos_w) / a0,
-            b2: ((1.0 + cos_w) * 0.5) / a0,
+            b2: b0,
             a1: (-2.0 * cos_w) / a0,
             a2: (1.0 - alpha) / a0,
             z1: 0.0,
@@ -61,15 +64,13 @@ impl Biquad64 {
     }
 
     fn notch(fs: f64, fc: f64, q: f64) -> Self {
-        let w0 = 2.0 * PI * fc / fs;
-        let cos_w = w0.cos();
-        let sin_w = w0.sin();
-        let alpha = sin_w / (2.0 * q);
+        let (cos_w, alpha) = Self::components(fs, fc, q);
         let a0 = 1.0 + alpha;
+        let b0 = 1.0 / a0;
         Self {
-            b0: 1.0 / a0,
+            b0,
             b1: (-2.0 * cos_w) / a0,
-            b2: 1.0 / a0,
+            b2: b0,
             a1: (-2.0 * cos_w) / a0,
             a2: (1.0 - alpha) / a0,
             z1: 0.0,
@@ -79,13 +80,11 @@ impl Biquad64 {
 
     fn peaking(fs: f64, fc: f64, q: f64, gain_db: f64) -> Self {
         let a = 10.0_f64.powf(gain_db / 40.0);
-        let w0 = 2.0 * PI * fc / fs;
-        let cos_w = w0.cos();
-        let sin_w = w0.sin();
-        let alpha = sin_w / (2.0 * q);
+        let (cos_w, alpha) = Self::components(fs, fc, q);
         let a0 = 1.0 + alpha / a;
+        let b0 = (1.0 + alpha * a) / a0;
         Self {
-            b0: (1.0 + alpha * a) / a0,
+            b0,
             b1: (-2.0 * cos_w) / a0,
             b2: (1.0 - alpha * a) / a0,
             a1: (-2.0 * cos_w) / a0,
@@ -215,19 +214,13 @@ impl AdaptiveHumCanceller {
     }
 }
 
+#[derive(Default)]
 struct ImpulseDeclicker {
     env: f32,
     prev: f32,
 }
 
 impl ImpulseDeclicker {
-    fn new() -> Self {
-        Self {
-            env: 0.0,
-            prev: 0.0,
-        }
-    }
-
     #[inline]
     fn process(&mut self, x: f32) -> f32 {
         let abs_x = x.abs();
@@ -260,6 +253,11 @@ fn soft_limit(x: f32) -> f32 {
         let over = ax - 0.88;
         x.signum() * (0.88 + 0.10 * (over / (over + 0.10)))
     }
+}
+
+fn rms(samples: &[f32]) -> f32 {
+    let sum_sq: f32 = samples.iter().map(|&s| s * s).sum();
+    (sum_sq / samples.len() as f32).sqrt()
 }
 
 pub struct VoiceEnhancer {
@@ -296,7 +294,7 @@ impl VoiceEnhancer {
         Self {
             hpf: Biquad64::highpass(fs, 80.0, FRAC_1_SQRT_2),
             hum: AdaptiveHumCanceller::new(fs),
-            declicker: ImpulseDeclicker::new(),
+            declicker: ImpulseDeclicker::default(),
             presence: Biquad64::peaking(fs, 3_000.0, 1.1, 1.8),
             rnnoise: DenoiseState::new(),
             lookahead: [0.0; LOOKAHEAD_SAMPLES],
@@ -321,9 +319,7 @@ impl VoiceEnhancer {
     }
 
     pub fn feed_render_20ms(&mut self, playback_20ms: &[f32; FRAME_20MS_SAMPLES]) {
-        let sum_sq: f32 = playback_20ms.iter().map(|&s| s * s).sum();
-        let rms = (sum_sq / FRAME_20MS_SAMPLES as f32).sqrt();
-        self.feed_far_end_rms(rms);
+        self.feed_far_end_rms(rms(playback_20ms));
     }
 
     pub fn feed_far_end_rms(&mut self, rms: f32) {
@@ -343,24 +339,18 @@ impl VoiceEnhancer {
 
     pub fn process_20ms(&mut self, input: &[f32; FRAME_20MS_SAMPLES]) -> [f32; FRAME_20MS_SAMPLES] {
         let mut output = [0.0f32; FRAME_20MS_SAMPLES];
-        let mut chunk_a = [0.0f32; FRAME_10MS_SAMPLES];
-        let mut chunk_b = [0.0f32; FRAME_10MS_SAMPLES];
-
-        let active_a = self.process_10ms(&input[..FRAME_10MS_SAMPLES], &mut chunk_a);
-        let active_b = self.process_10ms(&input[FRAME_10MS_SAMPLES..], &mut chunk_b);
+        let (first, second) = output.split_at_mut(FRAME_10MS_SAMPLES);
+        let active_a = self.process_10ms(&input[..FRAME_10MS_SAMPLES], first);
+        let active_b = self.process_10ms(&input[FRAME_10MS_SAMPLES..], second);
         self.speech_active_20ms = active_a || active_b;
-
-        output[..FRAME_10MS_SAMPLES].copy_from_slice(&chunk_a);
-        output[FRAME_10MS_SAMPLES..].copy_from_slice(&chunk_b);
         output
     }
 
-    fn process_10ms(&mut self, raw: &[f32], out: &mut [f32; FRAME_10MS_SAMPLES]) -> bool {
+    fn process_10ms(&mut self, raw: &[f32], out: &mut [f32]) -> bool {
         self.far_end_rms *= 0.92;
 
         let mut pre = [0.0f32; FRAME_10MS_SAMPLES];
-        let mut pre_sq = 0.0f32;
-        for (i, &sample) in raw.iter().take(FRAME_10MS_SAMPLES).enumerate() {
+        for (slot, &sample) in pre.iter_mut().zip(raw.iter().take(FRAME_10MS_SAMPLES)) {
             let s = if sample.is_finite() {
                 (sample as f64).clamp(-1.0, 1.0)
             } else {
@@ -370,10 +360,9 @@ impl VoiceEnhancer {
             let hp = self.hpf.process(s);
             let dehum = (self.hum.filter_sample(hp) as f32).clamp(-1.0, 1.0);
             let clean = self.declicker.process(dehum).clamp(-1.0, 1.0);
-            pre[i] = clean;
-            pre_sq += clean * clean;
+            *slot = clean;
         }
-        let pre_rms = (pre_sq / FRAME_10MS_SAMPLES as f32).sqrt();
+        let pre_rms = rms(&pre);
         if pre_rms > 0.14 {
             let safe_gain = (0.14 / pre_rms).clamp(1.0, 4.8);
             self.input_gain = self.input_gain.min(safe_gain);
@@ -403,13 +392,10 @@ impl VoiceEnhancer {
             prob
         } else {
             stage_out.copy_from_slice(&pre);
-            let energy: f32 =
-                stage_out.iter().map(|&v| v * v).sum::<f32>() / FRAME_10MS_SAMPLES as f32;
-            (energy.sqrt() * 28.0).clamp(0.0, 1.0)
+            (pre_rms * 28.0).clamp(0.0, 1.0)
         };
 
-        let frame_rms =
-            (stage_out.iter().map(|&v| v * v).sum::<f32>() / FRAME_10MS_SAMPLES as f32).sqrt();
+        let frame_rms = rms(&stage_out);
 
         if vad < 0.45 {
             let alpha = if frame_rms < self.noise_floor {
@@ -463,7 +449,7 @@ impl VoiceEnhancer {
             1.0
         };
 
-        for (i, &fresh) in stage_out.iter().enumerate() {
+        for (slot, &fresh) in out.iter_mut().zip(stage_out.iter()) {
             let delayed = self.lookahead[self.la_pos];
             self.lookahead[self.la_pos] = fresh;
             self.la_pos += 1;
@@ -499,7 +485,7 @@ impl VoiceEnhancer {
                 1.0
             };
 
-            out[i] = soft_limit(levelled * comp_gain * self.gate_gain * self.duck_gain);
+            *slot = soft_limit(levelled * comp_gain * self.gate_gain * self.duck_gain);
         }
 
         self.hold_frames > 0
@@ -525,10 +511,10 @@ impl ThermalTier {
     }
 
     pub fn max_fps(self) -> u8 {
-        match self {
-            Self::Nominal => 24,
-            Self::WarmOrLowBattery => 24,
-            Self::CriticalThermal => 15,
+        if self == Self::CriticalThermal {
+            15
+        } else {
+            24
         }
     }
 }
@@ -546,68 +532,29 @@ pub struct AudioCodecProfile {
 
 impl AudioCodecProfile {
     pub fn select(available_kbps: u32, loss_bps: u16) -> Self {
-        if available_kbps < 40 {
-            Self {
-                bitrate_bps: 6_000,
-                frames_per_packet: 4,
-                frame_ms: 80,
-                inband_fec: true,
-                dtx: true,
-                red_frames: if loss_bps >= 500 { 1 } else { 0 },
-                label: "2G GPRS",
-            }
-        } else if available_kbps < 95 {
-            Self {
-                bitrate_bps: 9_500,
-                frames_per_packet: 3,
-                frame_ms: 60,
-                inband_fec: true,
-                dtx: true,
-                red_frames: if loss_bps >= 500 {
-                    3
-                } else if loss_bps >= 150 {
-                    2
-                } else {
-                    0
-                },
-                label: "2G EDGE",
-            }
-        } else if available_kbps < 180 {
-            Self {
-                bitrate_bps: 14_000,
-                frames_per_packet: 2,
-                frame_ms: 40,
-                inband_fec: true,
-                dtx: true,
-                red_frames: if loss_bps >= 500 {
-                    2
-                } else if loss_bps >= 200 {
-                    1
-                } else {
-                    0
-                },
-                label: "Weak 3G",
-            }
-        } else if available_kbps < 420 {
-            Self {
-                bitrate_bps: 20_000,
-                frames_per_packet: 2,
-                frame_ms: 40,
-                inband_fec: true,
-                dtx: true,
-                red_frames: if loss_bps >= 400 { 1 } else { 0 },
-                label: "3G",
-            }
-        } else {
-            Self {
-                bitrate_bps: 32_000,
-                frames_per_packet: 1,
-                frame_ms: 20,
-                inband_fec: true,
-                dtx: false,
-                red_frames: if loss_bps >= 500 { 1 } else { 0 },
-                label: "HD",
-            }
+        let red = |threshold: u16, frames: u8| u8::from(loss_bps >= threshold) * frames;
+        let (bitrate_bps, frames_per_packet, frame_ms, dtx, red_frames, label): (
+            u32,
+            u8,
+            u8,
+            bool,
+            u8,
+            &'static str,
+        ) = match available_kbps {
+            0..40 => (6_000, 4, 80, true, red(500, 1), "2G GPRS"),
+            40..95 => (9_500, 3, 60, true, red(500, 3).max(red(150, 2)), "2G EDGE"),
+            95..180 => (14_000, 2, 40, true, red(500, 2).max(red(200, 1)), "Weak 3G"),
+            180..420 => (20_000, 2, 40, true, red(400, 1), "3G"),
+            _ => (32_000, 1, 20, false, red(500, 1), "HD"),
+        };
+        Self {
+            bitrate_bps,
+            frames_per_packet,
+            frame_ms,
+            inband_fec: true,
+            dtx,
+            red_frames,
+            label,
         }
     }
 }
@@ -660,14 +607,6 @@ impl Default for LocalCameraEnhancer {
 
 impl LocalCameraEnhancer {
     pub fn new() -> Self {
-        let mut y_lut = [0u8; 256];
-        let mut u_lut = [0u8; 256];
-        let mut v_lut = [0u8; 256];
-        for i in 0..256 {
-            y_lut[i] = i as u8;
-            u_lut[i] = i as u8;
-            v_lut[i] = i as u8;
-        }
         Self {
             prev_y: Vec::new(),
             sharp_buf: Vec::new(),
@@ -676,9 +615,9 @@ impl LocalCameraEnhancer {
             smoothed_black: 16.0,
             smoothed_u_bias: 0.0,
             smoothed_v_bias: 0.0,
-            y_lut,
-            u_lut,
-            v_lut,
+            y_lut: [0; 256],
+            u_lut: [0; 256],
+            v_lut: [0; 256],
         }
     }
 
@@ -807,8 +746,7 @@ impl LocalCameraEnhancer {
         if thermal == ThermalTier::Nominal && frame.width >= 4 && frame.height >= 4 {
             let w = frame.width;
             let h = frame.height;
-            self.sharp_buf.resize(frame.y.len(), 0);
-            self.sharp_buf.copy_from_slice(&frame.y);
+            self.sharp_buf.clone_from(&frame.y);
             for row in 1..(h - 1) {
                 let row_off = row * w;
                 for col in 1..(w - 1) {
@@ -834,11 +772,6 @@ impl LocalCameraEnhancer {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn rms(samples: &[f32]) -> f32 {
-        let sum: f32 = samples.iter().map(|&s| s * s).sum();
-        (sum / samples.len().max(1) as f32).sqrt()
-    }
 
     #[test]
     fn hybrid_engine_suppresses_broadband_and_mains_hum_to_clean_silence() {
