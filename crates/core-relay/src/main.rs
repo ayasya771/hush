@@ -20,11 +20,15 @@ fn read_relay_key() -> Option<[u8; RELAY_KEY_LEN]> {
     match std::env::var("HUSH_RELAY_KEY") {
         Ok(value) => {
             let trimmed = value.trim();
-            if trimmed.is_empty() { return None; }
+            if trimmed.is_empty() {
+                return None;
+            }
             let mut key = [0u8; RELAY_KEY_LEN];
             let mut written = 0usize;
             for chunk in trimmed.as_bytes().chunks(2) {
-                if written >= RELAY_KEY_LEN { break; }
+                if written >= RELAY_KEY_LEN {
+                    break;
+                }
                 let high = hex_nibble(chunk[0])?;
                 let low = hex_nibble(chunk[1])?;
                 key[written] = (high << 4) | low;
@@ -44,7 +48,6 @@ fn hex_nibble(b: u8) -> Option<u8> {
         _ => None,
     }
 }
-
 
 struct MemberEntry {
     addr: SocketAddr,
@@ -211,8 +214,15 @@ fn main() -> std::io::Result<()> {
             let Some(packet) = packet else { continue };
             let len = packet.len();
             if len >= 5 && packet[0..4] == CONTROL_MAGIC {
-                if let Some(message) = admit(&socket, &relay_key, &jar, &mut reassembler, src, packet, now)
-                    && let Ok(sig) = ControlSignal::decode(&message)
+                if let Some(message) = admit(
+                    &socket,
+                    &relay_key,
+                    &jar,
+                    &mut reassembler,
+                    src,
+                    packet,
+                    now,
+                ) && let Ok(sig) = ControlSignal::decode(&message)
                 {
                     let canonical = sig.encode();
                     handle_control(
@@ -338,12 +348,7 @@ fn admit(
     }
 }
 
-fn send_authenticated(
-    socket: &UdpSocket,
-    key: &Option<[u8; 32]>,
-    dst: SocketAddr,
-    bytes: &[u8],
-) {
+fn send_authenticated(socket: &UdpSocket, key: &Option<[u8; 32]>, dst: SocketAddr, bytes: &[u8]) {
     let payload = match key {
         Some(key) => relay_seal(key, bytes),
         None => bytes.to_vec(),
@@ -368,7 +373,6 @@ fn send_challenge(
     .encode();
     send_authenticated(socket, key, src, &challenge);
 }
-
 
 #[allow(clippy::too_many_arguments)]
 fn handle_control(

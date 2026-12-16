@@ -1,9 +1,9 @@
 slint::include_modules!();
 
-mod update;
-mod share;
-mod protection;
 mod cleanup;
+mod protection;
+mod share;
+mod update;
 
 use core_crypto::cpace_oquake::{
     CpaceOquakeAnswer, CpaceOquakeOffer, cpace_oquake_answer, cpace_oquake_confirm,
@@ -30,7 +30,7 @@ use core_media::{
 use core_net::chunk::{CHUNK_FRAME_TYPE, Chunk, Reassembler, Route, split_message};
 use core_net::cookie::COOKIE_CHALLENGE_TYPE;
 use core_net::hushv3::HUSH_BROADCAST;
-use core_net::relay_link::{RelayLink, route_slot, relay_open};
+use core_net::relay_link::{RelayLink, relay_open, route_slot};
 use core_net::{
     CONTROL_MAGIC, ControlSignal, LAN_DISCOVERY_PORT, LAN_MULTICAST_ADDR, MeetingSession,
     NetProfile, NetworkImpairment, PROTOCOL_VERSION, QualityTier, ReceiverTelemetry, RxLinkMonitor,
@@ -148,12 +148,18 @@ fn read_relay_key() -> Option<[u8; 32]> {
     match std::env::var("HUSH_RELAY_KEY") {
         Ok(value) => {
             let trimmed = value.trim();
-            if trimmed.is_empty() { return None; }
-            if trimmed.len() % 2 != 0 { return None; }
+            if trimmed.is_empty() {
+                return None;
+            }
+            if trimmed.len() % 2 != 0 {
+                return None;
+            }
             let mut key = [0u8; 32];
             let mut written = 0usize;
             for chunk in trimmed.as_bytes().chunks(2) {
-                if written >= 32 { break; }
+                if written >= 32 {
+                    break;
+                }
                 let high = hex_nibble(chunk[0])?;
                 let low = hex_nibble(chunk[1])?;
                 key[written] = (high << 4) | low;
@@ -173,7 +179,6 @@ fn hex_nibble(b: u8) -> Option<u8> {
         _ => None,
     }
 }
-
 
 fn emit(lines: &[&str]) {
     use std::io::Write;
@@ -1755,7 +1760,11 @@ pub fn run() -> Result<(), slint::PlatformError> {
             let ui_weak = ui_weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_weak.upgrade() {
-                    let code = if !ui.get_mutual_pin().is_empty() { ui.get_mutual_pin() } else { ui.get_initial_pin() };
+                    let code = if !ui.get_mutual_pin().is_empty() {
+                        ui.get_mutual_pin()
+                    } else {
+                        ui.get_initial_pin()
+                    };
                     let url = share::generate_share_url(&code);
                     ui.set_share_url(url.clone().into());
                     let _ = share::share("hush meeting", &format!("Join my hush meeting: {}", url));
@@ -2085,7 +2094,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
         });
     }
 
-    let ui_weak = ui.as_weak();
+    {
+        let ui_weak = ui.as_weak();
         let profile_ref = Rc::clone(&profile);
         let runtime_ref = Rc::clone(&runtime);
         let mic_flag = Arc::clone(&mic_muted);
@@ -2692,12 +2702,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 && rt.pending_guest_pake.is_some()
             {
                 let elapsed = now.duration_since(started);
-                let callback_due = rt.last_callback_at.is_none_or(|last| now.duration_since(last) >= CALLBACK_RETRY_AFTER);
+                let callback_due = rt
+                    .last_callback_at
+                    .is_none_or(|last| now.duration_since(last) >= CALLBACK_RETRY_AFTER);
 
-                // Call back after a missed call: re-send the join up to
-                // MAX_CALLBACK_ATTEMPTS times so a briefly unreachable host can
-                // still pick up. The client has no persistent call history, so this
-                // only covers the live, in-progress join attempt.
                 if rt.callback_attempts < MAX_CALLBACK_ATTEMPTS && callback_due {
                     if let Some(ref raw) = rt.pending_join_raw {
                         send_join_everywhere(&rt.socket, &rt.relay_link, raw);
@@ -2706,9 +2714,6 @@ pub fn run() -> Result<(), slint::PlatformError> {
                     rt.callback_attempts += 1;
                 }
 
-                // Once every callback has been sent and the handshake has timed out,
-                // try the organizer rejoin slot once; if the host never answers, the
-                // call was missed and there is nothing left to retry.
                 if elapsed >= JOIN_HANDSHAKE_TIMEOUT
                     && rt.callback_attempts >= MAX_CALLBACK_ATTEMPTS
                     && !try_organizer_rejoin_fallback(rt, now)
