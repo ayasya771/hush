@@ -1720,10 +1720,20 @@ pub fn run() -> Result<(), slint::PlatformError> {
         }));
     }
     ui.global::<Theme>().set_dark(profile.borrow().dark_mode);
+    #[cfg(any(target_os = "windows", target_os = "android"))]
     ui.set_status_banner("Screen capture is blocked in hush.".into());
     share::install_sharer();
     protection::install_protector();
-    let _ = protection::enable_protection();
+    let _ = protection::enable_protection(ui.window());
+    #[cfg(target_os = "windows")]
+    {
+        let ui_weak = ui.as_weak();
+        slint::Timer::single_shot(Duration::from_millis(800), move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                let _ = protection::enable_protection(ui.window());
+            }
+        });
+    }
     {
         let ui_weak = ui.as_weak();
         let profile_ref = Rc::clone(&profile);

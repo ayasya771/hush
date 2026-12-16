@@ -86,7 +86,7 @@ mod android {
         });
     }
 
-    fn android_protection() -> bool {
+    fn android_protection(_window: &slint::Window) -> bool {
         with_activity(|env, activity| {
             let window = env
                 .call_method(

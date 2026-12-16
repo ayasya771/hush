@@ -81,12 +81,11 @@ is disabled under `prefers-reduced-motion`).
 | `hush-setup-x86.exe` | 6.4 MB | Older 32-bit Windows |
 | `hush-app.apk` | 36.5 MB | Android 7.0+, arm64-v8a and x86_64; 64-bit only |
 | `hush-1.0.0-linux-x86_64.AppImage` | 9.0 MB | Linux x86_64 (Intel/AMD), ChromeOS |
-| `hush-1.0.0-linux-aarch64.AppImage` | 9.0 MB | Linux ARM64 (Chromebooks, Pi 4/5) |
 | `hush_1.0.0-1_amd64.deb` | 7.0 MB | Debian/Ubuntu/Fedora (installed) |
 
 All links are relative, so the page and `downloads/` must be deployed together (or the hrefs updated).
-`SHA256SUMS.txt` is recomputed from the files present and matches all seven artifacts: the three
-Windows installers, the Android APK, the two AppImages and the amd64 `.deb`. The `.rpm` and `.tar.gz`
+`SHA256SUMS.txt` is recomputed from the files present and matches all six artifacts: the three
+Windows installers, the Android APK, the x86_64 AppImage and the amd64 `.deb`. The `.rpm` and `.tar.gz`
 builds live under `dist/linux/` and are not linked from the page. The release workflows attach every
 artifact to a GitHub Release on a `v*` tag; no tag has been published yet, so the page does not link to
 a Releases page. When a release is published, point the rows at the release assets and update this
