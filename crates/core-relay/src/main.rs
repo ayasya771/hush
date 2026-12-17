@@ -83,6 +83,24 @@ struct RoomState {
     last_active: Instant,
 }
 
+fn room_mut(rooms: &mut HashMap<u32, RoomState>, room_id: u32, now: Instant) -> &mut RoomState {
+    rooms.entry(room_id).or_insert_with(|| RoomState {
+        members: HashMap::new(),
+        last_active: now,
+    })
+}
+
+fn add_member(room: &mut RoomState, member_id: u16, addr: SocketAddr, now: Instant) {
+    room.members.insert(
+        member_id,
+        MemberEntry {
+            addr,
+            last_seen: now,
+        },
+    );
+    room.last_active = now;
+}
+
 fn best_addr(
     candidates: impl Iterator<Item = (SocketAddr, Instant)>,
     joiner_addr: SocketAddr,
@@ -285,14 +303,11 @@ fn main() -> std::io::Result<()> {
                     .retain(|_, pending| now.duration_since(pending.seen_at) < ROOM_IDLE_TTL);
             }
             slots.retain(|_, s| {
-                let room_alive = rooms
-                    .get(&s.room_id)
-                    .map(|r| {
-                        r.members
-                            .values()
-                            .any(|m| now.duration_since(m.last_seen) < ROOM_IDLE_TTL)
-                    })
-                    .unwrap_or(false);
+                let room_alive = rooms.get(&s.room_id).is_some_and(|r| {
+                    r.members
+                        .values()
+                        .any(|m| now.duration_since(m.last_seen) < ROOM_IDLE_TTL)
+                });
                 room_alive || !s.registrants.is_empty()
             });
             guards.recount(slots.values().map(|s| s.host_addr), now);
@@ -314,10 +329,10 @@ fn admit(
     match packet[4] {
         CHUNK_FRAME_TYPE => {
             let chunk = Chunk::decode(packet).ok()?;
-            let proven = chunk
+            if chunk
                 .cookie
-                .is_some_and(|cookie| jar.verify(&cookie, src, &RELAY_COOKIE_SCOPE, now));
-            if proven {
+                .is_some_and(|cookie| jar.verify(&cookie, src, &RELAY_COOKIE_SCOPE, now))
+            {
                 return reassembler.accept(src, chunk, now);
             }
             if packet.len() >= COOKIE_FRAME_LEN {
@@ -348,13 +363,16 @@ fn admit(
             }) = ControlSignal::decode(packet)
                 && version != PROTOCOL_VERSION
             {
-                let update = ControlSignal::UpdateNeeded {
-                    slot_id,
-                    sender_id,
-                    version: PROTOCOL_VERSION,
-                }
-                .encode();
-                send_authenticated(socket, key, src, &update);
+                send_signal(
+                    socket,
+                    key,
+                    src,
+                    ControlSignal::UpdateNeeded {
+                        slot_id,
+                        sender_id,
+                        version: PROTOCOL_VERSION,
+                    },
+                );
             }
             None
         }
@@ -403,26 +421,16 @@ fn forward_join(
     rooms: &HashMap<u32, RoomState>,
     now: Instant,
 ) -> bool {
-    if let Some(pending) = entry.pending_joiners.get(&sender_id)
-        && pending.broker_answered
-    {
-        let broker_addr = pending.broker_addr;
-        entry.pending_joiners.insert(
-            sender_id,
-            PendingJoiner {
-                joiner_addr: src,
-                broker_addr,
-                broker_answered: true,
-                seen_at: now,
-            },
-        );
-        send_authenticated(socket, key, broker_addr, raw);
-        return true;
+    let mut prev_broker = None;
+    if let Some(pending) = entry.pending_joiners.get_mut(&sender_id) {
+        if pending.broker_answered {
+            pending.joiner_addr = src;
+            pending.seen_at = now;
+            send_authenticated(socket, key, pending.broker_addr, raw);
+            return true;
+        }
+        prev_broker = Some(pending.broker_addr);
     }
-    let prev_broker = entry
-        .pending_joiners
-        .get(&sender_id)
-        .map(|pending| pending.broker_addr);
     let Some(broker_addr) =
         pick_alive_broker(entry, rooms.get(&entry.room_id), src, prev_broker, now)
     else {
@@ -461,53 +469,42 @@ fn handle_control(
             sender_id,
             version,
         } => {
-            if let Some(existing) = slots.get_mut(&slot_id)
-                && existing.room_id == room_id
-            {
-                existing.host_addr = src;
-                existing.last_refreshed = now;
-                existing.version = version;
-                existing.registrants.insert(sender_id, (src, now));
-            } else if slots
-                .get(&slot_id)
-                .is_some_and(|existing| slot_is_alive(existing, rooms.get(&existing.room_id), now))
-            {
-                send_signal(socket, key, src, ControlSignal::SlotTaken { slot_id });
-                return;
-            } else {
-                if slots.len() >= slot_cap {
+            match slots.get_mut(&slot_id) {
+                Some(existing) if existing.room_id == room_id => {
+                    existing.host_addr = src;
+                    existing.last_refreshed = now;
+                    existing.version = version;
+                    existing.registrants.insert(sender_id, (src, now));
+                }
+                Some(existing) if slot_is_alive(existing, rooms.get(&existing.room_id), now) => {
+                    send_signal(socket, key, src, ControlSignal::SlotTaken { slot_id });
                     return;
                 }
-                if !guards.allow_new_slot(src, now) {
-                    return;
+                _ => {
+                    if slots.len() >= slot_cap {
+                        return;
+                    }
+                    if !guards.allow_new_slot(src, now) {
+                        return;
+                    }
+                    let mut registrants = HashMap::new();
+                    registrants.insert(sender_id, (src, now));
+                    slots.insert(
+                        slot_id,
+                        SlotEntry {
+                            host_addr: src,
+                            registrants,
+                            pending_joiners: HashMap::new(),
+                            room_id,
+                            guard: AttemptGuard::new(),
+                            last_refreshed: now,
+                            version,
+                        },
+                    );
                 }
-                let mut registrants = HashMap::new();
-                registrants.insert(sender_id, (src, now));
-                slots.insert(
-                    slot_id,
-                    SlotEntry {
-                        host_addr: src,
-                        registrants,
-                        pending_joiners: HashMap::new(),
-                        room_id,
-                        guard: AttemptGuard::new(),
-                        last_refreshed: now,
-                        version,
-                    },
-                );
             }
-            let room = rooms.entry(room_id).or_insert_with(|| RoomState {
-                members: HashMap::new(),
-                last_active: now,
-            });
-            room.members.insert(
-                sender_id,
-                MemberEntry {
-                    addr: src,
-                    last_seen: now,
-                },
-            );
-            room.last_active = now;
+            let room = room_mut(rooms, room_id, now);
+            add_member(room, sender_id, src, now);
         }
         ControlSignal::JoinSlot {
             slot_id,
@@ -520,13 +517,16 @@ fn handle_control(
             }
             if let Some(entry) = slots.get_mut(&slot_id) {
                 if version != entry.version {
-                    let update = ControlSignal::UpdateNeeded {
-                        slot_id,
-                        sender_id,
-                        version: entry.version,
-                    }
-                    .encode();
-                    send_authenticated(socket, key, src, &update);
+                    send_signal(
+                        socket,
+                        key,
+                        src,
+                        ControlSignal::UpdateNeeded {
+                            slot_id,
+                            sender_id,
+                            version: entry.version,
+                        },
+                    );
                     return;
                 }
                 if entry.guard.check().is_err() {
@@ -595,18 +595,8 @@ fn handle_control(
                 let joiner_addr = pending.joiner_addr;
                 entry.pending_joiners.remove(&target_sender_id);
                 entry.guard = AttemptGuard::new();
-                let room = rooms.entry(room_id).or_insert_with(|| RoomState {
-                    members: HashMap::new(),
-                    last_active: now,
-                });
-                room.members.insert(
-                    target_sender_id,
-                    MemberEntry {
-                        addr: joiner_addr,
-                        last_seen: now,
-                    },
-                );
-                room.last_active = now;
+                let room = room_mut(rooms, room_id, now);
+                add_member(room, target_sender_id, joiner_addr, now);
                 send_authenticated(socket, key, joiner_addr, raw);
             }
         }
@@ -619,8 +609,12 @@ fn handle_control(
                 let joiner_addr = pending.joiner_addr;
                 entry.pending_joiners.remove(&sender_id);
                 if entry.guard.record_failure().is_err() {
-                    let locked = ControlSignal::SlotLocked { slot_id }.encode();
-                    send_authenticated(socket, key, joiner_addr, &locked);
+                    send_signal(
+                        socket,
+                        key,
+                        joiner_addr,
+                        ControlSignal::SlotLocked { slot_id },
+                    );
                 }
             }
         }

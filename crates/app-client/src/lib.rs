@@ -1120,7 +1120,7 @@ fn drain_udp_packets(socket: &UdpSocket, buf: &mut [u8], out: &mut Vec<(Vec<u8>,
         match socket.recv_from(buf) {
             Ok((len, src)) => out.push((buf[..len].to_vec(), src)),
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => break,
-            Err(_) => continue,
+            Err(_) => {}
         }
     }
 }
@@ -1139,7 +1139,7 @@ fn send_datagram(
     }
 }
 
-fn seal_relay_packet<'a>(relay_key: Option<[u8; 32]>, pkt: &'a [u8]) -> Cow<'a, [u8]> {
+fn seal_relay_packet(relay_key: Option<[u8; 32]>, pkt: &[u8]) -> Cow<'_, [u8]> {
     match relay_key {
         Some(key) => Cow::Owned(relay_seal(&key, pkt)),
         None => Cow::Borrowed(pkt),
@@ -1151,6 +1151,7 @@ fn open_relay_packet(
     configured_relay: SocketAddr,
     src: SocketAddr,
     mut pkt: Vec<u8>,
+    direct_peers: &HashMap<u16, SocketAddr>,
 ) -> Option<Vec<u8>> {
     match relay_key {
         Some(key) if src == configured_relay => {
@@ -1158,7 +1159,13 @@ fn open_relay_packet(
             pkt.truncate(len);
             Some(pkt)
         }
-        _ => Some(pkt),
+        Some(key) if direct_peers.values().any(|&dst| dst == src) => {
+            let len = relay_open_in_place(&key, &mut pkt)?;
+            pkt.truncate(len);
+            Some(pkt)
+        }
+        None => Some(pkt),
+        _ => None,
     }
 }
 
@@ -1260,20 +1267,24 @@ fn decode_org_rejoin_meta(payload: &[u8]) -> Option<([u8; 8], [u8; ORG_REJOIN_SE
 
 fn is_slot_leader(rt: &ActiveRuntime) -> bool {
     rt.pending_guest_pake.is_none()
-        && !rt
+        && rt
             .remote_order
             .first()
-            .is_some_and(|&id| id < rt.session.local_sender_id)
+            .is_none_or(|&id| id >= rt.session.local_sender_id)
 }
 
-fn request_keyframes(rt: &mut ActiveRuntime) {
-    rt.cam_encode_worker.request_keyframe();
+fn request_screen_keyframes(rt: &mut ActiveRuntime) {
     if let Some(ref scr_enc) = rt.screen_encode_worker {
         scr_enc.request_keyframe();
     }
     if let Some(ref scr) = rt.screen {
         scr.request_refresh();
     }
+}
+
+fn request_keyframes(rt: &mut ActiveRuntime) {
+    rt.cam_encode_worker.request_keyframe();
+    request_screen_keyframes(rt);
 }
 
 fn maybe_force_keyframe(rt: &mut ActiveRuntime, now: Instant) {
@@ -1293,8 +1304,7 @@ fn request_peer_keyframe(
     let can_send = rt
         .remote_last_pli
         .get(&(peer_id, stream_kind))
-        .map(|&t| now.duration_since(t) >= min_interval)
-        .unwrap_or(true);
+        .is_none_or(|&t| now.duration_since(t) >= min_interval);
     if can_send {
         rt.remote_last_pli.insert((peer_id, stream_kind), now);
         rt.pli_seq = rt.pli_seq.wrapping_add(1);
@@ -1629,7 +1639,7 @@ fn choose_equal_grid(n: usize, stage_w: f32, stage_h: f32) -> Option<(usize, usi
     for cols in 1..=n {
         let rows = n.div_ceil(cols);
         if let Some((_, _, area)) = grid_cell(n, cols, stage_w, stage_h)
-            && best.map(|b| area > b.2).unwrap_or(true)
+            && best.is_none_or(|b| area > b.2)
         {
             best = Some((cols, rows, area));
         }
@@ -1669,13 +1679,12 @@ fn make_remote_person_tile(rt: &ActiveRuntime, peer_id: u16, now: Instant) -> Pa
         && rt
             .remote_speaking_until
             .get(&peer_id)
-            .map(|&until| now < until)
-            .unwrap_or(false);
+            .is_some_and(|&until| now < until);
     let img = rt
         .remote_cam_images
         .get(&peer_id)
-        .cloned()
-        .filter(|_| cam_flag);
+        .filter(|_| cam_flag)
+        .cloned();
     let show_video = img.is_some();
     let initial = name_initial(&name, false);
     ParticipantTile {
@@ -1699,7 +1708,7 @@ fn make_local_person_tile(
     local_muted: bool,
     cam_on: bool,
 ) -> ParticipantTile {
-    let frame = rt.local_cam_frame.clone().filter(|_| cam_on);
+    let frame = rt.local_cam_frame.as_ref().filter(|_| cam_on).cloned();
     let show_video = frame.is_some();
     let initial = name_initial(local_name, true);
     ParticipantTile {
@@ -1741,8 +1750,7 @@ fn make_remote_screen_tile(rt: &ActiveRuntime, peer_id: u16, now: Instant) -> Pa
     let audio_playing = rt
         .remote_screen_audio_until
         .get(&peer_id)
-        .map(|&u| now < u)
-        .unwrap_or(false);
+        .is_some_and(|&u| now < u);
     ParticipantTile {
         peer_id: SCREEN_TILE_PEER_ID,
         frame: img.unwrap_or_default(),
@@ -1776,6 +1784,16 @@ fn sync_layout_models(
         .find(|id| *rt.remote_screen_on.get(id).unwrap_or(&false));
 
     let has_screen = sharing || remote_screen_peer.is_some();
+
+    let show_stage = |main: ParticipantTile, deck: Vec<ParticipantTile>| {
+        ui.set_stage_mode(true);
+        ui.set_gallery_scrollable(false);
+        ui.set_main_tile(main);
+        sync_vec_model(deck_model, &deck);
+        if grid_model.row_count() > 0 {
+            sync_vec_model(grid_model, &[]);
+        }
+    };
 
     let pinned_valid = rt.pinned_peer.and_then(|p| {
         if p == SCREEN_TILE_PEER_ID && has_screen {
@@ -1839,13 +1857,7 @@ fn sync_layout_models(
             _ => (screen_tile, all_people),
         };
 
-        ui.set_stage_mode(true);
-        ui.set_gallery_scrollable(false);
-        ui.set_main_tile(main);
-        sync_vec_model(deck_model, &deck);
-        if grid_model.row_count() > 0 {
-            sync_vec_model(grid_model, &[]);
-        }
+        show_stage(main, deck);
         return;
     }
 
@@ -1940,9 +1952,7 @@ fn sync_layout_models(
                 .and_then(|id| rt.remote_last_spoke.get(&id).copied());
             let local_recent = local_speaking
                 || (now.duration_since(rt.local_last_spoke) < Duration::from_millis(1800)
-                    && recent_remote_t
-                        .map(|rt_t| rt.local_last_spoke > rt_t)
-                        .unwrap_or(true));
+                    && recent_remote_t.is_none_or(|rt_t| rt.local_last_spoke > rt_t));
 
             if local_recent {
                 (local_tile, 0)
@@ -1972,14 +1982,40 @@ fn sync_layout_models(
             Vec::new()
         };
 
-        ui.set_stage_mode(true);
-        ui.set_gallery_scrollable(false);
-        ui.set_main_tile(main);
-        sync_vec_model(deck_model, &deck);
-        if grid_model.row_count() > 0 {
-            sync_vec_model(grid_model, &[]);
-        }
+        show_stage(main, deck);
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn refresh_layout(
+    rt: &mut ActiveRuntime,
+    ui: &AppWindow,
+    grid_model: &Rc<VecModel<ParticipantTile>>,
+    deck_model: &Rc<VecModel<ParticipantTile>>,
+    local_name: &str,
+    mic_flag: &AtomicBool,
+    cam_flag: &AtomicBool,
+    scr_flag: &AtomicBool,
+    now: Instant,
+) {
+    let is_muted = mic_flag.load(Ordering::Relaxed);
+    let local_speaking = !is_muted && now < rt.local_speaking_until;
+    let cam_on = cam_flag.load(Ordering::Relaxed);
+    let sharing = scr_flag.load(Ordering::Relaxed);
+    sync_layout_models(
+        rt,
+        ui,
+        grid_model,
+        deck_model,
+        local_name,
+        local_speaking,
+        is_muted,
+        cam_on,
+        sharing,
+        now,
+    );
+    rt.ui_dirty = false;
+    rt.last_ui_sync = now;
 }
 
 fn stop_screen_share(
@@ -2066,6 +2102,35 @@ fn reset_ui_to_lobby(
     sync_pin_boxes(ui, "");
     ui.set_status_is_error(is_error);
     ui.set_status_banner(banner.into());
+}
+
+fn new_call_encoders() -> Option<(
+    OpusVoiceEncoder,
+    VideoEncodeWorker,
+    VideoProfile,
+    VideoProfile,
+)> {
+    let initial_profile = VideoProfile::high_1to1();
+    let initial_screen_profile = VideoProfile::screen_high();
+    let opus_enc = OpusVoiceEncoder::new(32_000).ok()?;
+    let cam_encode_worker = VideoEncodeWorker::start(initial_profile).ok()?;
+    Some((
+        opus_enc,
+        cam_encode_worker,
+        initial_profile,
+        initial_screen_profile,
+    ))
+}
+
+fn new_relay_link(
+    relay_addr: SocketAddr,
+    sender_id: u16,
+    relay_key: Option<[u8; 32]>,
+) -> RefCell<RelayLink> {
+    RefCell::new(match relay_key {
+        Some(key) => RelayLink::new_with_key(relay_addr, sender_id, key),
+        None => RelayLink::new(relay_addr, sender_id),
+    })
 }
 
 pub fn run() -> Result<(), slint::PlatformError> {
@@ -2201,13 +2266,13 @@ pub fn run() -> Result<(), slint::PlatformError> {
             let ui_weak = ui_weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_weak.upgrade() {
-                    let code = if !ui.get_mutual_pin().is_empty() {
-                        ui.get_mutual_pin()
-                    } else {
+                    let code = if ui.get_mutual_pin().is_empty() {
                         ui.get_initial_pin()
+                    } else {
+                        ui.get_mutual_pin()
                     };
                     let url = share::generate_share_url(&code);
-                    let _ = share::share("hush meeting", &format!("Join my hush meeting: {}", url));
+                    let _ = share::share("hush meeting", &format!("Join my hush meeting: {url}"));
                 }
             });
         });
@@ -2344,12 +2409,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 return;
             };
             let lan_socket = bind_lan_discovery_udp().ok();
-            let Ok(opus_enc) = OpusVoiceEncoder::new(32_000) else {
-                return;
-            };
-            let initial_profile = VideoProfile::high_1to1();
-            let initial_screen_profile = VideoProfile::screen_high();
-            let Ok(cam_encode_worker) = VideoEncodeWorker::start(initial_profile) else {
+            let Some((opus_enc, cam_encode_worker, initial_profile, initial_screen_profile)) =
+                new_call_encoders()
+            else {
                 return;
             };
             let Ok(fresh_pin) = PinCode::generate() else {
@@ -2379,10 +2441,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                     return;
                 }
             };
-            let relay_link = RefCell::new(match &relay_key {
-                Some(key) => RelayLink::new_with_key(relay_addr, sender_id, *key),
-                None => RelayLink::new(relay_addr, sender_id),
-            });
+            let relay_link = new_relay_link(relay_addr, sender_id, relay_key);
 
             if v3.create_group().is_err() {
                 return;
@@ -2488,12 +2547,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 ui.set_status_banner("Unable to open network socket".into());
                 return;
             };
-            let Ok(opus_enc) = OpusVoiceEncoder::new(32_000) else {
-                return;
-            };
-            let initial_profile = VideoProfile::high_1to1();
-            let initial_screen_profile = VideoProfile::screen_high();
-            let Ok(cam_encode_worker) = VideoEncodeWorker::start(initial_profile) else {
+            let Some((opus_enc, cam_encode_worker, initial_profile, initial_screen_profile)) =
+                new_call_encoders()
+            else {
                 return;
             };
             let dev_key = profile_ref.borrow().device_key;
@@ -2541,10 +2597,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                     return;
                 }
             };
-            let relay_link = RefCell::new(match &relay_key {
-                Some(key) => RelayLink::new_with_key(relay_addr, sender_id, *key),
-                None => RelayLink::new(relay_addr, sender_id),
-            });
+            let relay_link = new_relay_link(relay_addr, sender_id, relay_key);
             send_join_everywhere(&socket, &relay_link, &join_msg);
 
             mic_flag.store(false, Ordering::Relaxed);
@@ -2637,25 +2690,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 };
                 ui.set_view_mode_label(label.into());
                 let now = Instant::now();
-                let is_muted = mic_flag.load(Ordering::Relaxed);
-                let local_speaking = !is_muted && now < rt.local_speaking_until;
-                let cam_on = cam_flag.load(Ordering::Relaxed);
-                let sharing = scr_flag.load(Ordering::Relaxed);
-                let local_name = profile_ref.borrow().name.clone();
-                sync_layout_models(
-                    rt,
-                    &ui,
-                    &grid_ref,
-                    &deck_ref,
-                    &local_name,
-                    local_speaking,
-                    is_muted,
-                    cam_on,
-                    sharing,
-                    now,
+                let p = profile_ref.borrow();
+                refresh_layout(
+                    rt, &ui, &grid_ref, &deck_ref, &p.name, &mic_flag, &cam_flag, &scr_flag, now,
                 );
-                rt.ui_dirty = false;
-                rt.last_ui_sync = now;
             }
         });
     }
@@ -2681,25 +2719,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
                     ui.set_view_mode_label("Auto".into());
                 }
                 let now = Instant::now();
-                let is_muted = mic_flag.load(Ordering::Relaxed);
-                let local_speaking = !is_muted && now < rt.local_speaking_until;
-                let cam_on = cam_flag.load(Ordering::Relaxed);
-                let sharing = scr_flag.load(Ordering::Relaxed);
-                let local_name = profile_ref.borrow().name.clone();
-                sync_layout_models(
-                    rt,
-                    &ui,
-                    &grid_ref,
-                    &deck_ref,
-                    &local_name,
-                    local_speaking,
-                    is_muted,
-                    cam_on,
-                    sharing,
-                    now,
+                let p = profile_ref.borrow();
+                refresh_layout(
+                    rt, &ui, &grid_ref, &deck_ref, &p.name, &mic_flag, &cam_flag, &scr_flag, now,
                 );
-                rt.ui_dirty = false;
-                rt.last_ui_sync = now;
             }
         });
     }
@@ -3016,8 +3039,13 @@ pub fn run() -> Result<(), slint::PlatformError> {
 
             rt.control_reassembler.expire(now);
             for (pkt, src) in incoming.drain(..) {
-                let Some(pkt) = open_relay_packet(rt.relay_key, rt.configured_relay, src, pkt)
-                else {
+                let Some(pkt) = open_relay_packet(
+                    rt.relay_key,
+                    rt.configured_relay,
+                    src,
+                    pkt,
+                    &rt.direct_peers,
+                ) else {
                     continue;
                 };
                 if abort_message.is_some() {
@@ -3129,8 +3157,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                                         let was_speaking = rt
                                             .remote_speaking_until
                                             .get(&hdr.sender_id)
-                                            .map(|&u| now < u)
-                                            .unwrap_or(false);
+                                            .is_some_and(|&u| now < u);
                                         rt.remote_speaking_until
                                             .insert(hdr.sender_id, now + REMOTE_SPEAK_HOLD);
                                         rt.remote_last_spoke.insert(hdr.sender_id, now);
@@ -3158,8 +3185,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                                 let was_live = rt
                                     .remote_screen_audio_until
                                     .get(&hdr.sender_id)
-                                    .map(|&u| now < u)
-                                    .unwrap_or(false);
+                                    .is_some_and(|&u| now < u);
                                 rt.remote_screen_audio_until
                                     .insert(hdr.sender_id, now + SCREEN_AUDIO_HOLD);
                                 if !was_live {
@@ -3218,14 +3244,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                     } else if hdr.media_kind == 8 {
                         match plain.first().copied() {
                             Some(1) => rt.cam_encode_worker.request_keyframe(),
-                            Some(7) => {
-                                if let Some(ref scr_enc) = rt.screen_encode_worker {
-                                    scr_enc.request_keyframe();
-                                }
-                                if let Some(ref scr) = rt.screen {
-                                    scr.request_refresh();
-                                }
-                            }
+                            Some(7) => request_screen_keyframes(rt),
                             _ => {
                                 rt.cam_encode_worker.request_keyframe();
                                 if let Some(ref scr_enc) = rt.screen_encode_worker {
@@ -3277,11 +3296,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
                         let prev_cam = *rt.remote_cam_on.get(&hdr.sender_id).unwrap_or(&false);
                         let prev_scr = *rt.remote_screen_on.get(&hdr.sender_id).unwrap_or(&false);
                         let prev_muted = *rt.remote_muted.get(&hdr.sender_id).unwrap_or(&false);
-                        let prev_name = rt
+                        let prev_name_changed = rt
                             .remote_names
                             .get(&hdr.sender_id)
-                            .cloned()
-                            .unwrap_or_default();
+                            .map_or(!peer_name.is_empty(), |name| name != &peer_name);
 
                         if !peer_cam_on && prev_cam {
                             rt.remote_cam_images.remove(&hdr.sender_id);
@@ -3309,7 +3327,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                         if prev_cam != peer_cam_on
                             || prev_scr != peer_screen_on
                             || prev_muted != peer_muted
-                            || prev_name != peer_name
+                            || prev_name_changed
                         {
                             rt.ui_dirty = true;
                         }
@@ -3375,11 +3393,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
                     for index in 0..rt.remote_order.len() {
                         let peer_id = rt.remote_order[index];
                         if *rt.remote_cam_on.get(&peer_id).unwrap_or(&false) {
-                            let missing_or_stale = rt
-                                .remote_cam_last_frame
-                                .get(&peer_id)
-                                .map(|&t| now.duration_since(t) > Duration::from_millis(900))
-                                .unwrap_or(true);
+                            let missing_or_stale =
+                                rt.remote_cam_last_frame.get(&peer_id).is_none_or(|&t| {
+                                    now.duration_since(t) > Duration::from_millis(900)
+                                });
                             if missing_or_stale {
                                 request_peer_keyframe(
                                     rt,
@@ -3391,11 +3408,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
                             }
                         }
                         if *rt.remote_screen_on.get(&peer_id).unwrap_or(&false) {
-                            let missing_or_stale = rt
-                                .remote_screen_last_frame
-                                .get(&peer_id)
-                                .map(|&t| now.duration_since(t) > Duration::from_millis(3_000))
-                                .unwrap_or(true);
+                            let missing_or_stale =
+                                rt.remote_screen_last_frame.get(&peer_id).is_none_or(|&t| {
+                                    now.duration_since(t) > Duration::from_millis(3_000)
+                                });
                             if missing_or_stale {
                                 request_peer_keyframe(
                                     rt,
@@ -3409,12 +3425,11 @@ pub fn run() -> Result<(), slint::PlatformError> {
                     }
                 }
 
-                for (&peer_id, tracker) in rt.session.speakers.iter_mut() {
+                for (&peer_id, tracker) in &mut rt.session.speakers {
                     let silent_for = rt
                         .remote_audio_last_rx
                         .get(&peer_id)
-                        .map(|&t| now.duration_since(t))
-                        .unwrap_or(Duration::from_secs(1));
+                        .map_or(Duration::from_secs(1), |&t| now.duration_since(t));
                     if silent_for > Duration::from_millis(120) {
                         let _ = tracker.update_20ms(0.0, 0.012);
                     }
@@ -3453,8 +3468,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                     let scr_ema = rt
                         .screen_encode_worker
                         .as_ref()
-                        .map(|w| w.ema_encode_ms())
-                        .unwrap_or(0.0);
+                        .map_or(0.0, VideoEncodeWorker::ema_encode_ms);
                     let ema_ms = cam_ema.max(scr_ema);
 
                     let next_thermal = if ema_ms > 46.0 {
@@ -3642,7 +3656,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                     }
                 }
 
-                if sharing && rt.screen.as_ref().map(|s| s.is_ended()).unwrap_or(false) {
+                if sharing && rt.screen.as_ref().is_some_and(ScreenCapture::is_ended) {
                     let p = profile_ref.borrow();
                     stop_screen_share(rt, &ui, &scr_flag, is_muted, cam_on, &p, now);
                     sharing = false;
@@ -3654,7 +3668,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                     } else {
                         rt.active_profile
                     };
-                    if let Some(frame) = rt.camera.as_ref().and_then(|c| c.take_latest()) {
+                    if let Some(frame) = rt.camera.as_ref().and_then(CameraCapture::take_latest) {
                         let should_encode = rt.session.second_pin().is_some() && !audio_only;
                         rt.cam_encode_worker.submit(
                             frame,
@@ -3675,7 +3689,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
 
                 if sharing {
                     if let Some(ref scr_enc) = rt.screen_encode_worker {
-                        if let Some(frame) = rt.screen.as_ref().and_then(|s| s.take_latest()) {
+                        if let Some(frame) = rt.screen.as_ref().and_then(ScreenCapture::take_latest)
+                        {
                             let should_encode = rt.session.second_pin().is_some() && !audio_only;
                             scr_enc.submit(
                                 frame,
@@ -3746,19 +3761,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
 
                 if rt.ui_dirty || now.duration_since(rt.last_ui_sync) >= Duration::from_millis(120)
                 {
-                    rt.ui_dirty = false;
-                    rt.last_ui_sync = now;
-                    let local_name = profile_ref.borrow().name.clone();
-                    sync_layout_models(
-                        rt,
-                        &ui,
-                        &grid_ref,
-                        &deck_ref,
-                        &local_name,
-                        local_speaking,
-                        is_muted,
-                        cam_on,
-                        sharing,
+                    let p = profile_ref.borrow();
+                    refresh_layout(
+                        rt, &ui, &grid_ref, &deck_ref, &p.name, &mic_flag, &cam_flag, &scr_flag,
                         now,
                     );
                 }
@@ -4083,15 +4088,13 @@ fn handle_incoming_control(
             }
             let responder = pending.responder.take()?;
             let mut rng = OsEntropy;
-            match cpace_oquake_confirm(&DST_CPACEOQUAKE_P384_1024, &responder, &payload, &mut rng) {
-                Ok((key, _)) => {
-                    pending.pake_key = Some(SessionKey::from_bytes(*key.as_bytes()));
-                }
-                Err(_) => {
-                    pending.responder = Some(responder);
-                    return None;
-                }
-            }
+            let Ok((key, _)) =
+                cpace_oquake_confirm(&DST_CPACEOQUAKE_P384_1024, &responder, &payload, &mut rng)
+            else {
+                pending.responder = Some(responder);
+                return None;
+            };
+            pending.pake_key = Some(SessionKey::from_bytes(*key.as_bytes()));
             let early = pending.early_package.take();
             if early.is_some() && pending.pake_key.is_some() {
                 let pending = rt.pending_host_pakes.remove(&sender_id)?;
@@ -4162,7 +4165,7 @@ fn handle_incoming_control(
             {
                 return Some("Meeting ended".to_string());
             }
-            let Some(pake_key) = pending.pake_key.clone() else {
+            let Some(pake_key) = pending.pake_key else {
                 return Some("Meeting ended".to_string());
             };
             let Ok(welcome) = open_welcome(&pake_key, &slot_id, sender_id, &payload) else {
@@ -4512,22 +4515,26 @@ mod tests {
 
     #[test]
     fn only_relay_packets_are_opened_when_keyed() {
+        use std::collections::HashMap;
         let key = [0x42u8; 32];
         let relay: SocketAddr = "127.0.0.1:3478".parse().unwrap();
         let direct: SocketAddr = "192.0.2.10:4000".parse().unwrap();
         let plaintext = b"media";
         let sealed = relay_seal(&key, plaintext);
+        let mut peers = HashMap::new();
+        peers.insert(1, direct);
+        let sealed2 = sealed.clone();
         assert_eq!(
-            open_relay_packet(Some(key), relay, relay, sealed).as_deref(),
+            open_relay_packet(Some(key), relay, relay, sealed, &peers).as_deref(),
             Some(&plaintext[..])
         );
         assert_eq!(
-            open_relay_packet(Some(key), relay, direct, plaintext.to_vec()).as_deref(),
+            open_relay_packet(Some(key), relay, direct, sealed2, &peers).as_deref(),
             Some(&plaintext[..])
         );
-        assert!(open_relay_packet(Some(key), relay, relay, plaintext.to_vec()).is_none());
+        assert!(open_relay_packet(Some(key), relay, relay, plaintext.to_vec(), &peers).is_none());
         assert_eq!(
-            open_relay_packet(None, relay, relay, plaintext.to_vec()).as_deref(),
+            open_relay_packet(None, relay, relay, plaintext.to_vec(), &peers).as_deref(),
             Some(&plaintext[..])
         );
     }

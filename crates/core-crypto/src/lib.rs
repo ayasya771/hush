@@ -148,9 +148,7 @@ pub fn compute_slot_id(pin: &PinCode) -> [u8; 8] {
     hasher.update(b"hush-slot-nameplate-p384");
     hasher.update(&pin.as_str().as_bytes()[..PIN_NAMEPLATE_LEN]);
     let digest = hasher.finalize();
-    let mut slot = [0u8; 8];
-    slot.copy_from_slice(&digest[..8]);
-    slot
+    digest[..8].try_into().unwrap()
 }
 
 pub fn derive_organizer_rejoin(
@@ -164,8 +162,7 @@ pub fn derive_organizer_rejoin(
             initial_pin.as_str().as_bytes(),
         ],
     );
-    let mut slot = [0u8; 8];
-    slot.copy_from_slice(&slot_mac[..8]);
+    let slot = slot_mac[..8].try_into().unwrap();
 
     let secret = hmac_sha384(
         device_key,
@@ -182,9 +179,7 @@ pub fn derive_room_peer_tag(device_key: &[u8; 32], room_id: u32) -> [u8; 8] {
         device_key,
         &[b"hush-room-peer-tag-p384", &room_id.to_be_bytes()],
     );
-    let mut tag = [0u8; 8];
-    tag.copy_from_slice(&mac[..8]);
-    tag
+    mac[..8].try_into().unwrap()
 }
 
 pub(crate) fn format_security_code(bytes: &[u8; 32]) -> (String, String) {
@@ -437,7 +432,7 @@ pub struct AttemptGuard {
 
 impl AttemptGuard {
     pub fn new() -> Self {
-        Self { failures: 0 }
+        Self::default()
     }
 
     pub fn check(&self) -> Result<(), CryptoError> {

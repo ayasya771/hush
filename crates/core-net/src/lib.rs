@@ -21,6 +21,18 @@ pub(crate) fn read_array<const N: usize>(buf: &[u8], offset: usize) -> [u8; N] {
     out
 }
 
+pub(crate) fn read_u16(buf: &[u8], offset: usize) -> u16 {
+    u16::from_be_bytes(read_array(buf, offset))
+}
+
+pub(crate) fn read_u32(buf: &[u8], offset: usize) -> u32 {
+    u32::from_be_bytes(read_array(buf, offset))
+}
+
+pub(crate) fn read_u64(buf: &[u8], offset: usize) -> u64 {
+    u64::from_be_bytes(read_array(buf, offset))
+}
+
 pub const TURN_FALLBACK_TIMEOUT: Duration = Duration::from_millis(800);
 pub const SECOND_PIN_ROTATION_INTERVAL: Duration = Duration::from_secs(600);
 pub const TELEMETRY_INTERVAL: Duration = Duration::from_millis(250);
@@ -156,11 +168,11 @@ impl ReceiverTelemetry {
             return Err(NetError::InvalidTelemetry);
         }
         Ok(Self {
-            highest_seq: u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]),
-            packet_loss_bps: u16::from_be_bytes([buf[4], buf[5]]),
-            jitter_ms: u16::from_be_bytes([buf[6], buf[7]]),
-            estimated_goodput_kbps: u32::from_be_bytes([buf[8], buf[9], buf[10], buf[11]]),
-            flags: u16::from_be_bytes([buf[12], buf[13]]),
+            highest_seq: read_u32(buf, 0),
+            packet_loss_bps: read_u16(buf, 4),
+            jitter_ms: read_u16(buf, 6),
+            estimated_goodput_kbps: read_u32(buf, 8),
+            flags: read_u16(buf, 12),
         })
     }
 }
@@ -304,7 +316,7 @@ impl RxLinkMonitor {
         let loss_bps = (lost * 10_000)
             .checked_div(total_exp)
             .map_or(10_000, |v| v.min(10_000)) as u16;
-        let flags = if self.video_observed { 1 } else { 0 };
+        let flags = u16::from(self.video_observed);
 
         self.window_start = now;
         self.rx_wire_bytes = 0;
@@ -592,10 +604,11 @@ pub struct TwoLanePriorityQueue {
 
 impl TwoLanePriorityQueue {
     pub fn new(max_video_packets: usize) -> Self {
+        let max_video_packets = max_video_packets.max(64);
         Self {
             audio_lane: VecDeque::with_capacity(32),
-            video_lane: VecDeque::with_capacity(max_video_packets.max(64)),
-            max_video_packets: max_video_packets.max(64),
+            video_lane: VecDeque::with_capacity(max_video_packets),
+            max_video_packets,
         }
     }
 
@@ -956,8 +969,8 @@ impl ControlSignal {
         match buf[4] {
             1 if buf.len() >= 19 => {
                 let slot_id = read_array(buf, 5);
-                let room_id = u32::from_be_bytes([buf[13], buf[14], buf[15], buf[16]]);
-                let sender_id = u16::from_be_bytes([buf[17], buf[18]]);
+                let room_id = read_u32(buf, 13);
+                let sender_id = read_u16(buf, 17);
                 let version = buf.get(19).copied().unwrap_or(LEGACY_PROTOCOL_VERSION);
                 Ok(Self::RegisterSlot {
                     slot_id,
@@ -969,7 +982,7 @@ impl ControlSignal {
             2 | 3 if buf.len() >= 15 + SPAKE2_SHARE_LEN => {
                 let slot_id = read_array(buf, 5);
                 let spake2_share = read_array(buf, 15);
-                let sender_id = u16::from_be_bytes([buf[13], buf[14]]);
+                let sender_id = read_u16(buf, 13);
                 if buf[4] == 2 {
                     let version = buf
                         .get(15 + SPAKE2_SHARE_LEN)
@@ -992,7 +1005,7 @@ impl ControlSignal {
             4 if buf.len() >= 15 + CONFIRM_MAC_LEN => {
                 let slot_id = read_array(buf, 5);
                 let mac = read_array(buf, 15);
-                let sender_id = u16::from_be_bytes([buf[13], buf[14]]);
+                let sender_id = read_u16(buf, 13);
                 Ok(Self::KeyConfirm {
                     slot_id,
                     sender_id,
@@ -1009,8 +1022,8 @@ impl ControlSignal {
                 })
             }
             7 | 8 if buf.len() >= 11 => {
-                let room_id = u32::from_be_bytes([buf[5], buf[6], buf[7], buf[8]]);
-                let sender_id = u16::from_be_bytes([buf[9], buf[10]]);
+                let room_id = read_u32(buf, 5);
+                let sender_id = read_u16(buf, 9);
                 Ok(if buf[4] == 7 {
                     Self::PunchProbe { room_id, sender_id }
                 } else {
@@ -1019,13 +1032,11 @@ impl ControlSignal {
             }
             9 if buf.len() >= 31 + CONFIRM_MAC_LEN + WRAPPED_KEY_LEN => {
                 let slot_id = read_array(buf, 5);
-                let target_sender_id = u16::from_be_bytes([buf[13], buf[14]]);
-                let host_sender_id = u16::from_be_bytes([buf[15], buf[16]]);
-                let room_id = u32::from_be_bytes([buf[17], buf[18], buf[19], buf[20]]);
-                let epoch = u64::from_be_bytes([
-                    buf[21], buf[22], buf[23], buf[24], buf[25], buf[26], buf[27], buf[28],
-                ]);
-                let participant_count = u16::from_be_bytes([buf[29], buf[30]]);
+                let target_sender_id = read_u16(buf, 13);
+                let host_sender_id = read_u16(buf, 15);
+                let room_id = read_u32(buf, 17);
+                let epoch = read_u64(buf, 21);
+                let participant_count = read_u16(buf, 29);
                 let host_mac = read_array(buf, 31);
                 let wrapped_room_key = read_array(buf, 31 + CONFIRM_MAC_LEN);
                 Ok(Self::HostConfirm {
@@ -1041,12 +1052,12 @@ impl ControlSignal {
             }
             11 if buf.len() >= 15 => {
                 let slot_id = read_array(buf, 5);
-                let sender_id = u16::from_be_bytes([buf[13], buf[14]]);
+                let sender_id = read_u16(buf, 13);
                 Ok(Self::AuthFailed { slot_id, sender_id })
             }
             16 if buf.len() >= 16 => {
                 let slot_id = read_array(buf, 5);
-                let sender_id = u16::from_be_bytes([buf[13], buf[14]]);
+                let sender_id = read_u16(buf, 13);
                 Ok(Self::UpdateNeeded {
                     slot_id,
                     sender_id,

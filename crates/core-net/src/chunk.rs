@@ -52,6 +52,18 @@ fn part_len(total_len: usize, count: usize, index: usize) -> usize {
     }
 }
 
+fn chunk_shape_ok(total_len: u16, count: u8, index: u8, payload_len: usize) -> bool {
+    let total = usize::from(total_len);
+    let count = usize::from(count);
+    let index = usize::from(index);
+    total > 0
+        && total <= MAX_MESSAGE_BYTES
+        && (1..=MAX_CHUNKS).contains(&count)
+        && count == chunk_count(total)
+        && index < count
+        && payload_len == part_len(total, count, index)
+}
+
 fn encode_header(
     out: &mut Vec<u8>,
     route: Route,
@@ -92,14 +104,8 @@ pub fn split_message(
     let base = message.len().div_ceil(count);
     let cookie_bytes = if cookie.is_some() { COOKIE_LEN } else { 0 };
     let mut datagrams = Vec::with_capacity(count);
-    let mut offset = 0;
-    for index in 0..count {
-        let len = if index + 1 < count {
-            base
-        } else {
-            message.len() - base * (count - 1)
-        };
-        let mut datagram = Vec::with_capacity(CHUNK_HEADER_BYTES + cookie_bytes + len);
+    for (index, part) in message.chunks(base).enumerate() {
+        let mut datagram = Vec::with_capacity(CHUNK_HEADER_BYTES + cookie_bytes + part.len());
         encode_header(
             &mut datagram,
             route,
@@ -109,24 +115,15 @@ pub fn split_message(
             message.len() as u16,
             cookie.as_ref(),
         );
-        datagram.extend_from_slice(&message[offset..offset + len]);
+        datagram.extend_from_slice(part);
         datagrams.push(datagram);
-        offset += len;
     }
     Ok(datagrams)
 }
 
 impl Chunk {
     pub fn is_well_formed(&self) -> bool {
-        let total = usize::from(self.total_len);
-        let count = usize::from(self.count);
-        let index = usize::from(self.index);
-        total > 0
-            && total <= MAX_MESSAGE_BYTES
-            && (1..=MAX_CHUNKS).contains(&count)
-            && count == chunk_count(total)
-            && index < count
-            && self.payload.len() == part_len(total, count, index)
+        chunk_shape_ok(self.total_len, self.count, self.index, self.payload.len())
     }
 
     pub fn encode(&self) -> Vec<u8> {
@@ -161,24 +158,25 @@ impl Chunk {
             ),
             _ => return Err(NetError::InvalidControlFrame),
         };
-        let chunk = Self {
+        let total_len = crate::read_u16(buf, 22);
+        let index = buf[20];
+        let count = buf[21];
+        if !chunk_shape_ok(total_len, count, index, payload.len()) {
+            return Err(NetError::InvalidControlFrame);
+        }
+        Ok(Self {
             route: Route {
                 slot_id: crate::read_array(buf, 5),
-                sender_id: u16::from_be_bytes([buf[13], buf[14]]),
+                sender_id: crate::read_u16(buf, 13),
                 kind: buf[15],
             },
-            message_id: u32::from_be_bytes([buf[16], buf[17], buf[18], buf[19]]),
-            index: buf[20],
-            count: buf[21],
-            total_len: u16::from_be_bytes([buf[22], buf[23]]),
+            message_id: crate::read_u32(buf, 16),
+            index,
+            count,
+            total_len,
             cookie,
             payload: payload.to_vec(),
-        };
-        if chunk.is_well_formed() {
-            Ok(chunk)
-        } else {
-            Err(NetError::InvalidControlFrame)
-        }
+        })
     }
 }
 
@@ -193,6 +191,7 @@ struct Pending {
     started: Instant,
     last_progress: Instant,
     total_len: u16,
+    received: usize,
     parts: Vec<Option<Vec<u8>>>,
 }
 
@@ -236,9 +235,9 @@ impl Reassembler {
     }
 
     pub fn expire(&mut self, now: Instant) {
-        let max_age = self.max_age;
-        self.pending
-            .retain(|_, pending| now.saturating_duration_since(pending.last_progress) < max_age);
+        self.pending.retain(|_, pending| {
+            now.saturating_duration_since(pending.last_progress) < self.max_age
+        });
     }
 
     pub fn accept(&mut self, source: SocketAddr, chunk: Chunk, now: Instant) -> Option<Vec<u8>> {
@@ -262,6 +261,7 @@ impl Reassembler {
                     started: now,
                     last_progress: now,
                     total_len: chunk.total_len,
+                    received: 0,
                     parts: vec![None; usize::from(chunk.count)],
                 },
             );
@@ -273,9 +273,10 @@ impl Reassembler {
         let part = &mut entry.parts[usize::from(chunk.index)];
         if part.is_none() {
             *part = Some(chunk.payload);
+            entry.received += 1;
             entry.last_progress = now;
         }
-        if entry.parts.iter().any(Option::is_none) {
+        if entry.received < entry.parts.len() {
             return None;
         }
         let done = self.pending.remove(&key)?;
@@ -323,7 +324,7 @@ pub fn wire_time(datagram_len: usize, link_bps: u32) -> Duration {
 }
 
 pub fn message_wire_time(message_len: usize, link_bps: u32) -> Duration {
-    let datagrams = message_len.div_ceil(MAX_CHUNK_PAYLOAD).max(1);
+    let datagrams = chunk_count(message_len);
     let per_datagram = CHUNK_HEADER_BYTES + COOKIE_LEN + UDP_IP_OVERHEAD_BYTES;
     bits_time(
         message_len.saturating_add(datagrams.saturating_mul(per_datagram)),
@@ -374,9 +375,7 @@ impl PacedQueue {
     pub fn pop_due(&mut self, now: Instant) -> Vec<(SocketAddr, Vec<u8>)> {
         let count = self
             .queue
-            .iter()
-            .take_while(|(send_at, _, _)| *send_at <= now)
-            .count();
+            .partition_point(|(send_at, _, _)| *send_at <= now);
         self.queue
             .drain(..count)
             .map(|(_, destination, datagram)| (destination, datagram))

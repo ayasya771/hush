@@ -41,11 +41,13 @@ jobs:
       - name: build packages (Ubuntu 24.04 container)
         env:
           TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
         run: |
           docker run --rm \
             -v "$PWD:/src" \
             -w /src \
             -e TARGET \
+            -e ARCH \
             ubuntu:24.04 bash -c '
           set -euo pipefail
           export DEBIAN_FRONTEND=noninteractive
@@ -97,10 +99,8 @@ jobs:
           esac
           export APPIMAGE_EXTRACT_AND_RUN=1
           bash scripts/build-linux-package.sh "$TARGET"
+          mv dist/linux/SHA256SUMS "dist/linux/SHA256SUMS-${ARCH}"
           '
-
-      - name: give the checksum manifest a unique release-asset name
-        run: mv dist/linux/SHA256SUMS "dist/linux/SHA256SUMS-${{ matrix.arch }}"
 
       - name: upload artifacts
         uses: actions/upload-artifact@v4

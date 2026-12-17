@@ -351,7 +351,7 @@ impl VoiceEnhancer {
 
         let mut pre = [0.0f32; FRAME_10MS_SAMPLES];
         let mut pre_sum_sq = 0.0f32;
-        for (slot, &sample) in pre.iter_mut().zip(raw.iter().take(FRAME_10MS_SAMPLES)) {
+        for (slot, &sample) in pre.iter_mut().zip(raw.iter()) {
             let s = if sample.is_finite() {
                 (sample as f64).clamp(-1.0, 1.0)
             } else {
@@ -375,11 +375,8 @@ impl VoiceEnhancer {
         let (vad, frame_rms) = if self.thermal != ThermalTier::CriticalThermal {
             let scale = 32_768.0 * used_gain;
             let inv_scale = 1.0 / scale;
-            let mut nn_in = [0.0f32; FRAME_10MS_SAMPLES];
+            let nn_in = pre.map(|src| (src * scale).clamp(-32_767.0, 32_767.0));
             let mut nn_out = [0.0f32; FRAME_10MS_SAMPLES];
-            for (dst, &src) in nn_in.iter_mut().zip(pre.iter()) {
-                *dst = (src * scale).clamp(-32_767.0, 32_767.0);
-            }
             let prob = self.rnnoise.process_frame(&mut nn_out, &nn_in);
             let dry_mix = if prob > 0.78 && pre_rms > (self.noise_floor * 5.0).max(0.008) {
                 0.10
@@ -667,7 +664,7 @@ impl LocalCameraEnhancer {
         self.smoothed_gamma = self.smoothed_gamma * 0.92 + target_gamma * 0.08;
 
         let inv_span = 1.0 / (235.0 - self.smoothed_black).max(160.0);
-        for i in 0..256 {
+        for (i, slot) in self.y_lut.iter_mut().enumerate() {
             let norm = ((i as f32 - self.smoothed_black) * inv_span).clamp(0.0, 1.0);
             let gamma_lifted = norm.powf(self.smoothed_gamma);
             let s_curve = (gamma_lifted
@@ -680,7 +677,7 @@ impl LocalCameraEnhancer {
             } else {
                 mapped
             };
-            self.y_lut[i] = final_y.clamp(16.0, 235.0) as u8;
+            *slot = final_y.clamp(16.0, 235.0) as u8;
         }
 
         let mut u_sum: i64 = 0;
@@ -699,11 +696,11 @@ impl LocalCameraEnhancer {
         self.smoothed_v_bias = self.smoothed_v_bias * 0.94 + target_v_bias * 0.06;
 
         let vibrancy = 1.06f32;
-        for i in 0..256 {
+        for (i, (u_slot, v_slot)) in self.u_lut.iter_mut().zip(self.v_lut.iter_mut()).enumerate() {
             let shifted_u = (i as f32 + self.smoothed_u_bias - 128.0) * vibrancy + 128.0;
             let shifted_v = (i as f32 + self.smoothed_v_bias - 128.0) * vibrancy + 128.0;
-            self.u_lut[i] = shifted_u.clamp(16.0, 240.0) as u8;
-            self.v_lut[i] = shifted_v.clamp(16.0, 240.0) as u8;
+            *u_slot = shifted_u.clamp(16.0, 240.0) as u8;
+            *v_slot = shifted_v.clamp(16.0, 240.0) as u8;
         }
 
         for u in &mut frame.u {
@@ -749,18 +746,22 @@ impl LocalCameraEnhancer {
             let h = frame.height;
             self.sharp_buf.clone_from(&frame.y);
             for row in 1..(h - 1) {
-                let row_off = row * w;
-                for col in 1..(w - 1) {
-                    let idx = row_off + col;
-                    let c = self.sharp_buf[idx] as i32;
-                    let avg = (self.sharp_buf[idx - 1] as i32
-                        + self.sharp_buf[idx + 1] as i32
-                        + self.sharp_buf[idx - w] as i32
-                        + self.sharp_buf[idx + w] as i32)
+                let above = &self.sharp_buf[(row - 1) * w..row * w];
+                let center = &self.sharp_buf[row * w..(row + 1) * w];
+                let below = &self.sharp_buf[(row + 1) * w..(row + 2) * w];
+                for (i, out) in frame.y[row * w + 1..(row + 1) * w - 1]
+                    .iter_mut()
+                    .enumerate()
+                {
+                    let c = center[i + 1] as i32;
+                    let avg = (center[i] as i32
+                        + center[i + 2] as i32
+                        + above[i + 1] as i32
+                        + below[i + 1] as i32)
                         >> 2;
                     let detail = (c - avg).clamp(-16, 16);
                     if detail.abs() >= 4 {
-                        frame.y[idx] = (c + (detail >> 2)).clamp(16, 235) as u8;
+                        *out = (c + (detail >> 2)).clamp(16, 235) as u8;
                     }
                 }
             }

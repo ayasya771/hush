@@ -122,16 +122,14 @@ jobs:
         run: |
           mkdir -p bundle
           cp LICENSE bundle/
-          cp target/${{ matrix.target }}/release/app-client* bundle/ 2>/dev/null || true
-          cp target/${{ matrix.target }}/release/core-relay* bundle/ 2>/dev/null || true
-          cargo tree --locked --prefix none > bundle/dependencies.txt
+          cp target/${{ matrix.target }}/release/app-client* bundle/app-client-${{ matrix.artifact }} 2>/dev/null || true
+          cp target/${{ matrix.target }}/release/core-relay* bundle/core-relay-${{ matrix.artifact }} 2>/dev/null || true
+          cargo tree --locked --prefix none > bundle/dependencies-${{ matrix.artifact }}.txt
       - name: checksums
         shell: bash
         run: |
           cd bundle
-          manifest="$RUNNER_TEMP/SHA256SUMS-${{ matrix.artifact }}"
-          sha256sum * > "$manifest" 2>/dev/null || shasum -a 256 * > "$manifest"
-          mv "$manifest" .
+          sha256sum * > "SHA256SUMS-${{ matrix.artifact }}" 2>/dev/null || shasum -a 256 * > "SHA256SUMS-${{ matrix.artifact }}"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}

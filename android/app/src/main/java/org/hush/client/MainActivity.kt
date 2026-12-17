@@ -20,6 +20,8 @@ import android.view.WindowManager
 import android.widget.Toast
 import java.io.File
 import java.net.URL
+import java.util.concurrent.Executor
+import java.util.function.Consumer
 import javax.net.ssl.HttpsURLConnection
 
 class MainActivity : NativeActivity() {
@@ -44,9 +46,7 @@ class MainActivity : NativeActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) {
-            applyImmersive()
-        }
+        if (hasFocus) applyImmersive()
     }
 
     private fun warn(message: String) {
@@ -68,15 +68,15 @@ class MainActivity : NativeActivity() {
         if (Build.VERSION.SDK_INT >= 35) {
             try {
                 val manager = getSystemService(Context.WINDOW_SERVICE)
-                val callback = java.util.function.Consumer<Int> { state ->
+                val callback = Consumer<Int> { state ->
                     if (state == 1) {
                         warn("Screen recording is blocked during a meeting.")
                     }
                 }
                 val method = manager.javaClass.getMethod(
                     "addScreenRecordingCallback",
-                    java.util.concurrent.Executor::class.java,
-                    java.util.function.Consumer::class.java
+                    Executor::class.java,
+                    Consumer::class.java
                 )
                 recordingCallback = callback
                 method.invoke(manager, mainExecutor, callback)
@@ -96,7 +96,7 @@ class MainActivity : NativeActivity() {
                     val manager = getSystemService(Context.WINDOW_SERVICE)
                     manager.javaClass.getMethod(
                         "removeScreenRecordingCallback",
-                        java.util.function.Consumer::class.java
+                        Consumer::class.java
                     ).invoke(manager, callback)
                 }
             }
@@ -131,20 +131,14 @@ class MainActivity : NativeActivity() {
     }
 
     fun requestMediaPermissions() {
-        requestPermissions(
-            arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO),
-            REQUEST_CODE
-        )
+        requestPermissions(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO), REQUEST_CODE)
     }
 
     fun clearClipboardIfMatches(values: String) {
         val manager = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         val clip = manager.primaryClip ?: return
-        if (clip.itemCount == 0) {
-            return
-        }
-        val text = clip.getItemAt(0).text?.toString() ?: return
-        if (values.split('\n').contains(text)) {
+        val text = clip.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString() ?: return
+        if (text in values.splitToSequence('\n')) {
             manager.setPrimaryClip(ClipData.newPlainText("", ""))
         }
     }
@@ -155,17 +149,13 @@ class MainActivity : NativeActivity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQUEST_CODE) {
-            reportPermissions()
-            if (!hasMediaPermissions()) {
-                showBlockedDialog()
-            }
-        }
+        if (requestCode != REQUEST_CODE) return
+        reportPermissions()
+        if (!hasMediaPermissions()) showBlockedDialog()
     }
 
-    private fun isGranted(permission: String): Boolean {
-        return checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
-    }
+    private fun isGranted(permission: String): Boolean =
+        checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
     private fun reportPermissions() {
         nativePermissions(
@@ -174,14 +164,11 @@ class MainActivity : NativeActivity() {
         )
     }
 
-    private fun hasMediaPermissions(): Boolean {
-        return isGranted(Manifest.permission.CAMERA) && isGranted(Manifest.permission.RECORD_AUDIO)
-    }
+    private fun hasMediaPermissions(): Boolean =
+        isGranted(Manifest.permission.CAMERA) && isGranted(Manifest.permission.RECORD_AUDIO)
 
     private fun showBlockedDialog() {
-        if (isFinishing || isDestroyed) {
-            return
-        }
+        if (isFinishing || isDestroyed) return
         AlertDialog.Builder(this)
             .setTitle("hush")
             .setMessage("Camera or microphone access is blocked. Open system settings to grant access.")
@@ -191,12 +178,7 @@ class MainActivity : NativeActivity() {
     }
 
     private fun openAppSettings() {
-        startActivity(
-            Intent(
-                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                Uri.parse("package:$packageName")
-            )
-        )
+        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
     }
 
     fun fetchUpdate(url: String): String? {

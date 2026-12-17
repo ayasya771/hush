@@ -128,39 +128,28 @@ fn keccak_f1600(state: &mut [u64; 25]) {
         let d3 = c2 ^ c4.rotate_left(1);
         let d4 = c3 ^ c0.rotate_left(1);
 
-        let mut row = 0;
-        while row < 25 {
-            state[row] ^= d0;
-            state[row + 1] ^= d1;
-            state[row + 2] ^= d2;
-            state[row + 3] ^= d3;
-            state[row + 4] ^= d4;
-            row += 5;
+        for row in state.as_chunks_mut::<5>().0 {
+            row[0] ^= d0;
+            row[1] ^= d1;
+            row[2] ^= d2;
+            row[3] ^= d3;
+            row[4] ^= d4;
         }
 
         let mut current = state[1];
-        let mut t = 0;
-        while t < 24 {
-            let dst = KECCAK_PI[t];
+        for (&dst, &rho) in KECCAK_PI.iter().zip(&KECCAK_RHO) {
             let temp = state[dst];
-            state[dst] = current.rotate_left(KECCAK_RHO[t]);
+            state[dst] = current.rotate_left(rho);
             current = temp;
-            t += 1;
         }
 
-        let mut row = 0;
-        while row < 25 {
-            let t0 = state[row];
-            let t1 = state[row + 1];
-            let t2 = state[row + 2];
-            let t3 = state[row + 3];
-            let t4 = state[row + 4];
-            state[row] = t0 ^ ((!t1) & t2);
-            state[row + 1] = t1 ^ ((!t2) & t3);
-            state[row + 2] = t2 ^ ((!t3) & t4);
-            state[row + 3] = t3 ^ ((!t4) & t0);
-            state[row + 4] = t4 ^ ((!t0) & t1);
-            row += 5;
+        for row in state.as_chunks_mut::<5>().0 {
+            let [t0, t1, t2, t3, t4] = *row;
+            row[0] = t0 ^ ((!t1) & t2);
+            row[1] = t1 ^ ((!t2) & t3);
+            row[2] = t2 ^ ((!t3) & t4);
+            row[3] = t3 ^ ((!t4) & t0);
+            row[4] = t4 ^ ((!t0) & t1);
         }
 
         state[0] ^= rc;
@@ -663,15 +652,14 @@ fn prf_eta2(seed: &[u8; 32], nonce: u8, out: &mut [u8; 64 * ETA1]) {
 
 fn sample_poly_cbd_2(bytes: &[u8; 128]) -> Poly {
     let mut poly = [0i16; N];
-    for i in 0..128 {
-        let b = bytes[i];
+    for (pair, &b) in poly.as_chunks_mut::<2>().0.iter_mut().zip(bytes) {
         let a0 = ((b & 1) + ((b >> 1) & 1)) as i16;
         let b0 = (((b >> 2) & 1) + ((b >> 3) & 1)) as i16;
-        poly[2 * i] = a0 - b0;
+        pair[0] = a0 - b0;
 
         let a1 = (((b >> 4) & 1) + ((b >> 5) & 1)) as i16;
         let b1 = (((b >> 6) & 1) + ((b >> 7) & 1)) as i16;
-        poly[2 * i + 1] = a1 - b1;
+        pair[1] = a1 - b1;
     }
     poly
 }
@@ -799,11 +787,7 @@ pub struct MlKem1024EncapsKey {
 
 impl MlKem1024EncapsKey {
     pub fn from_bytes(raw: &[u8]) -> Result<Self, PqError> {
-        if raw.len() != EK_BYTES {
-            return Err(PqError::InvalidLength);
-        }
-        let mut bytes = [0u8; EK_BYTES];
-        bytes.copy_from_slice(raw);
+        let bytes: [u8; EK_BYTES] = raw.try_into().map_err(|_| PqError::InvalidLength)?;
         for i in 0..K {
             validate_encoded_12(&bytes[i * 384..(i + 1) * 384])?;
         }
@@ -826,17 +810,13 @@ impl MlKem1024DecapsKey {
     }
 
     fn from_bytes_unscrubbed(raw: &[u8]) -> Result<Self, PqError> {
-        if raw.len() != DK_BYTES {
-            return Err(PqError::InvalidLength);
-        }
+        let raw: &[u8; DK_BYTES] = raw.try_into().map_err(|_| PqError::InvalidLength)?;
         let expected_h = sha3_256(&[&raw[DK_PKE_BYTES..DK_PKE_BYTES + EK_BYTES]]);
         let stored_h = &raw[DK_PKE_BYTES + EK_BYTES..DK_PKE_BYTES + EK_BYTES + 32];
         if !bool::from(expected_h.ct_eq(stored_h)) {
             return Err(PqError::InvalidDecapsulationKey);
         }
-        let mut bytes = [0u8; DK_BYTES];
-        bytes.copy_from_slice(raw);
-        Ok(Self { bytes })
+        Ok(Self { bytes: *raw })
     }
 
     pub fn as_bytes(&self) -> &[u8; DK_BYTES] {
@@ -859,12 +839,9 @@ pub struct MlKem1024Ciphertext {
 
 impl MlKem1024Ciphertext {
     pub fn from_bytes(raw: &[u8]) -> Result<Self, PqError> {
-        if raw.len() != CT_BYTES {
-            return Err(PqError::InvalidLength);
-        }
-        let mut bytes = [0u8; CT_BYTES];
-        bytes.copy_from_slice(raw);
-        Ok(Self { bytes })
+        Ok(Self {
+            bytes: raw.try_into().map_err(|_| PqError::InvalidLength)?,
+        })
     }
 
     pub fn as_bytes(&self) -> &[u8; CT_BYTES] {

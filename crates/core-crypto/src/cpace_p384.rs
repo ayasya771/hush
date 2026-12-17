@@ -21,7 +21,7 @@ const CPACE_P384_DSI: &[u8] = b"CPaceP384_XMD:SHA-384_SSWU_NU_";
 const CPACE_P384_DSI_ISK: &[u8] = b"CPaceP384_XMD:SHA-384_SSWU_NU__ISK";
 const CPACE_P384_DST: &[u8] = b"CPaceP384_XMD:SHA-384_SSWU_NU__DST";
 const HASH_BLOCK_SIZE: usize = 128;
-type TranscriptFn = fn(&[u8], &[u8], &[u8], &[u8]) -> Vec<u8>;
+type TranscriptFn = fn(&mut Sha384, &[u8], &[u8], &[u8], &[u8]);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CpaceP384Error {
@@ -216,17 +216,15 @@ fn generator_string(dsi: &[u8], prs: &[u8], ci: &[u8], sid: &[u8], s_in_bytes: u
     out
 }
 
-fn transcript_ir(ya: &[u8], ada: &[u8], yb: &[u8], adb: &[u8]) -> Vec<u8> {
-    lv_cat(&[ya, ada, yb, adb])
+fn transcript_ir(hasher: &mut Sha384, ya: &[u8], ada: &[u8], yb: &[u8], adb: &[u8]) {
+    update_lv_cat(hasher, &[ya, ada, yb, adb]);
 }
 
-fn transcript_oc(ya: &[u8], ada: &[u8], yb: &[u8], adb: &[u8]) -> Vec<u8> {
+fn transcript_oc(hasher: &mut Sha384, ya: &[u8], ada: &[u8], yb: &[u8], adb: &[u8]) {
     let (first, second) = ordered_lv_pair(ya, ada, yb, adb);
-    let mut out = Vec::with_capacity(2 + first.len() + second.len());
-    out.extend_from_slice(b"oc");
-    out.extend_from_slice(&first);
-    out.extend_from_slice(&second);
-    out
+    hasher.update(b"oc");
+    hasher.update(&first);
+    hasher.update(&second);
 }
 
 fn ordered_lv_pair(ya: &[u8], ada: &[u8], yb: &[u8], adb: &[u8]) -> (Vec<u8>, Vec<u8>) {
@@ -299,10 +297,15 @@ fn scalar_mult_vfy(
     Ok(point_to_x(&shared))
 }
 
-fn derive_isk(sid: &[u8], k: &[u8; CPACE_P384_SCALAR_BYTES], transcript: &[u8]) -> CpaceP384Secret {
+fn derive_isk(
+    sid: &[u8],
+    k: &[u8; CPACE_P384_SCALAR_BYTES],
+    transcript: TranscriptFn,
+    fields: (&[u8], &[u8], &[u8], &[u8]),
+) -> CpaceP384Secret {
     let mut hasher = Sha384::new();
     update_lv_cat(&mut hasher, &[CPACE_P384_DSI_ISK, sid, k]);
-    hasher.update(transcript);
+    transcript(&mut hasher, fields.0, fields.1, fields.2, fields.3);
     CpaceP384Secret(hasher.finalize().into())
 }
 
@@ -346,7 +349,8 @@ pub fn cpace_p384_answer<R: EntropySource>(
     let isk = derive_isk(
         sid,
         &k,
-        &transcript_ir(peer_share, peer_ad, &public_share, adb),
+        transcript_ir,
+        (peer_share, peer_ad, &public_share, adb),
     );
     Ok((state, public_share, isk))
 }
@@ -361,7 +365,8 @@ fn seal_with(
     Ok(derive_isk(
         &state.sid,
         &k,
-        &transcript(
+        transcript,
+        (
             &state.public_share,
             &state.associated_data,
             peer_share,
@@ -399,7 +404,7 @@ pub fn cpace_p384_session_id_in_order(
     adb: &[u8],
 ) -> [u8; CPACE_P384_ISK_BYTES] {
     let mut hasher = session_id_start();
-    update_lv_cat(&mut hasher, &[ya, ada, yb, adb]);
+    transcript_ir(&mut hasher, ya, ada, yb, adb);
     hasher.finalize().into()
 }
 
@@ -409,11 +414,8 @@ pub fn cpace_p384_session_id_ordered(
     yb: &[u8],
     adb: &[u8],
 ) -> [u8; CPACE_P384_ISK_BYTES] {
-    let (first, second) = ordered_lv_pair(ya, ada, yb, adb);
     let mut hasher = session_id_start();
-    hasher.update(b"oc");
-    hasher.update(&first);
-    hasher.update(&second);
+    transcript_oc(&mut hasher, ya, ada, yb, adb);
     hasher.finalize().into()
 }
 

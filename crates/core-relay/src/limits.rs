@@ -117,10 +117,9 @@ impl SourceLimiter {
             tokens: burst,
             refilled_at: now,
         });
-        let earned =
-            now.saturating_duration_since(bucket.refilled_at).as_nanos() / every.as_nanos();
-        if earned > 0 {
-            let earned = u32::try_from(earned).unwrap_or(u32::MAX);
+        let elapsed = now.saturating_duration_since(bucket.refilled_at);
+        if elapsed >= every {
+            let earned = u32::try_from(elapsed.as_nanos() / every.as_nanos()).unwrap_or(u32::MAX);
             bucket.tokens = bucket.tokens.saturating_add(earned).min(burst);
             bucket.refilled_at = if bucket.tokens == burst {
                 now

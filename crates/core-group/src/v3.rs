@@ -8,7 +8,6 @@ use core_crypto::oquake::{DST_CPACEOQUAKE_P384_1024, OquakeKey};
 use core_crypto::pq_mlkem1024::EntropySource;
 use core_crypto::{CryptoError, MediaV3Header, SessionKey, open_pake_payload, seal_pake_payload};
 use thiserror::Error;
-use zeroize::Zeroize;
 
 use crate::{GroupCryptoError, MeetingGroup, MeetingPeer};
 
@@ -122,7 +121,7 @@ impl HushMeeting {
     }
 
     pub fn member_count(&self) -> usize {
-        self.group.as_ref().map_or(0, |g| g.member_count())
+        self.group.as_ref().map_or(0, MeetingGroup::member_count)
     }
 
     pub fn member_sender_ids(&self) -> Result<Vec<u16>, HushMeetingError> {
@@ -134,7 +133,7 @@ impl HushMeeting {
     }
 
     pub fn epoch(&self) -> Option<u64> {
-        self.group.as_ref().map(|g| g.epoch())
+        self.group.as_ref().map(MeetingGroup::epoch)
     }
 
     pub fn remove_sender(&mut self, sender_id: u16) -> Result<Vec<u8>, HushMeetingError> {
@@ -331,9 +330,5 @@ impl HushGuest {
 }
 
 pub fn oquake_key_to_session_key(key: &OquakeKey) -> SessionKey {
-    let mut raw = [0u8; 32];
-    raw.copy_from_slice(key.as_bytes());
-    let out = SessionKey::from_bytes(raw);
-    raw.zeroize();
-    out
+    crate::session_key_from_array(*key.as_bytes())
 }

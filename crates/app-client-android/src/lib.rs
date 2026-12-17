@@ -36,20 +36,21 @@ mod android {
         let vm = app.vm_as_ptr() as usize;
         let activity = app.activity_as_ptr() as usize;
         app.run_on_java_main_thread(Box::new(move || {
-            run_with_activity(vm, activity, action);
+            let _ = run_with_activity(vm, activity, action);
         }));
     }
 
-    fn run_with_activity<F>(vm: usize, activity: usize, action: F)
+    fn run_with_activity<F, R>(vm: usize, activity: usize, action: F) -> Option<R>
     where
-        F: FnOnce(&mut Env, &JObject) -> jni::errors::Result<()>,
+        F: FnOnce(&mut Env, &JObject) -> jni::errors::Result<R>,
     {
         let vm = unsafe { jni::JavaVM::from_raw(vm as _) };
-        let _ = vm.attach_current_thread(|env| {
+        vm.attach_current_thread(|env| {
             let raw: jni::sys::jobject = activity as _;
             let activity = unsafe { env.as_cast_raw::<Global<JObject<'static>>>(&raw)? };
             action(env, activity.as_ref())
-        });
+        })
+        .ok()
     }
 
     fn with_worker_activity<F, R>(action: F) -> Option<R>
@@ -57,13 +58,8 @@ mod android {
         F: FnOnce(&mut Env, &JObject) -> jni::errors::Result<R>,
     {
         let app = APP.get()?;
-        let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr() as _) };
-        vm.attach_current_thread(|env| -> jni::errors::Result<R> {
-            let raw: jni::sys::jobject = app.activity_as_ptr() as _;
-            let activity = unsafe { env.as_cast_raw::<Global<JObject<'static>>>(&raw)? };
-            action(env, activity.as_ref())
-        })
-        .ok()
+        let vm = app.vm_as_ptr() as usize;
+        run_with_activity(vm, app.activity_as_ptr() as usize, action)
     }
 
     fn android_fetch(url: &str) -> Option<String> {
@@ -80,8 +76,7 @@ mod android {
             if body.is_null() {
                 return Ok(None);
             }
-            let body = env.cast_local::<JString>(body)?;
-            Ok(Some(body.try_to_string(env)?))
+            Ok(Some(env.cast_local::<JString>(body)?.try_to_string(env)?))
         })
         .flatten()
     }
@@ -110,19 +105,17 @@ mod android {
         let vm = app.vm_as_ptr() as usize;
         let activity = app.activity_as_ptr() as usize;
         app.run_on_java_main_thread(Box::new(move || {
-            let mut started = false;
-            run_with_activity(vm, activity, |env, activity| {
+            let started = run_with_activity(vm, activity, |env, activity| {
                 let path = env.new_string(&path)?;
-                started = env
-                    .call_method(
-                        activity,
-                        jni_str!("installApk"),
-                        jni_sig!("(Ljava/lang/String;)Z"),
-                        &[(&path).into()],
-                    )?
-                    .z()?;
-                Ok(())
-            });
+                env.call_method(
+                    activity,
+                    jni_str!("installApk"),
+                    jni_sig!("(Ljava/lang/String;)Z"),
+                    &[(&path).into()],
+                )?
+                .z()
+            })
+            .unwrap_or(false);
             let _ = tx.send(started);
         }));
         rx.recv().unwrap_or(false)
@@ -229,18 +222,14 @@ mod android {
             )?;
             let subject_key = env.new_string("android.intent.extra.SUBJECT")?;
             let text_key = env.new_string("android.intent.extra.TEXT")?;
-            env.call_method(
-                &intent,
-                jni_str!("putExtra"),
-                jni_sig!("(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;"),
-                &[(&subject_key).into(), (&title_j).into()],
-            )?;
-            env.call_method(
-                &intent,
-                jni_str!("putExtra"),
-                jni_sig!("(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;"),
-                &[(&text_key).into(), (&text_j).into()],
-            )?;
+            for (key, value) in [(&subject_key, &title_j), (&text_key, &text_j)] {
+                env.call_method(
+                    &intent,
+                    jni_str!("putExtra"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;"),
+                    &[key.into(), value.into()],
+                )?;
+            }
             let chooser = env
                 .call_static_method(
                     jni_str!("android/content/Intent"),

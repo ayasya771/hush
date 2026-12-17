@@ -165,7 +165,10 @@
 
     <script>
         (function() {
-            const pathCode = location.pathname.match(/\/join\/([^/]+)\/?$/)?.[1];
+            let pathCode = location.pathname.match(/\/join\/([^/]+)\/?$/)?.[1];
+            if (pathCode) {
+                try { pathCode = decodeURIComponent(pathCode); } catch {}
+            }
             const code = (new URLSearchParams(location.search).get('code') || pathCode || '').trim();
             const display = document.getElementById('codeDisplay');
             display.textContent = code.match(/.{1,6}/g)?.join(' ') || 'Invalid link';

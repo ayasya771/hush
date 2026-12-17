@@ -86,10 +86,10 @@ pub fn decode(buf: &[u8]) -> Option<HushFrame<'_>> {
         return None;
     }
     let slot_id = crate::read_array(buf, 5);
-    let room_id = u32::from_be_bytes([buf[13], buf[14], buf[15], buf[16]]);
-    let sender_id = u16::from_be_bytes([buf[17], buf[18]]);
-    let target_sender_id = u16::from_be_bytes([buf[19], buf[20]]);
-    let payload_len = usize::from(u16::from_be_bytes([buf[21], buf[22]]));
+    let room_id = crate::read_u32(buf, 13);
+    let sender_id = crate::read_u16(buf, 17);
+    let target_sender_id = crate::read_u16(buf, 19);
+    let payload_len = usize::from(crate::read_u16(buf, 21));
     if buf.len() != HUSH_FRAME_HEADER_BYTES + payload_len {
         return None;
     }

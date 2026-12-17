@@ -52,8 +52,9 @@ pub enum CaptureTarget {
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
-    let mut out: String = s.chars().take(max_chars).collect();
-    if s.chars().nth(max_chars).is_some() {
+    let mut chars = s.chars();
+    let mut out: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
         out.push_str("...");
     }
     out
@@ -590,22 +591,23 @@ impl VoicePacketUnpacker {
             }
         };
 
-        for (i, r) in red_frames.iter().take(red_count).enumerate() {
+        for (i, r) in red_frames[..red_count].iter().enumerate() {
             let offset = (red_count - i) as u32;
             let r_idx = base_idx.wrapping_sub(offset);
-            if r_idx >= cur_next && !self.pending.contains_key(&r_idx) {
-                self.pending.insert(r_idx, (r.to_vec(), true));
+            if r_idx >= cur_next {
+                self.pending
+                    .entry(r_idx)
+                    .or_insert_with(|| (r.to_vec(), true));
             }
         }
-        for (i, p) in primary_frames.iter().take(primary_count).enumerate() {
+        for (i, p) in primary_frames[..primary_count].iter().enumerate() {
             let p_idx = base_idx.wrapping_add(i as u32);
             if p_idx >= cur_next {
                 self.pending.insert(p_idx, (p.to_vec(), false));
             }
         }
         while self.pending.len() > 18 {
-            if let Some(&oldest) = self.pending.keys().next() {
-                self.pending.remove(&oldest);
+            if let Some((oldest, _)) = self.pending.pop_first() {
                 self.next_play_idx = Some(oldest.wrapping_add(1));
             }
         }
@@ -1345,15 +1347,13 @@ impl Drop for ScreenCapture {
 }
 
 fn fast_sample_hash(bytes: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let step = (bytes.len() / 2048).max(1);
-    let mut i = 0usize;
-    while i < bytes.len() {
-        h ^= bytes[i] as u64;
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-        i += step;
-    }
-    h
+    bytes
+        .iter()
+        .step_by(step)
+        .fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
+            (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3)
+        })
 }
 
 pub fn rgb8_crop_bilinear_to_yuv_i420(
@@ -1404,56 +1404,29 @@ fn rgb_crop_direct_to_yuv_i420(
     dst_w: usize,
     dst_h: usize,
 ) -> YuvI420Frame {
-    let mut y_plane = vec![0u8; dst_w * dst_h];
     let uv_w = dst_w / 2;
     let uv_h = dst_h / 2;
+    let mut y_plane = vec![0u8; dst_w * dst_h];
     let mut u_plane = vec![128u8; uv_w * uv_h];
     let mut v_plane = vec![128u8; uv_w * uv_h];
 
     for dy in 0..dst_h {
-        let src_row_px = (crop_y + dy) * src_w + crop_x;
-        let y_row = dy * dst_w;
-        for dx in 0..dst_w {
-            let idx = (src_row_px + dx) * 3;
-            let r = rgb[idx] as i32;
-            let g = rgb[idx + 1] as i32;
-            let b = rgb[idx + 2] as i32;
-            let y = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
-            y_plane[y_row + dx] = y.clamp(16, 235) as u8;
-        }
+        let row = ((crop_y + dy) * src_w + crop_x) * 3;
+        write_y_row(
+            &rgb[row..row + dst_w * 3],
+            &mut y_plane[dy * dst_w..][..dst_w],
+        );
     }
 
     for uy in 0..uv_h {
-        let row0_px = (crop_y + uy * 2) * src_w + crop_x;
-        let row1_px = row0_px + src_w;
-        let uv_row = uy * uv_w;
-        for ux in 0..uv_w {
-            let col0 = ux * 2;
-            let p00 = (row0_px + col0) * 3;
-            let p10 = p00 + 3;
-            let p01 = (row1_px + col0) * 3;
-            let p11 = p01 + 3;
-
-            let r =
-                (rgb[p00] as i32 + rgb[p10] as i32 + rgb[p01] as i32 + rgb[p11] as i32 + 2) >> 2;
-            let g = (rgb[p00 + 1] as i32
-                + rgb[p10 + 1] as i32
-                + rgb[p01 + 1] as i32
-                + rgb[p11 + 1] as i32
-                + 2)
-                >> 2;
-            let b = (rgb[p00 + 2] as i32
-                + rgb[p10 + 2] as i32
-                + rgb[p01 + 2] as i32
-                + rgb[p11 + 2] as i32
-                + 2)
-                >> 2;
-
-            let u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
-            let v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
-            u_plane[uv_row + ux] = u.clamp(16, 240) as u8;
-            v_plane[uv_row + ux] = v.clamp(16, 240) as u8;
-        }
+        let row0 = ((crop_y + uy * 2) * src_w + crop_x) * 3;
+        let row1 = row0 + src_w * 3;
+        write_uv_row(
+            &rgb[row0..row0 + dst_w * 3],
+            &rgb[row1..row1 + dst_w * 3],
+            &mut u_plane[uy * uv_w..][..uv_w],
+            &mut v_plane[uy * uv_w..][..uv_w],
+        );
     }
 
     YuvI420Frame {
@@ -1511,18 +1484,18 @@ fn scale_rgb_row_bilinear(
     let row0 = y0 * src_stride;
     let row1 = y1 * src_stride;
     let out_base = spec.dst_x * 3;
-    for (dx, &(x0_off, x1_off, wx)) in x_lut.iter().enumerate() {
+    let dst_row = &mut out_row[out_base..out_base + x_lut.len() * 3];
+    for (px, &(x0_off, x1_off, wx)) in dst_row.as_chunks_mut::<3>().0.iter_mut().zip(x_lut) {
         let iwx = 256 - wx;
         let i00 = row0 + x0_off;
         let i10 = row0 + x1_off;
         let i01 = row1 + x0_off;
         let i11 = row1 + x1_off;
-        let dst = out_base + dx * 3;
 
-        for ch in 0..3 {
+        for (ch, out) in px.iter_mut().enumerate() {
             let top = src[i00 + ch] as i32 * iwx + src[i10 + ch] as i32 * wx;
             let bot = src[i01 + ch] as i32 * iwx + src[i11 + ch] as i32 * wx;
-            out_row[dst + ch] = ((top * iwy + bot * wy + 32768) >> 16) as u8;
+            *out = ((top * iwy + bot * wy + 32768) >> 16) as u8;
         }
     }
 }
@@ -1537,10 +1510,14 @@ fn write_y_row(rgb_row: &[u8], y_row: &mut [u8]) {
 
 #[inline]
 fn write_uv_row(rgb_even: &[u8], rgb_odd: &[u8], u_row: &mut [u8], v_row: &mut [u8]) {
-    for (ux, (u_out, v_out)) in u_row.iter_mut().zip(v_row.iter_mut()).enumerate() {
-        let p = ux * 6;
-        let even = &rgb_even[p..p + 6];
-        let odd = &rgb_odd[p..p + 6];
+    for (((even, odd), u_out), v_out) in rgb_even
+        .as_chunks::<6>()
+        .0
+        .iter()
+        .zip(rgb_odd.as_chunks::<6>().0.iter())
+        .zip(u_row.iter_mut())
+        .zip(v_row.iter_mut())
+    {
         let r = (even[0] as i32 + even[3] as i32 + odd[0] as i32 + odd[3] as i32 + 2) >> 2;
         let g = (even[1] as i32 + even[4] as i32 + odd[1] as i32 + odd[4] as i32 + 2) >> 2;
         let b = (even[2] as i32 + even[5] as i32 + odd[2] as i32 + odd[5] as i32 + 2) >> 2;
@@ -1830,28 +1807,23 @@ pub fn yuv_i420_to_rgba_into(frame: &YuvI420Frame, rgba: &mut [u8]) {
     let half_w = w / 2;
 
     for row in 0..h {
-        let y_row = row * w;
+        let y_row = &frame.y[row * w..(row + 1) * w];
         let uv_row = (row >> 1) * half_w;
-        let dst_row = y_row * 4;
-        let out_row = &mut rgba[dst_row..dst_row + w * 4];
-        let mut col = 0usize;
-        while col < w {
-            let uv_idx = uv_row + (col >> 1);
-            let u_val = frame.u[uv_idx] as i32 - 128;
-            let v_val = frame.v[uv_idx] as i32 - 128;
+        let out_row = &mut rgba[row * w * 4..(row + 1) * w * 4];
+        for (pair_idx, (y_pair, out_pair)) in y_row.chunks(2).zip(out_row.chunks_mut(8)).enumerate()
+        {
+            let u_val = frame.u[uv_row + pair_idx] as i32 - 128;
+            let v_val = frame.v[uv_row + pair_idx] as i32 - 128;
             let r_term = 409 * v_val + 128;
             let g_term = -100 * u_val - 208 * v_val + 128;
             let b_term = 516 * u_val + 128;
-            let pair_end = (col + 2).min(w);
-            for c in col..pair_end {
-                let luma = 298 * (frame.y[y_row + c] as i32 - 16).max(0);
-                let dst = c * 4;
-                out_row[dst] = ((luma + r_term) >> 8).clamp(0, 255) as u8;
-                out_row[dst + 1] = ((luma + g_term) >> 8).clamp(0, 255) as u8;
-                out_row[dst + 2] = ((luma + b_term) >> 8).clamp(0, 255) as u8;
-                out_row[dst + 3] = 255;
+            for (&y, px) in y_pair.iter().zip(out_pair.chunks_mut(4)) {
+                let luma = 298 * (y as i32 - 16).max(0);
+                px[0] = ((luma + r_term) >> 8).clamp(0, 255) as u8;
+                px[1] = ((luma + g_term) >> 8).clamp(0, 255) as u8;
+                px[2] = ((luma + b_term) >> 8).clamp(0, 255) as u8;
+                px[3] = 255;
             }
-            col += 2;
         }
     }
 }
@@ -2689,8 +2661,77 @@ mod tests {
         scaled
     }
 
+    fn reference_crop_direct_to_yuv_i420(
+        rgb: &[u8],
+        src_w: usize,
+        crop_x: usize,
+        crop_y: usize,
+        dst_w: usize,
+        dst_h: usize,
+    ) -> YuvI420Frame {
+        let mut y_plane = vec![0u8; dst_w * dst_h];
+        let uv_w = dst_w / 2;
+        let uv_h = dst_h / 2;
+        let mut u_plane = vec![128u8; uv_w * uv_h];
+        let mut v_plane = vec![128u8; uv_w * uv_h];
+
+        for dy in 0..dst_h {
+            let src_row_px = (crop_y + dy) * src_w + crop_x;
+            let y_row = dy * dst_w;
+            for dx in 0..dst_w {
+                let idx = (src_row_px + dx) * 3;
+                let r = rgb[idx] as i32;
+                let g = rgb[idx + 1] as i32;
+                let b = rgb[idx + 2] as i32;
+                let y = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
+                y_plane[y_row + dx] = y.clamp(16, 235) as u8;
+            }
+        }
+
+        for uy in 0..uv_h {
+            let row0_px = (crop_y + uy * 2) * src_w + crop_x;
+            let row1_px = row0_px + src_w;
+            let uv_row = uy * uv_w;
+            for ux in 0..uv_w {
+                let col0 = ux * 2;
+                let p00 = (row0_px + col0) * 3;
+                let p10 = p00 + 3;
+                let p01 = (row1_px + col0) * 3;
+                let p11 = p01 + 3;
+
+                let r = (rgb[p00] as i32 + rgb[p10] as i32 + rgb[p01] as i32 + rgb[p11] as i32 + 2)
+                    >> 2;
+                let g = (rgb[p00 + 1] as i32
+                    + rgb[p10 + 1] as i32
+                    + rgb[p01 + 1] as i32
+                    + rgb[p11 + 1] as i32
+                    + 2)
+                    >> 2;
+                let b = (rgb[p00 + 2] as i32
+                    + rgb[p10 + 2] as i32
+                    + rgb[p01 + 2] as i32
+                    + rgb[p11 + 2] as i32
+                    + 2)
+                    >> 2;
+
+                let u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
+                let v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+                u_plane[uv_row + ux] = u.clamp(16, 240) as u8;
+                v_plane[uv_row + ux] = v.clamp(16, 240) as u8;
+            }
+        }
+
+        YuvI420Frame {
+            width: dst_w,
+            height: dst_h,
+            y: y_plane,
+            u: u_plane,
+            v: v_plane,
+        }
+    }
+
     fn reference_scaled_to_yuv(scaled: &[u8], dst_w: usize, dst_h: usize) -> YuvI420Frame {
-        rgb_crop_direct_to_yuv_i420(scaled, dst_w, 0, 0, dst_w, dst_h)
+        reference_crop_direct_to_yuv_i420(scaled, dst_w, 0, 0, dst_w, dst_h)
     }
 
     #[test]
@@ -2772,5 +2813,60 @@ mod tests {
         assert_eq!(got.y, expected.y, "luma mismatch with letterbox fill");
         assert_eq!(got.u, expected.u, "chroma u mismatch with letterbox fill");
         assert_eq!(got.v, expected.v, "chroma v mismatch with letterbox fill");
+    }
+
+    #[test]
+    fn direct_crop_conversion_matches_inline_reference() {
+        let src_w = 24usize;
+        let src_h = 18usize;
+        let mut rgb = vec![0u8; src_w * src_h * 3];
+        for (i, px) in rgb.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            px[0] = (i * 5 % 251) as u8;
+            px[1] = (i * 11 % 253) as u8;
+            px[2] = (i * 19 % 241) as u8;
+        }
+        for &(crop_x, crop_y, dst_w, dst_h) in &[
+            (0usize, 0usize, 24usize, 18usize),
+            (2, 1, 14, 12),
+            (1, 3, 9, 7),
+            (3, 2, 17, 13),
+        ] {
+            let got = rgb_crop_direct_to_yuv_i420(&rgb, src_w, crop_x, crop_y, dst_w, dst_h);
+            let expected =
+                reference_crop_direct_to_yuv_i420(&rgb, src_w, crop_x, crop_y, dst_w, dst_h);
+            assert_eq!(got.y, expected.y, "luma mismatch for {dst_w}x{dst_h}");
+            assert_eq!(got.u, expected.u, "chroma u mismatch for {dst_w}x{dst_h}");
+            assert_eq!(got.v, expected.v, "chroma v mismatch for {dst_w}x{dst_h}");
+        }
+    }
+
+    #[test]
+    fn yuv_i420_to_rgba_matches_inline_reference() {
+        let w = 12usize;
+        let h = 8usize;
+        let frame = YuvI420Frame {
+            width: w,
+            height: h,
+            y: (0..w * h).map(|i| (i * 9 % 236) as u8).collect(),
+            u: (0..w * h / 4).map(|i| (i * 13 % 241) as u8).collect(),
+            v: (0..w * h / 4).map(|i| (i * 17 % 239) as u8).collect(),
+        };
+        let got = yuv_i420_to_rgba(&frame);
+        let mut expected = vec![0u8; w * h * 4];
+        for row in 0..h {
+            for col in 0..w {
+                let uv_idx = (row >> 1) * (w / 2) + (col >> 1);
+                let u_val = frame.u[uv_idx] as i32 - 128;
+                let v_val = frame.v[uv_idx] as i32 - 128;
+                let luma = 298 * (frame.y[row * w + col] as i32 - 16).max(0);
+                let dst = (row * w + col) * 4;
+                expected[dst] = ((luma + 409 * v_val + 128) >> 8).clamp(0, 255) as u8;
+                expected[dst + 1] =
+                    ((luma - 100 * u_val - 208 * v_val + 128) >> 8).clamp(0, 255) as u8;
+                expected[dst + 2] = ((luma + 516 * u_val + 128) >> 8).clamp(0, 255) as u8;
+                expected[dst + 3] = 255;
+            }
+        }
+        assert_eq!(got, expected);
     }
 }

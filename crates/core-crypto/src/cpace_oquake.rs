@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use core::fmt;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::{
     cpace_p384::{
@@ -55,14 +55,8 @@ fn push_framed(out: &mut Vec<u8>, data: &[u8]) {
 }
 
 fn unframe(data: &[u8]) -> Option<&[u8]> {
-    if data.len() < 2 {
-        return None;
-    }
-    let len = usize::from(u16::from_be_bytes([data[0], data[1]]));
-    if data.len() != len + 2 {
-        return None;
-    }
-    Some(&data[2..])
+    let (len, body) = data.split_first_chunk::<2>()?;
+    (usize::from(u16::from_be_bytes(*len)) == body.len()).then_some(body)
 }
 
 #[derive(Zeroize, ZeroizeOnDrop)]
@@ -117,16 +111,15 @@ pub fn cpace_oquake_answer<R: EntropySource>(
     msg1: &[u8],
     rng: &mut R,
 ) -> Result<(CpaceOquakeAnswer, Vec<u8>), CpaceOquakeError> {
-    let ya = unframe(msg1).ok_or(CpaceOquakeError::MalformedMessage)?;
-    if ya.len() != CPACE_P384_POINT_BYTES {
-        return Err(CpaceOquakeError::MalformedMessage);
-    }
+    let ya = unframe(msg1)
+        .filter(|ya| ya.len() == CPACE_P384_POINT_BYTES)
+        .ok_or(CpaceOquakeError::MalformedMessage)?;
 
     let (cpace, yb, cpace_isk) =
         cpace_p384_answer(prs, secret_context, public_context, &[], ya, &[], rng)?;
     let cpace_key = *cpace_isk.as_bytes();
 
-    let cpace_th: [u8; OQUAKE_TH_LEN] = transcript_hash(dst, b"CPace", &[public_context, ya, &yb])?;
+    let cpace_th = transcript_hash(dst, b"CPace", &[public_context, ya, &yb])?;
 
     let (oquake, oquake_init_msg) = oquake_init(dst, prs, &cpace_th, &cpace_key, rng)?;
 
@@ -152,28 +145,25 @@ pub fn cpace_oquake_seal<R: EntropySource>(
     msg2: &[u8],
     rng: &mut R,
 ) -> Result<(OquakeKey, Vec<u8>, [u8; OQUAKE_TH_LEN]), CpaceOquakeError> {
-    if msg2.len() < CPACEOQUAKE_P384_MSG2_PREFIX {
-        return Err(CpaceOquakeError::MalformedMessage);
-    }
-    let yb =
-        unframe(&msg2[..CPACEOQUAKE_P384_MSG2_PREFIX]).ok_or(CpaceOquakeError::MalformedMessage)?;
-    if yb.len() != CPACE_P384_POINT_BYTES {
-        return Err(CpaceOquakeError::MalformedMessage);
-    }
-    let oquake_init_msg = &msg2[CPACEOQUAKE_P384_MSG2_PREFIX..];
+    let (framed_yb, oquake_init_msg) = msg2
+        .split_at_checked(CPACEOQUAKE_P384_MSG2_PREFIX)
+        .ok_or(CpaceOquakeError::MalformedMessage)?;
+    let yb = unframe(framed_yb)
+        .filter(|yb| yb.len() == CPACE_P384_POINT_BYTES)
+        .ok_or(CpaceOquakeError::MalformedMessage)?;
 
     let cpace_isk = cpace_p384_seal(&state.cpace, yb, &[])?;
-    let cpace_key = *cpace_isk.as_bytes();
-    let cpace_th: [u8; OQUAKE_TH_LEN] = transcript_hash(
+    let cpace_key = Zeroizing::new(*cpace_isk.as_bytes());
+    let cpace_th = transcript_hash(
         dst,
         b"CPace",
         &[public_context, state.cpace.public_share(), yb],
     )?;
 
     let (msg3, oquake_key, oquake_th) =
-        oquake_respond(dst, prs, &cpace_th, &cpace_key, oquake_init_msg, rng)?;
+        oquake_respond(dst, prs, &cpace_th, &cpace_key[..], oquake_init_msg, rng)?;
 
-    let session = combine_cpace_oquake_key(dst, &cpace_key, &oquake_key, &oquake_th)?;
+    let session = combine_cpace_oquake_key(dst, &cpace_key[..], &oquake_key, &oquake_th)?;
 
     Ok((session, msg3.to_vec(), oquake_th))
 }

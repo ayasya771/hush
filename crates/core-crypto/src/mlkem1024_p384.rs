@@ -87,15 +87,11 @@ pub struct MlKem1024P384EncapsKey {
 
 impl MlKem1024P384EncapsKey {
     pub fn from_bytes(raw: &[u8]) -> Result<Self, HybridKemError> {
-        if raw.len() != EK_BYTES {
-            return Err(HybridKemError::InvalidLength);
-        }
-        let pq = MlKem1024EncapsKey::from_bytes(&raw[..MLKEM_EK_BYTES])
+        let bytes: [u8; EK_BYTES] = raw.try_into().map_err(|_| HybridKemError::InvalidLength)?;
+        let pq = MlKem1024EncapsKey::from_bytes(&bytes[..MLKEM_EK_BYTES])
             .map_err(|_| HybridKemError::InvalidEncapsulationKey)?;
-        let t = decode_element(&raw[MLKEM_EK_BYTES..])
+        let t = decode_element(&bytes[MLKEM_EK_BYTES..])
             .ok_or(HybridKemError::InvalidEncapsulationKey)?;
-        let mut bytes = [0u8; EK_BYTES];
-        bytes.copy_from_slice(raw);
         Ok(Self { bytes, pq, t })
     }
 
@@ -119,7 +115,7 @@ pub struct MlKem1024P384DecapsKey {
 
 impl MlKem1024P384DecapsKey {
     pub fn from_seed(seed: &[u8; SEED_BYTES]) -> Result<Self, HybridKemError> {
-        with_scrubbed_stack(|| derive_key_pair_unscrubbed(seed).map(|(_, dk)| dk))
+        with_scrubbed_stack(|| derive_decaps_key_unscrubbed(seed))
     }
 
     pub fn as_seed(&self) -> &[u8; SEED_BYTES] {
@@ -138,12 +134,9 @@ pub struct MlKem1024P384Ciphertext {
 
 impl MlKem1024P384Ciphertext {
     pub fn from_bytes(raw: &[u8]) -> Result<Self, HybridKemError> {
-        if raw.len() != CT_BYTES {
-            return Err(HybridKemError::InvalidLength);
-        }
-        let mut bytes = [0u8; CT_BYTES];
-        bytes.copy_from_slice(raw);
-        Ok(Self { bytes })
+        Ok(Self {
+            bytes: raw.try_into().map_err(|_| HybridKemError::InvalidLength)?,
+        })
     }
 
     pub fn as_bytes(&self) -> &[u8; CT_BYTES] {
@@ -240,6 +233,14 @@ pub fn mlkem1024_p384_derive_key_pair(
 fn derive_key_pair_unscrubbed(
     seed: &[u8; SEED_BYTES],
 ) -> Result<(MlKem1024P384EncapsKey, MlKem1024P384DecapsKey), HybridKemError> {
+    let dk = derive_decaps_key_unscrubbed(seed)?;
+    let ek = dk.encapsulation_key();
+    Ok((ek, dk))
+}
+
+fn derive_decaps_key_unscrubbed(
+    seed: &[u8; SEED_BYTES],
+) -> Result<MlKem1024P384DecapsKey, HybridKemError> {
     let mut expanded = Zeroizing::new([0u8; EXPANDED_SEED_BYTES]);
     shake256_fill(&[seed], &mut expanded[..]);
     let d: &[u8; 32] = expanded[..32].try_into().unwrap();
@@ -260,13 +261,12 @@ fn derive_key_pair_unscrubbed(
         pq: pq_ek,
         t: static_public,
     };
-    let dk = MlKem1024P384DecapsKey {
+    Ok(MlKem1024P384DecapsKey {
         seed: *seed,
         pq: pq_dk,
         t: *t,
-        ek: ek.clone(),
-    };
-    Ok((ek, dk))
+        ek,
+    })
 }
 
 pub fn mlkem1024_p384_encaps<R: EntropySource>(

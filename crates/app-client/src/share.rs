@@ -24,9 +24,25 @@ pub fn generate_share_url(code: &str) -> String {
     {
         return url.clone();
     }
-    let url = format!("https://hush.example.com/join/{code}");
+    let url = format!("https://hush.example.com/join/{}", percent_encode(code));
+
     *guard = Some((code.to_owned(), url.clone(), now));
     url
+}
+
+fn percent_encode(s: &str) -> String {
+    const HEX: &[u8] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(s.len() * 3);
+    for byte in s.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(*byte as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0xF) as usize] as char);
+        }
+    }
+    out
 }
 
 #[cfg(target_os = "windows")]
@@ -96,6 +112,6 @@ mod tests {
         assert_eq!(generate_share_url("Ab3!kZ"), first);
         let second = generate_share_url("xY7@qR");
         assert_ne!(first, second);
-        assert!(second.ends_with("/xY7@qR"));
+        assert!(second.ends_with("/xY7%40qR"));
     }
 }

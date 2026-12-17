@@ -3,7 +3,7 @@
 use crate::chunk::{COOKIE_LEN, Route, split_message};
 use crate::cookie::CookieFrame;
 use crate::{ControlSignal, NetError};
-use chacha20poly1305::aead::{Aead, AeadInPlace, KeyInit, Payload};
+use chacha20poly1305::aead::{AeadInPlace, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use std::collections::VecDeque;
 use std::net::SocketAddr;
@@ -230,23 +230,21 @@ pub fn relay_open(key: &[u8; 32], envelope: &[u8]) -> Option<Vec<u8>> {
 fn seal_envelope(key: &[u8; 32], plaintext: &[u8]) -> Vec<u8> {
     let mut nonce = [0u8; RELAY_NONCE_LEN];
     getrandom::fill(&mut nonce).expect("relay envelope nonce");
-    let ciphertext = ChaCha20Poly1305::new(Key::from_slice(key))
-        .encrypt(
-            Nonce::from_slice(&nonce),
-            Payload {
-                msg: plaintext,
-                aad: &[],
-            },
-        )
-        .expect("chacha20poly1305 seal");
-    let mut out = Vec::with_capacity(RELAY_NONCE_LEN + ciphertext.len());
+    let mut out = Vec::with_capacity(RELAY_NONCE_LEN + plaintext.len() + 16);
     out.extend_from_slice(&nonce);
-    out.extend_from_slice(&ciphertext);
+    out.extend_from_slice(plaintext);
+    let tag = ChaCha20Poly1305::new(Key::from_slice(key))
+        .encrypt_in_place_detached(Nonce::from_slice(&nonce), &[], &mut out[RELAY_NONCE_LEN..])
+        .expect("chacha20poly1305 seal");
+    out.extend_from_slice(&tag);
     out
 }
 
 pub fn relay_open_in_place(key: &[u8; 32], envelope: &mut [u8]) -> Option<usize> {
-    let (nonce, ciphertext) = envelope.split_at_mut_checked(RELAY_NONCE_LEN)?;
+    if envelope.len() < RELAY_NONCE_LEN + 16 {
+        return None;
+    }
+    let (nonce, ciphertext) = envelope.split_at_mut(RELAY_NONCE_LEN);
     let nonce: [u8; RELAY_NONCE_LEN] = nonce.try_into().ok()?;
     let len = ciphertext.len().checked_sub(16)?;
     let (plaintext, tag) = ciphertext.split_at_mut(len);

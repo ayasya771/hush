@@ -179,6 +179,22 @@ impl HybridSuite {
     }
 }
 
+macro_rules! delegate_ok {
+    ($name:ident($($arg:ident: $ty:ty),* $(,)?) -> $ret:ty) => {
+        fn $name(&self, $($arg: $ty),*) -> Result<$ret, Self::Error> {
+            Ok(self.inner.$name($($arg),*)?)
+        }
+    };
+}
+
+macro_rules! delegate {
+    ($name:ident($($arg:ident: $ty:ty),* $(,)?) -> $ret:ty) => {
+        fn $name(&self, $($arg: $ty),*) -> $ret {
+            self.inner.$name($($arg),*)
+        }
+    };
+}
+
 impl CipherSuiteProvider for HybridSuite {
     type Error = GroupCryptoError;
     type HpkeContextS = <Primitives as CipherSuiteProvider>::HpkeContextS;
@@ -188,126 +204,69 @@ impl CipherSuiteProvider for HybridSuite {
         SUITE
     }
 
-    fn hash(&self, data: &[u8]) -> Result<Vec<u8>, Self::Error> {
-        Ok(self.inner.hash(data)?)
-    }
-
-    fn mac(&self, key: &[u8], data: &[u8]) -> Result<Vec<u8>, Self::Error> {
-        Ok(self.inner.mac(key, data)?)
-    }
-
-    fn aead_seal(
-        &self,
-        key: &[u8],
-        data: &[u8],
-        aad: Option<&[u8]>,
-        nonce: &[u8],
-    ) -> Result<Vec<u8>, Self::Error> {
-        Ok(self.inner.aead_seal(key, data, aad, nonce)?)
-    }
-
-    fn aead_open(
-        &self,
-        key: &[u8],
-        ciphertext: &[u8],
-        aad: Option<&[u8]>,
-        nonce: &[u8],
-    ) -> Result<Zeroizing<Vec<u8>>, Self::Error> {
-        Ok(self.inner.aead_open(key, ciphertext, aad, nonce)?)
-    }
-
-    fn aead_key_size(&self) -> usize {
-        self.inner.aead_key_size()
-    }
-
-    fn aead_nonce_size(&self) -> usize {
-        self.inner.aead_nonce_size()
-    }
-
-    fn kdf_extract(&self, salt: &[u8], ikm: &[u8]) -> Result<Zeroizing<Vec<u8>>, Self::Error> {
-        Ok(self.inner.kdf_extract(salt, ikm)?)
-    }
-
-    fn kdf_expand(
-        &self,
-        prk: &[u8],
-        info: &[u8],
-        len: usize,
-    ) -> Result<Zeroizing<Vec<u8>>, Self::Error> {
-        Ok(self.inner.kdf_expand(prk, info, len)?)
-    }
-
-    fn kdf_extract_size(&self) -> usize {
-        self.inner.kdf_extract_size()
-    }
-
-    fn hpke_seal(
-        &self,
-        remote_key: &HpkePublicKey,
-        info: &[u8],
-        aad: Option<&[u8]>,
-        pt: &[u8],
-    ) -> Result<HpkeCiphertext, Self::Error> {
-        Ok(self.inner.hpke_seal(remote_key, info, aad, pt)?)
-    }
-
-    fn hpke_seal_psk(
-        &self,
-        remote_key: &HpkePublicKey,
-        info: &[u8],
-        aad: Option<&[u8]>,
-        pt: &[u8],
-        psk: HpkePsk<'_>,
-    ) -> Result<HpkeCiphertext, Self::Error> {
-        Ok(self.inner.hpke_seal_psk(remote_key, info, aad, pt, psk)?)
-    }
-
-    fn hpke_open(
-        &self,
-        ciphertext: &HpkeCiphertext,
-        local_secret: &HpkeSecretKey,
-        local_public: &HpkePublicKey,
-        info: &[u8],
-        aad: Option<&[u8]>,
-    ) -> Result<Zeroizing<Vec<u8>>, Self::Error> {
-        Ok(self
-            .inner
-            .hpke_open(ciphertext, local_secret, local_public, info, aad)?)
-    }
-
-    fn hpke_open_psk(
-        &self,
-        ciphertext: &HpkeCiphertext,
-        local_secret: &HpkeSecretKey,
-        local_public: &HpkePublicKey,
-        info: &[u8],
-        aad: Option<&[u8]>,
-        psk: HpkePsk<'_>,
-    ) -> Result<Zeroizing<Vec<u8>>, Self::Error> {
-        Ok(self
-            .inner
-            .hpke_open_psk(ciphertext, local_secret, local_public, info, aad, psk)?)
-    }
-
-    fn hpke_setup_s(
-        &self,
-        remote_key: &HpkePublicKey,
-        info: &[u8],
-    ) -> Result<(Vec<u8>, Self::HpkeContextS), Self::Error> {
-        Ok(self.inner.hpke_setup_s(remote_key, info)?)
-    }
-
-    fn hpke_setup_r(
-        &self,
-        kem_output: &[u8],
-        local_secret: &HpkeSecretKey,
-        local_public: &HpkePublicKey,
-        info: &[u8],
-    ) -> Result<Self::HpkeContextR, Self::Error> {
-        Ok(self
-            .inner
-            .hpke_setup_r(kem_output, local_secret, local_public, info)?)
-    }
+    delegate_ok!(hash(data: &[u8]) -> Vec<u8>);
+    delegate_ok!(mac(key: &[u8], data: &[u8]) -> Vec<u8>);
+    delegate_ok!(aead_seal(key: &[u8], data: &[u8], aad: Option<&[u8]>, nonce: &[u8]) -> Vec<u8>);
+    delegate_ok!(
+        aead_open(
+            key: &[u8],
+            ciphertext: &[u8],
+            aad: Option<&[u8]>,
+            nonce: &[u8],
+        ) -> Zeroizing<Vec<u8>>
+    );
+    delegate!(aead_key_size() -> usize);
+    delegate!(aead_nonce_size() -> usize);
+    delegate_ok!(kdf_extract(salt: &[u8], ikm: &[u8]) -> Zeroizing<Vec<u8>>);
+    delegate_ok!(kdf_expand(prk: &[u8], info: &[u8], len: usize) -> Zeroizing<Vec<u8>>);
+    delegate!(kdf_extract_size() -> usize);
+    delegate_ok!(
+        hpke_seal(
+            remote_key: &HpkePublicKey,
+            info: &[u8],
+            aad: Option<&[u8]>,
+            pt: &[u8],
+        ) -> HpkeCiphertext
+    );
+    delegate_ok!(
+        hpke_seal_psk(
+            remote_key: &HpkePublicKey,
+            info: &[u8],
+            aad: Option<&[u8]>,
+            pt: &[u8],
+            psk: HpkePsk<'_>,
+        ) -> HpkeCiphertext
+    );
+    delegate_ok!(
+        hpke_open(
+            ciphertext: &HpkeCiphertext,
+            local_secret: &HpkeSecretKey,
+            local_public: &HpkePublicKey,
+            info: &[u8],
+            aad: Option<&[u8]>,
+        ) -> Zeroizing<Vec<u8>>
+    );
+    delegate_ok!(
+        hpke_open_psk(
+            ciphertext: &HpkeCiphertext,
+            local_secret: &HpkeSecretKey,
+            local_public: &HpkePublicKey,
+            info: &[u8],
+            aad: Option<&[u8]>,
+            psk: HpkePsk<'_>,
+        ) -> Zeroizing<Vec<u8>>
+    );
+    delegate_ok!(
+        hpke_setup_s(remote_key: &HpkePublicKey, info: &[u8]) -> (Vec<u8>, Self::HpkeContextS)
+    );
+    delegate_ok!(
+        hpke_setup_r(
+            kem_output: &[u8],
+            local_secret: &HpkeSecretKey,
+            local_public: &HpkePublicKey,
+            info: &[u8],
+        ) -> Self::HpkeContextR
+    );
 
     fn kem_derive(&self, ikm: &[u8]) -> Result<(HpkeSecretKey, HpkePublicKey), Self::Error> {
         key_pair_from_seed(&derive_key_pair_seed(ikm))
@@ -321,35 +280,13 @@ impl CipherSuiteProvider for HybridSuite {
         HybridKem.public_key_validate(key)
     }
 
-    fn random_bytes(&self, out: &mut [u8]) -> Result<(), Self::Error> {
-        Ok(self.inner.random_bytes(out)?)
-    }
-
-    fn signature_key_generate(
-        &self,
-    ) -> Result<(SignatureSecretKey, SignaturePublicKey), Self::Error> {
-        Ok(self.inner.signature_key_generate()?)
-    }
-
-    fn signature_key_derive_public(
-        &self,
-        secret_key: &SignatureSecretKey,
-    ) -> Result<SignaturePublicKey, Self::Error> {
-        Ok(self.inner.signature_key_derive_public(secret_key)?)
-    }
-
-    fn sign(&self, secret_key: &SignatureSecretKey, data: &[u8]) -> Result<Vec<u8>, Self::Error> {
-        Ok(self.inner.sign(secret_key, data)?)
-    }
-
-    fn verify(
-        &self,
-        public_key: &SignaturePublicKey,
-        signature: &[u8],
-        data: &[u8],
-    ) -> Result<(), Self::Error> {
-        Ok(self.inner.verify(public_key, signature, data)?)
-    }
+    delegate_ok!(random_bytes(out: &mut [u8]) -> ());
+    delegate_ok!(signature_key_generate() -> (SignatureSecretKey, SignaturePublicKey));
+    delegate_ok!(
+        signature_key_derive_public(secret_key: &SignatureSecretKey) -> SignaturePublicKey
+    );
+    delegate_ok!(sign(secret_key: &SignatureSecretKey, data: &[u8]) -> Vec<u8>);
+    delegate_ok!(verify(public_key: &SignaturePublicKey, signature: &[u8], data: &[u8]) -> ());
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -422,16 +359,21 @@ pub struct MeetingGroup {
 }
 
 fn sender_id_of(identity: &SigningIdentity) -> Result<u16, GroupCryptoError> {
-    let cred = identity
+    let identifier: [u8; SENDER_ID_CREDENTIAL_LEN] = identity
         .credential
         .as_basic()
-        .ok_or(GroupCryptoError::Identity)?;
-    let identifier: [u8; SENDER_ID_CREDENTIAL_LEN] = cred
+        .ok_or(GroupCryptoError::Identity)?
         .identifier
         .as_slice()
         .try_into()
         .map_err(|_| GroupCryptoError::Identity)?;
     Ok(u16::from_be_bytes(identifier))
+}
+
+pub(crate) fn session_key_from_array(mut bytes: [u8; 32]) -> SessionKey {
+    let key = SessionKey::from_bytes(bytes);
+    bytes.zeroize();
+    key
 }
 
 impl MeetingGroup {
@@ -441,13 +383,11 @@ impl MeetingGroup {
         ctx: &[u8],
     ) -> Result<SessionKey, GroupCryptoError> {
         let raw = group.export_secret(label, ctx, 32)?;
-        let mut arr: [u8; 32] = raw
+        let arr: [u8; 32] = raw
             .as_bytes()
             .try_into()
             .map_err(|_| GroupCryptoError::KeyLength)?;
-        let key = SessionKey::from_bytes(arr);
-        arr.zeroize();
-        Ok(key)
+        Ok(session_key_from_array(arr))
     }
 
     fn export_epoch_keys(
@@ -455,7 +395,7 @@ impl MeetingGroup {
     ) -> Result<(Vec<(u16, SessionKey)>, SessionKey), GroupCryptoError> {
         let mut ctx = [0u8; 12];
         ctx[..8].copy_from_slice(&group.current_epoch().to_be_bytes());
-        let mut keys = Vec::new();
+        let mut keys = Vec::with_capacity(group.roster().member_identities_iter().count());
         for member in group.roster().members_iter() {
             let sender_id = sender_id_of(&member.signing_identity)?;
             ctx[8..12].copy_from_slice(&member.index.to_be_bytes());
@@ -508,11 +448,11 @@ impl MeetingGroup {
     }
 
     pub fn member_sender_ids(&self) -> Result<Vec<u16>, GroupCryptoError> {
-        self.group
-            .roster()
-            .member_identities_iter()
-            .map(sender_id_of)
-            .collect()
+        let mut ids = Vec::with_capacity(self.member_count());
+        for identity in self.group.roster().member_identities_iter() {
+            ids.push(sender_id_of(identity)?);
+        }
+        Ok(ids)
     }
 
     pub fn meeting_code_key(&self) -> SessionKey {
@@ -520,11 +460,10 @@ impl MeetingGroup {
     }
 
     pub fn security_code(&self) -> Result<(String, String), GroupCryptoError> {
-        let auth = self.group.epoch_authenticator()?;
         Ok(derive_security_code_from_material(
             b"hush-mls-sas-v3-salt",
             b"hush-mls-epoch-authenticator",
-            &auth,
+            &self.group.epoch_authenticator()?,
         ))
     }
 
@@ -547,7 +486,7 @@ impl MeetingGroup {
         let commit = self
             .group
             .commit_builder()
-            .remove_member(leaf as u32)?
+            .remove_member(u32::from(leaf))?
             .build()?;
         self.group.apply_pending_commit()?;
         self.rotate_media()?;

@@ -57,7 +57,7 @@ impl CookieFrame {
             return Err(NetError::InvalidControlFrame);
         }
         let slot_id: [u8; 8] = crate::read_array(buf, 5);
-        let sender_id = u16::from_be_bytes([buf[13], buf[14]]);
+        let sender_id = crate::read_u16(buf, 13);
         let tail: [u8; COOKIE_LEN] = crate::read_array(buf, 15);
         match buf[4] {
             COOKIE_REQUEST_TYPE if tail == [0u8; COOKIE_LEN] => {
