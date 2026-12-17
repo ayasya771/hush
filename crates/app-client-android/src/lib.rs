@@ -23,7 +23,7 @@ mod android {
         app_client::set_clipboard_clearer(clear_clipboard);
         app_client::share::set_sharer(android_share);
         app_client::protection::set_protector(android_protection);
-        app_client::set_android_installer(install_apk);
+        app_client::set_android_update(android_fetch, android_download, install_apk);
     }
 
     fn with_activity<F>(action: F)
@@ -50,6 +50,55 @@ mod android {
             let activity = unsafe { env.as_cast_raw::<Global<JObject<'static>>>(&raw)? };
             action(env, activity.as_ref())
         });
+    }
+
+    fn with_worker_activity<F, R>(action: F) -> Option<R>
+    where
+        F: FnOnce(&mut Env, &JObject) -> jni::errors::Result<R>,
+    {
+        let app = APP.get()?;
+        let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr() as _) };
+        vm.attach_current_thread(|env| -> jni::errors::Result<R> {
+            let raw: jni::sys::jobject = app.activity_as_ptr() as _;
+            let activity = unsafe { env.as_cast_raw::<Global<JObject<'static>>>(&raw)? };
+            action(env, activity.as_ref())
+        })
+        .ok()
+    }
+
+    fn android_fetch(url: &str) -> Option<String> {
+        with_worker_activity(|env, activity| {
+            let url = env.new_string(url)?;
+            let body = env
+                .call_method(
+                    activity,
+                    jni_str!("fetchUpdate"),
+                    jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
+                    &[(&url).into()],
+                )?
+                .l()?;
+            if body.is_null() {
+                return Ok(None);
+            }
+            let body = env.cast_local::<JString>(body)?;
+            Ok(Some(body.try_to_string(env)?))
+        })
+        .flatten()
+    }
+
+    fn android_download(url: &str, path: &Path) -> bool {
+        with_worker_activity(|env, activity| {
+            let url = env.new_string(url)?;
+            let path = env.new_string(path.to_string_lossy())?;
+            env.call_method(
+                activity,
+                jni_str!("downloadUpdate"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;)Z"),
+                &[(&url).into(), (&path).into()],
+            )?
+            .z()
+        })
+        .unwrap_or(false)
     }
 
     fn install_apk(path: &Path) -> bool {

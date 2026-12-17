@@ -13,6 +13,7 @@ mkdir -p "$OUTPUT_DIR"
 
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -n1 | tr -d '\r')
 APP_NAME="hush"
+HOST_ARCH=$(uname -m)
 
 write_launcher() {
     cat > "$1" <<EOF
@@ -24,7 +25,17 @@ EOF
     chmod +x "$1"
 }
 
+fetch_tool() {
+    local path="$1" url="$2"
+    if [[ ! -x "$path" ]]; then
+        wget -q "$url" -O "$path"
+        chmod +x "$path"
+    fi
+}
+
 cd "$ROOT"
+TOOLS=$(mktemp -d -t hush-linux-tools-XXXXXX)
+trap 'rm -rf "$TOOLS" "${STAGE:-}"' EXIT
 
 for TARGET_ENTRY in "${TARGETS[@]}"; do
     IFS="|" read -r TARGET DEB_ARCH RPM_ARCH <<< "$TARGET_ENTRY"
@@ -42,7 +53,6 @@ for TARGET_ENTRY in "${TARGETS[@]}"; do
     fi
 
     STAGE=$(mktemp -d -t hush-linux-XXXXXX)
-    trap 'rm -rf "$STAGE"' EXIT
 
     PAYLOAD_DIR="$STAGE/payload"
     mkdir -p "$PAYLOAD_DIR/usr/"{bin,share/applications,share/icons/hicolor/scalable/apps,share/doc/$APP_NAME,share/metainfo}
@@ -139,16 +149,13 @@ APPRUN_EOF
     cp "$APPDIR/usr/share/applications/$APP_NAME.desktop" "$APPDIR/"
     cp "$APPDIR/usr/share/icons/hicolor/scalable/apps/hush.svg" "$APPDIR/hush.svg" 2>/dev/null || true
 
-    HOST_ARCH=$(uname -m)
-    APPIMAGETOOL="$STAGE/appimagetool-${HOST_ARCH}.AppImage"
-    wget -q "https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-${HOST_ARCH}.AppImage" -O "$APPIMAGETOOL"
-    chmod +x "$APPIMAGETOOL"
+    APPIMAGETOOL="$TOOLS/appimagetool-${HOST_ARCH}.AppImage"
+    fetch_tool "$APPIMAGETOOL" "https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-${HOST_ARCH}.AppImage"
     export ARCH
     APPIMAGE_RUNTIME_ARGS=()
     if [[ "$ARCH" != "$HOST_ARCH" ]]; then
-        RUNTIME="$STAGE/runtime-${ARCH}"
-        wget -q "https://github.com/AppImage/AppImageKit/releases/download/continuous/runtime-${ARCH}" -O "$RUNTIME"
-        chmod +x "$RUNTIME"
+        RUNTIME="$TOOLS/runtime-${ARCH}"
+        fetch_tool "$RUNTIME" "https://github.com/AppImage/AppImageKit/releases/download/continuous/runtime-${ARCH}"
         APPIMAGE_RUNTIME_ARGS=(--runtime-file "$RUNTIME")
     fi
     APPIMAGE_NAME="${APP_NAME}-${VERSION}-linux-${ARCH}.AppImage"
@@ -174,7 +181,7 @@ Description: Private peer-to-peer video calls
  Hush lets you talk to the people you choose, face to face, with nobody else
  listening in and nothing left behind. No accounts, no phone numbers, no email
  required. End-to-end encrypted. No history.
-Depends: libc6 (>= 2.31), libglib2.0-0 (>= 2.64), libgtk-3-0 (>= 3.24), libwebkit2gtk-4.0-37 (>= 2.32), libayatana-appindicator3-1 (>= 0.5), libgdk-pixbuf-2.0-0 (>= 2.40), libasound2 (>= 1.2), libpulse0 (>= 14), libv4l-0 (>= 1.20), libudev1 (>= 245)
+Depends: libc6 (>= 2.31), libglib2.0-0t64 (>= 2.64) | libglib2.0-0 (>= 2.64), libgtk-3-0t64 (>= 3.24) | libgtk-3-0 (>= 3.24), libgdk-pixbuf-2.0-0 (>= 2.40), libasound2t64 (>= 1.2) | libasound2 (>= 1.2), libpulse0 (>= 14), libv4l-0 (>= 1.20), libudev1 (>= 245)
 Recommends: gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav
 CONTROL_EOF
         cat > "$DEB_DIR/DEBIAN/postinst" <<'POSTINST_EOF'
@@ -198,7 +205,7 @@ PRERM_EOF
         echo "dpkg-deb not found, skipping .deb creation"
     fi
 
-    if command -v rpmbuild >/dev/null 2>&1 && [ "$RPM_ARCH" = "$(uname -m)" ]; then
+    if command -v rpmbuild >/dev/null 2>&1 && [ "$RPM_ARCH" = "$HOST_ARCH" ]; then
         echo "Creating .rpm package..."
         RPM_ROOT="$STAGE/rpmbuild"
         mkdir -p "$RPM_ROOT"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
@@ -262,13 +269,12 @@ gtk-update-icon-cache -f /usr/share/icons/hicolor &>/dev/null || true
 * $(date +"%a %b %d %Y") Hush Developers <dev@hush.example> - $VERSION-1
 - Initial release
 SPEC_EOF
-        mkdir -p "$RPM_ROOT/SOURCES"
         tar -czf "$RPM_ROOT/SOURCES/${APP_NAME}-${VERSION}.tar.gz" -C "$STAGE" "$TAR_NAME"
         rpmbuild --define "_topdir $RPM_ROOT" -bb "$RPM_ROOT/SPECS/$APP_NAME.spec"
         cp "$RPM_ROOT/RPMS/$RPM_ARCH/${APP_NAME}-${VERSION}-1"*.rpm "$OUTPUT_DIR/"
         echo "Created RPM packages in $OUTPUT_DIR/"
     else
-        echo "rpmbuild not found or target architecture $RPM_ARCH differs from host $(uname -m), skipping .rpm creation"
+        echo "rpmbuild not found or target architecture $RPM_ARCH differs from host $HOST_ARCH, skipping .rpm creation"
     fi
 
     echo "Generating checksums..."

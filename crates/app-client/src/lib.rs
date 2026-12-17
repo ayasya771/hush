@@ -30,13 +30,14 @@ use core_media::{
 use core_net::chunk::{CHUNK_FRAME_TYPE, Chunk, Reassembler, Route, split_message};
 use core_net::cookie::COOKIE_CHALLENGE_TYPE;
 use core_net::hushv3::HUSH_BROADCAST;
-use core_net::relay_link::{RelayLink, relay_open, route_slot};
+use core_net::relay_link::{RelayLink, relay_open_in_place, relay_seal, route_slot};
 use core_net::{
     CONTROL_MAGIC, ControlSignal, LAN_DISCOVERY_PORT, LAN_MULTICAST_ADDR, MeetingSession,
     NetProfile, NetworkImpairment, PROTOCOL_VERSION, QualityTier, ReceiverTelemetry, RxLinkMonitor,
     TELEMETRY_INTERVAL, WrongCode, bind_lan_discovery_udp, bind_udp_for_target,
 };
 use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::fs;
@@ -53,6 +54,8 @@ use zeroize::{Zeroize, Zeroizing};
 const LOCAL_SPEAK_HOLD: Duration = Duration::from_millis(260);
 const REMOTE_SPEAK_HOLD: Duration = Duration::from_millis(280);
 const SCREEN_AUDIO_HOLD: Duration = Duration::from_millis(320);
+const CAM_KEYFRAME_REQUEST_INTERVAL: Duration = Duration::from_millis(300);
+const SCREEN_KEYFRAME_REQUEST_INTERVAL: Duration = Duration::from_millis(600);
 const JOIN_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_CALLBACK_ATTEMPTS: u32 = 3;
 const CALLBACK_RETRY_AFTER: Duration = Duration::from_secs(5);
@@ -108,14 +111,18 @@ pub fn set_clipboard_clearer(clearer: fn(&[String])) {
 pub fn set_profile_root(path: PathBuf) {
     #[cfg(target_os = "android")]
     if let Some(parent) = path.parent() {
-        update::set_download_dir(parent.join("cache"));
+        update::set_download_dir(parent.join("cache").join("updates"));
     }
     let _ = PROFILE_ROOT_OVERRIDE.set(path);
 }
 
 #[cfg(target_os = "android")]
-pub fn set_android_installer(installer: fn(&std::path::Path) -> bool) {
-    update::set_installer(installer);
+pub fn set_android_update(
+    fetcher: fn(&str) -> Option<String>,
+    downloader: fn(&str, &std::path::Path) -> bool,
+    installer: fn(&std::path::Path) -> bool,
+) {
+    update::set_platform(fetcher, downloader, installer);
 }
 
 fn agreement_text() -> String {
@@ -150,17 +157,32 @@ fn resolve_relay_addr() -> Result<SocketAddr, String> {
     }
 }
 
-fn read_relay_key() -> Option<[u8; 32]> {
-    let value = std::env::var("HUSH_RELAY_KEY").ok()?;
-    let trimmed = value.trim();
-    if trimmed.len() != 64 {
-        return None;
+const RELAY_KEY_ERROR: &str = "HUSH_RELAY_KEY is invalid: expected 64 hexadecimal characters";
+
+fn parse_relay_key(value: &str) -> Result<Option<[u8; 32]>, String> {
+    let bytes = value.trim().as_bytes();
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    if bytes.len() != 64 {
+        return Err(RELAY_KEY_ERROR.to_string());
     }
     let mut key = [0u8; 32];
-    for (byte, chunk) in key.iter_mut().zip(trimmed.as_bytes().chunks_exact(2)) {
-        *byte = (hex_nibble(chunk[0])? << 4) | hex_nibble(chunk[1])?;
+    for (byte, pair) in key.iter_mut().zip(bytes.as_chunks::<2>().0) {
+        let (Some(high), Some(low)) = (hex_nibble(pair[0]), hex_nibble(pair[1])) else {
+            return Err(RELAY_KEY_ERROR.to_string());
+        };
+        *byte = (high << 4) | low;
     }
-    Some(key)
+    Ok(Some(key))
+}
+
+fn read_relay_key() -> Result<Option<[u8; 32]>, String> {
+    match std::env::var("HUSH_RELAY_KEY") {
+        Ok(value) => parse_relay_key(&value),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(RELAY_KEY_ERROR.to_string()),
+    }
 }
 
 fn hex_nibble(b: u8) -> Option<u8> {
@@ -1093,10 +1115,9 @@ fn send_join_everywhere(socket: &UdpSocket, relay_link: &RefCell<RelayLink>, raw
     let _ = socket.send_to(raw, bcast);
 }
 
-fn drain_udp_packets(socket: &UdpSocket, out: &mut Vec<(Vec<u8>, SocketAddr)>) {
-    let mut buf = [0u8; core_net::chunk::MAX_MESSAGE_BYTES];
+fn drain_udp_packets(socket: &UdpSocket, buf: &mut [u8], out: &mut Vec<(Vec<u8>, SocketAddr)>) {
     for _ in 0..160 {
-        match socket.recv_from(&mut buf) {
+        match socket.recv_from(buf) {
             Ok((len, src)) => out.push((buf[..len].to_vec(), src)),
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => break,
             Err(_) => continue,
@@ -1118,13 +1139,37 @@ fn send_datagram(
     }
 }
 
+fn seal_relay_packet<'a>(relay_key: Option<[u8; 32]>, pkt: &'a [u8]) -> Cow<'a, [u8]> {
+    match relay_key {
+        Some(key) => Cow::Owned(relay_seal(&key, pkt)),
+        None => Cow::Borrowed(pkt),
+    }
+}
+
+fn open_relay_packet(
+    relay_key: Option<[u8; 32]>,
+    configured_relay: SocketAddr,
+    src: SocketAddr,
+    mut pkt: Vec<u8>,
+) -> Option<Vec<u8>> {
+    match relay_key {
+        Some(key) if src == configured_relay => {
+            let len = relay_open_in_place(&key, &mut pkt)?;
+            pkt.truncate(len);
+            Some(pkt)
+        }
+        _ => Some(pkt),
+    }
+}
+
 fn send_media_packet(rt: &mut ActiveRuntime, pkt: &[u8], now: Instant) {
     rt.tx_bytes_window = rt.tx_bytes_window.saturating_add((pkt.len() + 28) as u64);
     let relay = rt.relay_addr;
     let send_relay = rt.direct_peers.is_empty() || rt.has_relay_peers;
     let has_relay = rt.has_relay_peers;
     if send_relay {
-        send_datagram(&rt.socket, &mut rt.net_sim, pkt, relay, now);
+        let sealed = seal_relay_packet(rt.relay_key, pkt);
+        send_datagram(&rt.socket, &mut rt.net_sim, &sealed, relay, now);
     }
     for &dst in rt.direct_peers.values() {
         if dst != relay || !has_relay {
@@ -1143,7 +1188,8 @@ fn forward_lan_media(rt: &ActiveRuntime, sender_id: u16, src: SocketAddr, pkt: &
         }
     }
     if rt.has_relay_peers && src != rt.relay_addr {
-        let _ = rt.socket.send_to(pkt, rt.relay_addr);
+        let sealed = seal_relay_packet(rt.relay_key, pkt);
+        let _ = rt.socket.send_to(&sealed, rt.relay_addr);
     }
 }
 
@@ -1216,8 +1262,8 @@ fn is_slot_leader(rt: &ActiveRuntime) -> bool {
     rt.pending_guest_pake.is_none()
         && !rt
             .remote_order
-            .iter()
-            .any(|&id| id < rt.session.local_sender_id)
+            .first()
+            .is_some_and(|&id| id < rt.session.local_sender_id)
 }
 
 fn request_keyframes(rt: &mut ActiveRuntime) {
@@ -1234,6 +1280,25 @@ fn maybe_force_keyframe(rt: &mut ActiveRuntime, now: Instant) {
     if now.duration_since(rt.last_keyframe_force) >= Duration::from_millis(1200) {
         request_keyframes(rt);
         rt.last_keyframe_force = now;
+    }
+}
+
+fn request_peer_keyframe(
+    rt: &mut ActiveRuntime,
+    peer_id: u16,
+    stream_kind: u8,
+    min_interval: Duration,
+    now: Instant,
+) {
+    let can_send = rt
+        .remote_last_pli
+        .get(&(peer_id, stream_kind))
+        .map(|&t| now.duration_since(t) >= min_interval)
+        .unwrap_or(true);
+    if can_send {
+        rt.remote_last_pli.insert((peer_id, stream_kind), now);
+        rt.pli_seq = rt.pli_seq.wrapping_add(1);
+        let _ = rt.enqueue_sealed_media(8, 0, rt.pli_seq, &[stream_kind]);
     }
 }
 
@@ -2142,7 +2207,6 @@ pub fn run() -> Result<(), slint::PlatformError> {
                         ui.get_initial_pin()
                     };
                     let url = share::generate_share_url(&code);
-                    ui.set_share_url(url.clone().into());
                     let _ = share::share("hush meeting", &format!("Join my hush meeting: {}", url));
                 }
             });
@@ -2174,6 +2238,11 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 if update::install(&dest) {
                     #[cfg(target_os = "windows")]
                     let _ = slint::invoke_from_event_loop(move || std::process::exit(0));
+                    #[cfg(target_os = "android")]
+                    {
+                        set_update_label(&ui_weak, "Installer opened");
+                        UPDATE_IN_PROGRESS.store(false, Ordering::SeqCst);
+                    }
                 } else {
                     set_update_label(&ui_weak, "Update failed");
                     UPDATE_IN_PROGRESS.store(false, Ordering::SeqCst);
@@ -2302,7 +2371,14 @@ pub fn run() -> Result<(), slint::PlatformError> {
             let Ok(mut v3) = HushMeeting::new(sender_id) else {
                 return;
             };
-            let relay_key = read_relay_key();
+            let relay_key = match read_relay_key() {
+                Ok(key) => key,
+                Err(message) => {
+                    ui.set_status_is_error(true);
+                    ui.set_status_banner(message.into());
+                    return;
+                }
+            };
             let relay_link = RefCell::new(match &relay_key {
                 Some(key) => RelayLink::new_with_key(relay_addr, sender_id, *key),
                 None => RelayLink::new(relay_addr, sender_id),
@@ -2457,7 +2533,14 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 payload: msg1,
             }
             .encode();
-            let relay_key = read_relay_key();
+            let relay_key = match read_relay_key() {
+                Ok(key) => key,
+                Err(message) => {
+                    ui.set_status_is_error(true);
+                    ui.set_status_banner(message.into());
+                    return;
+                }
+            };
             let relay_link = RefCell::new(match &relay_key {
                 Some(key) => RelayLink::new_with_key(relay_addr, sender_id, *key),
                 None => RelayLink::new(relay_addr, sender_id),
@@ -2856,6 +2939,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
     let mic_flag = Arc::clone(&mic_muted);
     let cam_flag = Arc::clone(&camera_enabled);
     let scr_flag = Arc::clone(&screen_sharing);
+    let mut recv_buf = [0u8; core_net::chunk::MAX_MESSAGE_BYTES];
+    let mut incoming: Vec<(Vec<u8>, SocketAddr)> = Vec::new();
+    let mut decoded_audio_frames: Vec<[f32; VOICE_FRAME_SAMPLES]> = Vec::new();
 
     timer.start(TimerMode::Repeated, Duration::from_millis(4), move || {
         let Some(ui) = ui_weak.upgrade() else { return };
@@ -2865,6 +2951,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
             let mut guard = runtime_ref.borrow_mut();
             let Some(rt) = guard.as_mut() else { return };
             let now = Instant::now();
+            incoming.clear();
+            decoded_audio_frames.clear();
 
             if let Some(exp_at) = rt.relay_expired_at
                 && rt.pending_guest_pake.is_some()
@@ -2921,21 +3009,16 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 ui.set_code_copied(false);
             }
 
-            let mut incoming: Vec<(Vec<u8>, SocketAddr)> = Vec::new();
-            drain_udp_packets(&rt.socket, &mut incoming);
+            drain_udp_packets(&rt.socket, &mut recv_buf, &mut incoming);
             if let Some(ref lan) = rt.lan_socket {
-                drain_udp_packets(lan, &mut incoming);
+                drain_udp_packets(lan, &mut recv_buf, &mut incoming);
             }
 
             rt.control_reassembler.expire(now);
-            let mut decoded_audio_frames: Vec<[f32; VOICE_FRAME_SAMPLES]> = Vec::new();
-            for (pkt, src) in incoming {
-                let pkt = match rt.relay_key {
-                    Some(key) => match relay_open(&key, &pkt) {
-                        Some(inner) => inner,
-                        None => continue,
-                    },
-                    None => pkt,
+            for (pkt, src) in incoming.drain(..) {
+                let Some(pkt) = open_relay_packet(rt.relay_key, rt.configured_relay, src, pkt)
+                else {
+                    continue;
                 };
                 if abort_message.is_some() {
                     break;
@@ -2948,16 +3031,15 @@ pub fn run() -> Result<(), slint::PlatformError> {
                             let _ = rt.socket.send_to(&datagram, rt.configured_relay);
                         }
                     } else {
-                        let assembled = if pkt[4] == CHUNK_FRAME_TYPE {
+                        let sig = if pkt[4] == CHUNK_FRAME_TYPE {
                             Chunk::decode(&pkt)
                                 .ok()
                                 .and_then(|chunk| rt.control_reassembler.accept(src, chunk, now))
+                                .and_then(|frame| ControlSignal::decode(&frame).ok())
                         } else {
-                            Some(pkt.clone())
+                            ControlSignal::decode(&pkt).ok()
                         };
-                        if let Some(frame) = assembled
-                            && let Ok(sig) = ControlSignal::decode(&frame)
-                        {
+                        if let Some(sig) = sig {
                             let (cam_live, scr_live) = local_media_flags(
                                 rt,
                                 cam_flag.load(Ordering::Relaxed),
@@ -3100,16 +3182,13 @@ pub fn run() -> Result<(), slint::PlatformError> {
                                 au,
                             );
                             if gap {
-                                let can_send = rt
-                                    .remote_last_pli
-                                    .get(&(hdr.sender_id, 1))
-                                    .map(|&t| now.duration_since(t) >= Duration::from_millis(300))
-                                    .unwrap_or(true);
-                                if can_send {
-                                    rt.remote_last_pli.insert((hdr.sender_id, 1), now);
-                                    rt.pli_seq = rt.pli_seq.wrapping_add(1);
-                                    let _ = rt.enqueue_sealed_media(8, 0, rt.pli_seq, &[1]);
-                                }
+                                request_peer_keyframe(
+                                    rt,
+                                    hdr.sender_id,
+                                    1,
+                                    CAM_KEYFRAME_REQUEST_INTERVAL,
+                                    now,
+                                );
                             }
                         }
                     } else if hdr.media_kind == 7 {
@@ -3127,16 +3206,13 @@ pub fn run() -> Result<(), slint::PlatformError> {
                                 au,
                             );
                             if gap {
-                                let can_send = rt
-                                    .remote_last_pli
-                                    .get(&(hdr.sender_id, 7))
-                                    .map(|&t| now.duration_since(t) >= Duration::from_millis(600))
-                                    .unwrap_or(true);
-                                if can_send {
-                                    rt.remote_last_pli.insert((hdr.sender_id, 7), now);
-                                    rt.pli_seq = rt.pli_seq.wrapping_add(1);
-                                    let _ = rt.enqueue_sealed_media(8, 0, rt.pli_seq, &[7]);
-                                }
+                                request_peer_keyframe(
+                                    rt,
+                                    hdr.sender_id,
+                                    7,
+                                    SCREEN_KEYFRAME_REQUEST_INTERVAL,
+                                    now,
+                                );
                             }
                         }
                     } else if hdr.media_kind == 8 {
@@ -3296,23 +3372,22 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 }
 
                 if rt.session.second_pin().is_some() {
-                    let peers_snapshot = rt.remote_order.clone();
-                    for peer_id in peers_snapshot {
+                    for index in 0..rt.remote_order.len() {
+                        let peer_id = rt.remote_order[index];
                         if *rt.remote_cam_on.get(&peer_id).unwrap_or(&false) {
                             let missing_or_stale = rt
                                 .remote_cam_last_frame
                                 .get(&peer_id)
                                 .map(|&t| now.duration_since(t) > Duration::from_millis(900))
                                 .unwrap_or(true);
-                            let can_send = rt
-                                .remote_last_pli
-                                .get(&(peer_id, 1))
-                                .map(|&t| now.duration_since(t) >= Duration::from_millis(300))
-                                .unwrap_or(true);
-                            if missing_or_stale && can_send {
-                                rt.remote_last_pli.insert((peer_id, 1), now);
-                                rt.pli_seq = rt.pli_seq.wrapping_add(1);
-                                let _ = rt.enqueue_sealed_media(8, 0, rt.pli_seq, &[1]);
+                            if missing_or_stale {
+                                request_peer_keyframe(
+                                    rt,
+                                    peer_id,
+                                    1,
+                                    CAM_KEYFRAME_REQUEST_INTERVAL,
+                                    now,
+                                );
                             }
                         }
                         if *rt.remote_screen_on.get(&peer_id).unwrap_or(&false) {
@@ -3321,15 +3396,14 @@ pub fn run() -> Result<(), slint::PlatformError> {
                                 .get(&peer_id)
                                 .map(|&t| now.duration_since(t) > Duration::from_millis(3_000))
                                 .unwrap_or(true);
-                            let can_send = rt
-                                .remote_last_pli
-                                .get(&(peer_id, 7))
-                                .map(|&t| now.duration_since(t) >= Duration::from_millis(600))
-                                .unwrap_or(true);
-                            if missing_or_stale && can_send {
-                                rt.remote_last_pli.insert((peer_id, 7), now);
-                                rt.pli_seq = rt.pli_seq.wrapping_add(1);
-                                let _ = rt.enqueue_sealed_media(8, 0, rt.pli_seq, &[7]);
+                            if missing_or_stale {
+                                request_peer_keyframe(
+                                    rt,
+                                    peer_id,
+                                    7,
+                                    SCREEN_KEYFRAME_REQUEST_INTERVAL,
+                                    now,
+                                );
                             }
                         }
                     }
@@ -4279,6 +4353,7 @@ fn handle_incoming_control(
 mod tests {
     use super::*;
     use core_group::v3::{HushGuest, HushHost};
+    use core_net::relay_link::relay_open;
 
     const SLOT: [u8; 8] = [0x44; 8];
     const PRS: &[u8] = b"123456";
@@ -4401,5 +4476,59 @@ mod tests {
         let outcome = resolve_relay_addr();
         unsafe { std::env::remove_var("HUSH_RELAY_ADDR") };
         assert!(outcome.is_err());
+    }
+
+    #[test]
+    fn the_relay_key_parser_only_accepts_64_hex_digits() {
+        let key = [0x5au8; 32];
+        let hex = hex_key(&key);
+        assert_eq!(parse_relay_key(&hex), Ok(Some(key)));
+        assert_eq!(parse_relay_key(&hex.to_uppercase()), Ok(Some(key)));
+        assert_eq!(parse_relay_key(&format!("  {hex}\n")), Ok(Some(key)));
+        assert_eq!(parse_relay_key(""), Ok(None));
+        assert_eq!(parse_relay_key("   "), Ok(None));
+        for invalid in [
+            "abc".to_string(),
+            hex[..63].to_string(),
+            format!("{hex}00"),
+            hex.replacen('5', "g", 1),
+        ] {
+            assert!(parse_relay_key(&invalid).is_err(), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn relay_bound_media_is_sealed_and_direct_media_is_raw() {
+        let key = [0x42u8; 32];
+        let plaintext = b"media";
+        let sealed = seal_relay_packet(Some(key), plaintext);
+        assert!(matches!(&sealed, Cow::Owned(_)));
+        assert_ne!(&*sealed, &plaintext[..]);
+        assert_eq!(relay_open(&key, &sealed).as_deref(), Some(&plaintext[..]));
+        let raw = seal_relay_packet(None, plaintext);
+        assert!(matches!(&raw, Cow::Borrowed(_)));
+        assert_eq!(&*raw, &plaintext[..]);
+    }
+
+    #[test]
+    fn only_relay_packets_are_opened_when_keyed() {
+        let key = [0x42u8; 32];
+        let relay: SocketAddr = "127.0.0.1:3478".parse().unwrap();
+        let direct: SocketAddr = "192.0.2.10:4000".parse().unwrap();
+        let plaintext = b"media";
+        let sealed = relay_seal(&key, plaintext);
+        assert_eq!(
+            open_relay_packet(Some(key), relay, relay, sealed).as_deref(),
+            Some(&plaintext[..])
+        );
+        assert_eq!(
+            open_relay_packet(Some(key), relay, direct, plaintext.to_vec()).as_deref(),
+            Some(&plaintext[..])
+        );
+        assert!(open_relay_packet(Some(key), relay, relay, plaintext.to_vec()).is_none());
+        assert_eq!(
+            open_relay_packet(None, relay, relay, plaintext.to_vec()).as_deref(),
+            Some(&plaintext[..])
+        );
     }
 }

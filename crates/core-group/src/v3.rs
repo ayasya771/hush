@@ -35,14 +35,6 @@ pub struct HushMeeting {
     pake_key: Option<SessionKey>,
 }
 
-impl Drop for HushMeeting {
-    fn drop(&mut self) {
-        if let Some(ref mut key) = self.pake_key {
-            key.zeroize();
-        }
-    }
-}
-
 impl HushMeeting {
     fn require_group(&self) -> Result<&MeetingGroup, HushMeetingError> {
         self.group.as_ref().ok_or(HushMeetingError::FrameLength)

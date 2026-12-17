@@ -60,5 +60,6 @@ fuzz_target!(|data: &[u8]| {
     let opened_welcome = open_welcome(&guest_key, &SLOT, HOST_ID, &sealed_welcome)
         .expect("the sealed welcome opens");
     assert!(guest.session_mut().join_group(&opened_welcome).is_ok());
-    assert!(host.session_mut().process_commit(&commit).is_ok());
+    assert_eq!(host.session().epoch(), guest.session().epoch());
+    assert!(host.session_mut().process_commit(&commit).is_err());
 });

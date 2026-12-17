@@ -27,7 +27,7 @@ Protocol version 3.
   upgrades.
 - Three Windows installers, one per processor family, and an Android package.
 - Linux packages for x86_64 and aarch64 (AppImage, .deb, tar.gz), an x86_64 `.rpm`, and a ChromeOS install guide.
-- `HUSH_RELAY_KEY` for an authenticated, encrypted relay control channel using ChaCha20-Poly1305.
+- `HUSH_RELAY_KEY` for authenticated, encrypted relay datagrams using ChaCha20-Poly1305.
 - A bounded missed-call check: the client retries the join a few times and then reports "Call was missed" instead of waiting forever.
 - The Edition VI logo kit in the application: the lobby and in-call header carry the light or dark signature for the active theme, and the window icon follows the theme too.
 - Windowed-maximized as the default on Windows, Linux, and ChromeOS (taskbar visible), with double-click on the background or a video tile toggling true fullscreen; Android opens immersive fullscreen.
@@ -52,10 +52,13 @@ Protocol version 3.
 - The agreement text is shown without hash markers and in a bold face.
 - The relay address variable is `HUSH_RELAY_ADDR` and the network simulator
   variable is `HUSH_NET_SIM`.
+- Reduced allocation and copying in chunking, relay decryption, voice bundling,
+  video conversion, CPace transcripts and ML-KEM arithmetic; network, audio and
+  video buffers are reused without changing wire formats or cryptographic outputs.
 
 ### Fixed
 
-- The relay no longer accepts forged or tampered control frames when `HUSH_RELAY_KEY` is set; it seals its own replies and drops unauthenticated datagrams.
+- The relay no longer accepts forged or tampered datagrams when `HUSH_RELAY_KEY` is set; it seals replies and forwarded packets and drops unauthenticated input.
 - A call that never connects now ends with a clear "Call was missed" notice after bounded retries instead of hanging in the join state.
 - The Windows ARM64 build now embeds the application icon, matching the x64 and x86 installers.
 - The Windows installer no longer flickers: theme branding is applied after the wizard window exists, and the top-right header now shows the green h app icon instead of the full wordmark on both themes.
@@ -73,7 +76,7 @@ Protocol version 3.
 
 ### Security
 
-- Relay control frames are sealed and authenticated with ChaCha20-Poly1305 when `HUSH_RELAY_KEY` is configured; unauthenticated datagrams are dropped.
+- Relay datagrams are sealed and authenticated with ChaCha20-Poly1305 when `HUSH_RELAY_KEY` is configured; unauthenticated input is dropped.
 - Missed-call retries are bounded to a few attempts inside the join window, with no call history kept and no later callback.
 - Zeroization coverage for the password-authenticated exchange.
 - A dudect timing suite for the password-authenticated exchange.

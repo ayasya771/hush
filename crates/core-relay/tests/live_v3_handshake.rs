@@ -178,21 +178,28 @@ impl Peer {
     }
 }
 
-fn route_for(signal: &ControlSignal) -> Route {
+fn send_large(peer: &Peer, signal: &ControlSignal, message_id: u32) {
     let encoded = signal.encode();
-    Route {
+    let route = Route {
         slot_id: core_net::relay_link::route_slot(signal),
         sender_id: GUEST_ID,
         kind: encoded[4],
-    }
-}
-
-fn send_large(peer: &Peer, signal: &ControlSignal, message_id: u32) {
-    let encoded = signal.encode();
-    let route = route_for(signal);
+    };
     let datagrams = split_message(route, message_id, peer.cookie(), &encoded).expect("v3 chunks");
     for datagram in datagrams {
         peer.send_raw(&datagram);
+    }
+}
+
+fn payload_of(signal: &ControlSignal) -> &[u8] {
+    match signal {
+        ControlSignal::PakeInit { payload, .. }
+        | ControlSignal::PakeResp { payload, .. }
+        | ControlSignal::PakeFin { payload, .. }
+        | ControlSignal::KeyPackage { payload, .. }
+        | ControlSignal::Welcome { payload, .. }
+        | ControlSignal::Commit { payload, .. } => payload,
+        _ => panic!("signal carries no payload: {signal:?}"),
     }
 }
 
@@ -232,12 +239,8 @@ fn two_v3_peers_reach_a_shared_group_through_a_real_relay() {
     let received = host_peer.expect("the guest offer at the host");
     assert!(matches!(received, ControlSignal::PakeInit { .. }));
 
-    let offer_payload = match &offer {
-        ControlSignal::PakeInit { payload, .. } => payload.clone(),
-        _ => panic!("the offer is a pake offer"),
-    };
     let msg2 = host
-        .respond(PRS, &host_context, b"", &offer_payload, &mut rng)
+        .respond(PRS, &host_context, b"", payload_of(&offer), &mut rng)
         .expect("host answer");
     let answer = ControlSignal::PakeResp {
         slot_id: SLOT,
@@ -250,12 +253,8 @@ fn two_v3_peers_reach_a_shared_group_through_a_real_relay() {
     let received = guest_peer.expect("the host answer at the guest");
     assert!(matches!(received, ControlSignal::PakeResp { .. }));
 
-    let answer_payload = match &answer {
-        ControlSignal::PakeResp { payload, .. } => payload.clone(),
-        _ => panic!("the answer is a pake answer"),
-    };
     let (guest_key, msg3) = guest
-        .finish(PRS, &guest_context, &answer_payload, &mut rng)
+        .finish(PRS, &guest_context, payload_of(&answer), &mut rng)
         .expect("guest seal");
     let host_key = host.finish(&msg3, &mut rng).expect("host confirm");
     assert!(guest_key.constant_time_eq(&host_key));
@@ -274,12 +273,8 @@ fn two_v3_peers_reach_a_shared_group_through_a_real_relay() {
     let received = host_peer.expect("the key package at the host");
     assert!(matches!(received, ControlSignal::KeyPackage { .. }));
 
-    let package_payload = match &package {
-        ControlSignal::KeyPackage { payload, .. } => payload.clone(),
-        _ => panic!("the package is a key package"),
-    };
-    let opened_package =
-        open_key_package(&host_key, &SLOT, GUEST_ID, &package_payload).expect("open key package");
+    let opened_package = open_key_package(&host_key, &SLOT, GUEST_ID, payload_of(&package))
+        .expect("open key package");
     let (commit, welcome) = host
         .session_mut()
         .add_member(&opened_package)
@@ -296,12 +291,8 @@ fn two_v3_peers_reach_a_shared_group_through_a_real_relay() {
     let received = guest_peer.expect("the welcome at the guest");
     assert!(matches!(received, ControlSignal::Welcome { .. }));
 
-    let welcome_payload = match &welcome_frame {
-        ControlSignal::Welcome { payload, .. } => payload.clone(),
-        _ => panic!("the frame is a welcome"),
-    };
     let opened_welcome =
-        open_welcome(&guest_key, &SLOT, HOST_ID, &welcome_payload).expect("open welcome");
+        open_welcome(&guest_key, &SLOT, HOST_ID, payload_of(&welcome_frame)).expect("open welcome");
     guest
         .session_mut()
         .join_group(&opened_welcome)
@@ -402,12 +393,8 @@ fn a_v3_guest_with_the_wrong_code_never_reaches_the_group() {
         ControlSignal::PakeInit { .. }
     ));
 
-    let offer_payload = match &offer {
-        ControlSignal::PakeInit { payload, .. } => payload.clone(),
-        _ => panic!("the offer is a pake offer"),
-    };
     let msg2 = host
-        .respond(PRS, &wrong_context, b"", &offer_payload, &mut rng)
+        .respond(PRS, &wrong_context, b"", payload_of(&offer), &mut rng)
         .expect("host answer");
     let answer = ControlSignal::PakeResp {
         slot_id: SLOT,
@@ -422,12 +409,8 @@ fn a_v3_guest_with_the_wrong_code_never_reaches_the_group() {
         ControlSignal::PakeResp { .. }
     ));
 
-    let answer_payload = match &answer {
-        ControlSignal::PakeResp { payload, .. } => payload.clone(),
-        _ => panic!("the answer is a pake answer"),
-    };
     let (guest_key, msg3) = guest
-        .finish(PRS, &context, &answer_payload, &mut rng)
+        .finish(PRS, &context, payload_of(&answer), &mut rng)
         .expect("guest seal");
     let host_key = host.finish(&msg3, &mut rng).expect("host confirm");
     assert!(!guest_key.constant_time_eq(&host_key));

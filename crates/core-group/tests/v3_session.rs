@@ -1,3 +1,4 @@
+use core_crypto::SessionKey;
 use core_crypto::pq_mlkem1024::OsEntropy;
 use core_group::v3::{
     HushGuest, HushHost, HushMeetingError, bind_public_context, open_key_package, open_welcome,
@@ -13,22 +14,38 @@ fn public_context() -> Vec<u8> {
     bind_public_context(3, &SLOT, JOINER_ID, HOST_ID)
 }
 
-#[test]
-fn the_full_v3_handshake_reaches_a_shared_group_and_shared_media() {
+fn handshake_with(
+    host: &mut HushHost,
+    joiner: &mut HushGuest,
+    host_prs: &[u8],
+    joiner_prs: &[u8],
+    host_context: &[u8],
+    joiner_context: &[u8],
+) -> (SessionKey, SessionKey) {
     let mut rng = OsEntropy;
-    let mut host = HushHost::new(HOST_ID).unwrap();
-    let mut joiner = HushGuest::new(JOINER_ID).unwrap();
-
     let msg1 = joiner
-        .initiate(PRS, &public_context(), b"", &mut rng)
+        .initiate(joiner_prs, joiner_context, b"", &mut rng)
         .unwrap();
     let msg2 = host
-        .respond(PRS, &public_context(), b"", &msg1, &mut rng)
+        .respond(host_prs, host_context, b"", &msg1, &mut rng)
         .unwrap();
     let (joiner_key, msg3) = joiner
-        .finish(PRS, &public_context(), &msg2, &mut rng)
+        .finish(joiner_prs, joiner_context, &msg2, &mut rng)
         .unwrap();
     let host_key = host.finish(&msg3, &mut rng).unwrap();
+    (joiner_key, host_key)
+}
+
+fn handshake(host: &mut HushHost, joiner: &mut HushGuest) -> (SessionKey, SessionKey) {
+    let context = public_context();
+    handshake_with(host, joiner, PRS, PRS, &context, &context)
+}
+
+#[test]
+fn the_full_v3_handshake_reaches_a_shared_group_and_shared_media() {
+    let mut host = HushHost::new(HOST_ID).unwrap();
+    let mut joiner = HushGuest::new(JOINER_ID).unwrap();
+    let (joiner_key, host_key) = handshake(&mut host, &mut joiner);
     assert!(joiner_key.constant_time_eq(&host_key));
 
     let key_package = joiner.session().key_package().unwrap();
@@ -65,26 +82,16 @@ fn the_full_v3_handshake_reaches_a_shared_group_and_shared_media() {
 
 #[test]
 fn a_wrong_password_never_agrees() {
-    let mut rng = OsEntropy;
     let mut host = HushHost::new(HOST_ID).unwrap();
     let mut joiner = HushGuest::new(JOINER_ID).unwrap();
-
-    let msg1 = joiner
-        .initiate(PRS, &public_context(), b"", &mut rng)
-        .unwrap();
-    let msg2 = host
-        .respond(b"654321", &public_context(), b"", &msg1, &mut rng)
-        .unwrap();
-    let (joiner_key, msg3) = joiner
-        .finish(PRS, &public_context(), &msg2, &mut rng)
-        .unwrap();
-    let host_key = host.finish(&msg3, &mut rng).unwrap();
+    let context = public_context();
+    let (joiner_key, host_key) =
+        handshake_with(&mut host, &mut joiner, b"654321", PRS, &context, &context);
     assert!(!joiner_key.constant_time_eq(&host_key));
 }
 
 #[test]
 fn a_version_mismatch_in_the_public_context_never_agrees() {
-    let mut rng = OsEntropy;
     let mut host = HushHost::new(HOST_ID).unwrap();
     let mut joiner = HushGuest::new(JOINER_ID).unwrap();
 
@@ -92,33 +99,16 @@ fn a_version_mismatch_in_the_public_context_never_agrees() {
     let last = other.len() - 1;
     other[last] = 2;
 
-    let msg1 = joiner
-        .initiate(PRS, &public_context(), b"", &mut rng)
-        .unwrap();
-    let msg2 = host.respond(PRS, &other, b"", &msg1, &mut rng).unwrap();
-    let (joiner_key, msg3) = joiner
-        .finish(PRS, &public_context(), &msg2, &mut rng)
-        .unwrap();
-    let host_key = host.finish(&msg3, &mut rng).unwrap();
+    let context = public_context();
+    let (joiner_key, host_key) = handshake_with(&mut host, &mut joiner, PRS, PRS, &other, &context);
     assert!(!joiner_key.constant_time_eq(&host_key));
 }
 
 #[test]
 fn a_tampered_key_package_is_refused() {
-    let mut rng = OsEntropy;
     let mut host = HushHost::new(HOST_ID).unwrap();
     let mut joiner = HushGuest::new(JOINER_ID).unwrap();
-
-    let msg1 = joiner
-        .initiate(PRS, &public_context(), b"", &mut rng)
-        .unwrap();
-    let msg2 = host
-        .respond(PRS, &public_context(), b"", &msg1, &mut rng)
-        .unwrap();
-    let (joiner_key, msg3) = joiner
-        .finish(PRS, &public_context(), &msg2, &mut rng)
-        .unwrap();
-    let host_key = host.finish(&msg3, &mut rng).unwrap();
+    let (joiner_key, host_key) = handshake(&mut host, &mut joiner);
 
     let key_package = joiner.session().key_package().unwrap();
     let mut sealed = seal_key_package(&joiner_key, &SLOT, JOINER_ID, &key_package).unwrap();
@@ -129,20 +119,9 @@ fn a_tampered_key_package_is_refused() {
 
 #[test]
 fn a_key_package_sealed_for_another_sender_is_refused() {
-    let mut rng = OsEntropy;
     let mut host = HushHost::new(HOST_ID).unwrap();
     let mut joiner = HushGuest::new(JOINER_ID).unwrap();
-
-    let msg1 = joiner
-        .initiate(PRS, &public_context(), b"", &mut rng)
-        .unwrap();
-    let msg2 = host
-        .respond(PRS, &public_context(), b"", &msg1, &mut rng)
-        .unwrap();
-    let (joiner_key, msg3) = joiner
-        .finish(PRS, &public_context(), &msg2, &mut rng)
-        .unwrap();
-    let host_key = host.finish(&msg3, &mut rng).unwrap();
+    let (joiner_key, host_key) = handshake(&mut host, &mut joiner);
 
     let key_package = joiner.session().key_package().unwrap();
     let sealed = seal_key_package(&joiner_key, &SLOT, JOINER_ID, &key_package).unwrap();
@@ -151,20 +130,9 @@ fn a_key_package_sealed_for_another_sender_is_refused() {
 
 #[test]
 fn a_welcome_sealed_for_another_direction_is_refused() {
-    let mut rng = OsEntropy;
     let mut host = HushHost::new(HOST_ID).unwrap();
     let mut joiner = HushGuest::new(JOINER_ID).unwrap();
-
-    let msg1 = joiner
-        .initiate(PRS, &public_context(), b"", &mut rng)
-        .unwrap();
-    let msg2 = host
-        .respond(PRS, &public_context(), b"", &msg1, &mut rng)
-        .unwrap();
-    let (joiner_key, msg3) = joiner
-        .finish(PRS, &public_context(), &msg2, &mut rng)
-        .unwrap();
-    let host_key = host.finish(&msg3, &mut rng).unwrap();
+    let (joiner_key, host_key) = handshake(&mut host, &mut joiner);
 
     let key_package = joiner.session().key_package().unwrap();
     let sealed_kp = seal_key_package(&joiner_key, &SLOT, JOINER_ID, &key_package).unwrap();
@@ -192,13 +160,9 @@ fn complete_join(
     host: &mut HushHost,
     joiner: &mut HushGuest,
     joiner_id: u16,
-) -> (Vec<u8>, core_crypto::SessionKey) {
-    let mut rng = OsEntropy;
+) -> (Vec<u8>, SessionKey) {
     let context = bind_public_context(3, &SLOT, joiner_id, HOST_ID);
-    let msg1 = joiner.initiate(PRS, &context, b"", &mut rng).unwrap();
-    let msg2 = host.respond(PRS, &context, b"", &msg1, &mut rng).unwrap();
-    let (joiner_key, msg3) = joiner.finish(PRS, &context, &msg2, &mut rng).unwrap();
-    let host_key = host.finish(&msg3, &mut rng).unwrap();
+    let (joiner_key, host_key) = handshake_with(host, joiner, PRS, PRS, &context, &context);
     assert!(joiner_key.constant_time_eq(&host_key));
     let key_package = joiner.session().key_package().unwrap();
     let sealed = seal_key_package(&joiner_key, &SLOT, joiner_id, &key_package).unwrap();
@@ -261,20 +225,9 @@ fn meeting_codes_and_media_follow_every_membership_epoch() {
 
 #[test]
 fn the_pake_key_never_leaks_into_the_group_state() {
-    let mut rng = OsEntropy;
     let mut host = HushHost::new(HOST_ID).unwrap();
     let mut joiner = HushGuest::new(JOINER_ID).unwrap();
-
-    let msg1 = joiner
-        .initiate(PRS, &public_context(), b"", &mut rng)
-        .unwrap();
-    let msg2 = host
-        .respond(PRS, &public_context(), b"", &msg1, &mut rng)
-        .unwrap();
-    let (joiner_key, msg3) = joiner
-        .finish(PRS, &public_context(), &msg2, &mut rng)
-        .unwrap();
-    let host_key = host.finish(&msg3, &mut rng).unwrap();
+    let (joiner_key, host_key) = handshake(&mut host, &mut joiner);
     assert!(host.session().pake_key().is_some());
     assert!(joiner.session().pake_key().is_some());
     assert!(joiner_key.constant_time_eq(&host_key));

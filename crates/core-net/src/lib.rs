@@ -575,11 +575,13 @@ impl NetworkImpairment {
     }
 
     pub fn pop_ready(&mut self, now: Instant) -> Vec<(SocketAddr, Vec<u8>)> {
-        let (ready, remaining): (Vec<_>, Vec<_>) =
-            self.queue.drain(..).partition(|item| item.0 <= now);
-        self.queue = remaining;
+        let ready: Vec<_> = self
+            .queue
+            .extract_if(.., |item| item.0 <= now)
+            .map(|(_, dst, pkt)| (dst, pkt))
+            .collect();
         self.packets_delivered += ready.len() as u64;
-        ready.into_iter().map(|(_, dst, pkt)| (dst, pkt)).collect()
+        ready
     }
 }
 pub struct TwoLanePriorityQueue {
@@ -1391,11 +1393,8 @@ impl MeetingSession {
         self.last_rotation = now;
         self.participant_count = participant_count.max(2);
         self.punch_started_at = Some(now);
-        self.transport_path = if self.participant_count >= 3 {
-            TransportPath::BlindMicroSfu
-        } else {
-            TransportPath::HolePunching
-        };
+        self.transport_path = TransportPath::HolePunching;
+        self.sync_transport_path();
         self.reset_code_tries(None);
         Ok(())
     }

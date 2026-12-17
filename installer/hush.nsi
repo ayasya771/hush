@@ -101,7 +101,6 @@ SectionEnd
 
 Section /o "Pin to taskbar" SecTaskbar
   SetShellVarContext current
-  CreateShortCut "$SMPROGRAMS\${APP_NAME}\hush.lnk" "$INSTDIR\hush.exe" "" "$INSTDIR\hush.ico" 0
   CreateDirectory "${TASKBAR_DIR}"
   CopyFiles "$SMPROGRAMS\${APP_NAME}\hush.lnk" "${TASKBAR_DIR}\${APP_NAME}.lnk"
 SectionEnd

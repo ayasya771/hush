@@ -522,9 +522,6 @@ fn a_live_slot_stays_with_its_room_and_a_dead_one_can_be_reused() {
                 Some(_) => {}
                 None => {}
             }
-            if joined {
-                break;
-            }
         }
         assert!(
             !taken || !joined,
@@ -1197,7 +1194,7 @@ fn send_v3(peer: &Peer, signal: &ControlSignal, chunks: usize) {
     }
 }
 
-fn admit_v3_pair(relay: &Relay, host: &Peer, joiner: &Peer) {
+fn admit_v3_pair(host: &Peer, joiner: &Peer) {
     let init = v3_init();
     send_v3(joiner, &init, 1);
     assert_eq!(host.expect("v3 init"), init);
@@ -1213,7 +1210,6 @@ fn admit_v3_pair(relay: &Relay, host: &Peer, joiner: &Peer) {
     let welcome = v3_welcome();
     send_v3(host, &welcome, 7);
     assert_eq!(joiner.expect("v3 welcome"), welcome);
-    let _ = relay;
 }
 
 #[test]
@@ -1221,7 +1217,7 @@ fn v3_frames_cross_the_relay_and_commits_require_member_sources() {
     let relay = Relay::start();
     let host = registered_host(&relay);
     let joiner = relay.peer();
-    admit_v3_pair(&relay, &host, &joiner);
+    admit_v3_pair(&host, &joiner);
 
     let from_host = v3_commit(HOST, 0x61);
     send_v3(&host, &from_host, 3);

@@ -33,8 +33,7 @@ impl Secrets {
 
     fn find_in(&self, memory: &[u8]) -> BTreeMap<&'static str, usize> {
         let mut found = BTreeMap::new();
-        for offset in 0..memory.len() {
-            let window = &memory[offset..offset + 16];
+        for (offset, window) in memory.windows(16).enumerate() {
             if let Some(label) = self.short.get(window) {
                 found.insert(*label, offset);
             }

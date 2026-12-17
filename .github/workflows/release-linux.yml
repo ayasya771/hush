@@ -99,6 +99,9 @@ jobs:
           bash scripts/build-linux-package.sh "$TARGET"
           '
 
+      - name: give the checksum manifest a unique release-asset name
+        run: mv dist/linux/SHA256SUMS "dist/linux/SHA256SUMS-${{ matrix.arch }}"
+
       - name: upload artifacts
         uses: actions/upload-artifact@v4
         with:

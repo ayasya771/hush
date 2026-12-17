@@ -22,10 +22,10 @@ Then open <http://127.0.0.1:8787/>. There is no build step, framework, analytics
 
 | Section | Job |
 | --- | --- |
-| Hero | Signature, **Private calls. Nothing kept.**, the short subtitle `Private video calls without the clutter. No accounts, no chat, no feed. Just you and your loved ones.`, one centred **Download** button that jumps to the download section, and a small release rail. |
+| Hero | Signature, **Private calls. Nothing kept.**, the short subtitle `Encrypted video calls without the clutter. No accounts, no chat, no feed. Just you and your loved ones.`, and one centred **Download** button that jumps to the download section. |
 | 01 · The room | Three steps (open hush, share the code, join), the "when everyone leaves" line, a Verify reminder, and a drawn lobby plate. |
 | 02 · Privacy Policies | Four privacy facts with small print on the relay and the local profile, and the app-icon plate. |
-| 03 · Download | The v1.0.0 artifacts and the licence note. |
+| 03 · Download | The v1.0.0 artifacts. |
 | Footer | On-seal signature, relay guide, licence, security policy, copyright and Back to top. It sits outside `<main>` so it is exposed as a `contentinfo` landmark. |
 
 The page is deliberately short: no feature grid, FAQ, pricing, testimonials, stock photography or
@@ -90,7 +90,7 @@ Windows installers, the Android APK, the two AppImages and the amd64 `.deb`. The
 builds live under `dist/linux/` and are not linked from the page. The release workflows attach every
 artifact to a GitHub Release on a `v*` tag; no tag has been published yet, so the page does not link to
 a Releases page. When a release is published, point the rows at the release assets and update this
-README and the rail if needed.
+README if needed.
 
 The repository's root `.gitignore` excludes installers, APKs, AppImages, `.deb`/`.rpm` packages, and
 `docs/downloads/*` except `SHA256SUMS.txt`. Deploy `docs/downloads/` alongside the page, or host the
@@ -124,7 +124,7 @@ root `README.md`:
 - Lowercase `hush` in running text, including sentence starts, as in the brand book.
 - No "No logs", "nothing stored", "anonymous", "untraceable", "open source", "free" or "call anyone,
   anywhere" claims. The local profile is disclosed, as are relay metadata: the relay sees addresses,
-  packet sizes and timing, and relay control frames can only be authenticated when the relay and
+   packet sizes and timing, and relay datagrams can only be authenticated when the relay and
   clients share `HUSH_RELAY_KEY`. Self-hosting a relay is for personal use only;
   public/commercial/organisational hosting is not permitted by the licence, and the page does not invite it.
 - The licence is described as personal-use, not open source; it is accepted on first launch. The full
@@ -138,7 +138,7 @@ The social card's source is not shipped; it was rendered at 1200 × 630 from the
 - **Layout:** 1920, 1440, 1200, 1024, 900, 768, 719, 560, 390, 360 and 320 px in both themes — no
   horizontal overflow; nav stays centred, the theme toggle stays on the right edge, and only one hero
   logo is rendered. Screenshots reviewed at desktop, mobile 390 px and 320 px.
-- **Motion:** all 29 reveal targets start hidden below the fold and reach `is-in` after scrolling;
+- **Motion:** all 26 reveal targets start hidden below the fold and reach `is-in` after scrolling;
   hero blocks use the initial rise; reduced motion shows everything immediately.
 - **Theme:** light is the default even when the OS prefers dark. Clicking the toggle flips theme,
   `aria-label`, `aria-pressed` and `theme-color`; an explicit dark choice survives reload and clearing

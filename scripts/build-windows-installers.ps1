@@ -8,8 +8,10 @@ $Targets = @(
     [pscustomobject]@{ Arch = "arm64"; Target = "aarch64-pc-windows-gnullvm"; Output = "hush-setup-arm64.exe" }
 )
 
-$MingwArchive = "llvm-mingw-20251104-ucrt-x86_64.zip"
-$MingwUrl = "https://github.com/mstorsjo/llvm-mingw/releases/download/20251104/$MingwArchive"
+$MingwRelease = "20251104"
+$MingwDir = "llvm-mingw-$MingwRelease-ucrt-x86_64"
+$MingwArchive = "$MingwDir.zip"
+$MingwUrl = "https://github.com/mstorsjo/llvm-mingw/releases/download/$MingwRelease/$MingwArchive"
 
 function Get-NsisPath {
     $Candidates = @()
@@ -44,7 +46,7 @@ function Get-MingwBin {
     if ($env:HUSH_MINGW_DIR) {
         $Candidates += (Join-Path $env:HUSH_MINGW_DIR "bin")
     }
-    $Candidates += "C:\Users\Ayasya\tools\llvm-mingw-x64\llvm-mingw-20251104-ucrt-x86_64\bin"
+    $Candidates += "C:\Users\Ayasya\tools\llvm-mingw-x64\$MingwDir\bin"
     foreach ($Candidate in $Candidates) {
         if (Test-Path -LiteralPath (Join-Path $Candidate "aarch64-w64-mingw32-clang.exe")) {
             return $Candidate
@@ -60,7 +62,7 @@ function Get-MingwBin {
     if (-not (Test-Path -LiteralPath $Archive)) {
         Invoke-Checked "curl.exe" @("-L", "--fail", "-o", $Archive, $MingwUrl)
     }
-    $Extracted = Join-Path $Cache "llvm-mingw-20251104-ucrt-x86_64\bin"
+    $Extracted = Join-Path $Cache "$MingwDir\bin"
     if (-not (Test-Path -LiteralPath $Extracted)) {
         Invoke-Checked "tar.exe" @("-xf", $Archive, "-C", $Cache)
     }

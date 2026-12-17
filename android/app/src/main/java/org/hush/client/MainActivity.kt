@@ -18,6 +18,9 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.Toast
+import java.io.File
+import java.net.URL
+import javax.net.ssl.HttpsURLConnection
 
 class MainActivity : NativeActivity() {
     private external fun nativePermissions(camera: Boolean, microphone: Boolean)
@@ -87,6 +90,18 @@ class MainActivity : NativeActivity() {
             captureCallback?.let { unregisterScreenCaptureCallback(it) }
         }
         captureCallback = null
+        if (Build.VERSION.SDK_INT >= 35) {
+            recordingCallback?.let { callback ->
+                runCatching {
+                    val manager = getSystemService(Context.WINDOW_SERVICE)
+                    manager.javaClass.getMethod(
+                        "removeScreenRecordingCallback",
+                        java.util.function.Consumer::class.java
+                    ).invoke(manager, callback)
+                }
+            }
+        }
+        recordingCallback = null
         super.onDestroy()
     }
 
@@ -184,9 +199,57 @@ class MainActivity : NativeActivity() {
         )
     }
 
+    fun fetchUpdate(url: String): String? {
+        var connection: HttpsURLConnection? = null
+        return try {
+            val secure = URL(url).openConnection() as HttpsURLConnection
+            connection = secure
+            secure.connectTimeout = FETCH_TIMEOUT_MS
+            secure.readTimeout = FETCH_TIMEOUT_MS
+            secure.setRequestProperty("User-Agent", USER_AGENT)
+            if (secure.responseCode != 200) {
+                null
+            } else {
+                secure.inputStream.bufferedReader().use { it.readText() }
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    fun downloadUpdate(url: String, path: String): Boolean {
+        var connection: HttpsURLConnection? = null
+        return try {
+            val target = File(path)
+            target.parentFile?.mkdirs()
+            val secure = URL(url).openConnection() as HttpsURLConnection
+            connection = secure
+            secure.connectTimeout = DOWNLOAD_TIMEOUT_MS
+            secure.readTimeout = DOWNLOAD_TIMEOUT_MS
+            secure.setRequestProperty("User-Agent", USER_AGENT)
+            if (secure.responseCode != 200) {
+                false
+            } else {
+                secure.inputStream.use { input ->
+                    target.outputStream().use { output -> input.copyTo(output) }
+                }
+                true
+            }
+        } catch (_: Exception) {
+            false
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
     external fun installApk(path: String): Boolean
 
     companion object {
         private const val REQUEST_CODE = 7101
+        private const val USER_AGENT = "hush/1.0.0"
+        private const val FETCH_TIMEOUT_MS = 25_000
+        private const val DOWNLOAD_TIMEOUT_MS = 1_800_000
     }
 }

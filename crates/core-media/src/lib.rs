@@ -448,11 +448,11 @@ impl VoicePacketBundler {
     }
 
     fn flush_pending(&mut self) -> Vec<u8> {
-        let primary = std::mem::take(&mut self.pending);
-        let base_idx = primary[0].0;
-        let primary_count = primary.len().min(5) as u8;
+        let base_idx = self.pending[0].0;
+        let primary_count = self.pending.len().min(5) as u8;
 
-        let mut red_to_send: Vec<&[u8]> = Vec::new();
+        let mut red_to_send: [&[u8]; 3] = [&[]; 3];
+        let mut red_count = 0usize;
         let want_red = self.profile.red_frames.min(3) as u32;
         if want_red > 0 {
             for offset in (1..=want_red).rev() {
@@ -460,24 +460,27 @@ impl VoicePacketBundler {
                 if let Some((_, bytes)) = self.history.iter().find(|(i, _)| *i == target_idx)
                     && bytes.len() <= u8::MAX as usize
                 {
-                    red_to_send.push(bytes.as_slice());
+                    red_to_send[red_count] = bytes.as_slice();
+                    red_count += 1;
                 }
             }
         }
-        let red_count = red_to_send.len() as u8;
-        let flags = (primary_count & 0x07) | ((red_count & 0x07) << 3);
+        let flags = (primary_count & 0x07) | ((red_count as u8 & 0x07) << 3);
 
-        let total_payload: usize = red_to_send.iter().map(|b| 1 + b.len()).sum::<usize>()
-            + primary.iter().map(|(_, b)| 1 + b.len()).sum::<usize>();
+        let total_payload: usize = red_to_send[..red_count]
+            .iter()
+            .map(|b| 1 + b.len())
+            .sum::<usize>()
+            + self.pending.iter().map(|(_, b)| 1 + b.len()).sum::<usize>();
         let mut out = Vec::with_capacity(5 + total_payload);
         out.push(flags);
         out.extend_from_slice(&base_idx.to_be_bytes());
 
-        for r in red_to_send {
+        for r in &red_to_send[..red_count] {
             out.push(r.len() as u8);
             out.extend_from_slice(r);
         }
-        for (i, p) in primary {
+        for (i, p) in self.pending.drain(..) {
             out.push(p.len() as u8);
             out.extend_from_slice(&p);
             self.history.push_back((i, p));
@@ -497,13 +500,16 @@ pub struct VoiceRecoveryStats {
     pub dtx_keepalives: u64,
 }
 
-fn read_frames<'a>(payload: &'a [u8], count: usize, cursor: &mut usize) -> Option<Vec<&'a [u8]>> {
-    let mut frames = Vec::with_capacity(count);
-    for _ in 0..count {
+fn read_frames<'a>(payload: &'a [u8], count: usize, cursor: &mut usize) -> Option<[&'a [u8]; 7]> {
+    if count > 7 {
+        return None;
+    }
+    let mut frames: [&'a [u8]; 7] = [&[]; 7];
+    for frame in frames.iter_mut().take(count) {
         let len = *payload.get(*cursor)? as usize;
         let start = *cursor + 1;
         let end = start + len;
-        frames.push(payload.get(start..end)?);
+        *frame = payload.get(start..end)?;
         *cursor = end;
     }
     Some(frames)
@@ -584,14 +590,14 @@ impl VoicePacketUnpacker {
             }
         };
 
-        for (i, r) in red_frames.into_iter().enumerate() {
+        for (i, r) in red_frames.iter().take(red_count).enumerate() {
             let offset = (red_count - i) as u32;
             let r_idx = base_idx.wrapping_sub(offset);
             if r_idx >= cur_next && !self.pending.contains_key(&r_idx) {
                 self.pending.insert(r_idx, (r.to_vec(), true));
             }
         }
-        for (i, p) in primary_frames.into_iter().enumerate() {
+        for (i, p) in primary_frames.iter().take(primary_count).enumerate() {
             let p_idx = base_idx.wrapping_add(i as u32);
             if p_idx >= cur_next {
                 self.pending.insert(p_idx, (p.to_vec(), false));
@@ -701,9 +707,7 @@ impl OutputResampler {
         let prime = self.prime_frames.load(Ordering::Relaxed).clamp(1, 7);
         let max_frames = (prime * 3).clamp(4, 18);
         while rx.occupied_len() > VOICE_FRAME_SAMPLES * max_frames {
-            for _ in 0..VOICE_FRAME_SAMPLES {
-                let _ = rx.try_pop();
-            }
+            rx.skip(VOICE_FRAME_SAMPLES);
         }
         if !self.primed {
             if rx.occupied_len() < VOICE_FRAME_SAMPLES * prime {
@@ -885,9 +889,7 @@ fn pop_voice_frame(rx: &mut ringbuf::HeapCons<f32>) -> Option<[f32; VOICE_FRAME_
         return None;
     }
     let mut frame = [0.0f32; VOICE_FRAME_SAMPLES];
-    for slot in &mut frame {
-        *slot = rx.try_pop().unwrap_or(0.0);
-    }
+    let _ = rx.pop_slice(&mut frame);
     Some(frame)
 }
 
@@ -949,9 +951,7 @@ impl LockFreeAudioEngine {
     pub fn pop_20ms_capture(&mut self) -> Option<[f32; VOICE_FRAME_SAMPLES]> {
         let rx = self.mic_rx.as_mut()?;
         while rx.occupied_len() > VOICE_FRAME_SAMPLES * 6 {
-            for _ in 0..VOICE_FRAME_SAMPLES {
-                let _ = rx.try_pop();
-            }
+            rx.skip(VOICE_FRAME_SAMPLES);
         }
         pop_voice_frame(rx)
     }
@@ -994,8 +994,10 @@ impl SystemAudioCapture {
 
     pub fn pop_20ms(&mut self) -> Option<[f32; VOICE_FRAME_SAMPLES]> {
         let rx = self.rx.as_mut()?;
-        while rx.occupied_len() > VOICE_FRAME_SAMPLES * 3 {
-            let _ = rx.try_pop();
+        let limit = VOICE_FRAME_SAMPLES * 3;
+        while rx.occupied_len() > limit {
+            let excess = rx.occupied_len() - limit;
+            rx.skip(excess);
         }
         pop_voice_frame(rx)
     }
@@ -1062,7 +1064,7 @@ impl CameraCapture {
             };
 
             active_bg.store(true, Ordering::Relaxed);
-            let mut scratch_rgb = Vec::new();
+            let mut row_scratch = Vec::new();
             let mut x_lut = Vec::new();
             let mut last_converted = Instant::now() - Duration::from_secs(1);
 
@@ -1087,7 +1089,7 @@ impl CameraCapture {
                                 src_h,
                                 dst_w,
                                 dst_h,
-                                &mut scratch_rgb,
+                                &mut row_scratch,
                                 &mut x_lut,
                             );
                             if let Ok(mut slot) = latest_bg.lock() {
@@ -1218,7 +1220,7 @@ impl ScreenCapture {
             };
 
             active_bg.store(true, Ordering::Relaxed);
-            let mut scratch_rgb = Vec::new();
+            let mut row_scratch = Vec::new();
             let mut x_lut = Vec::new();
             let mut last_hash: Option<u64> = None;
             let mut last_pushed = Instant::now() - Duration::from_secs(5);
@@ -1276,7 +1278,7 @@ impl ScreenCapture {
                                 src_h,
                                 dst_w,
                                 dst_h,
-                                &mut scratch_rgb,
+                                &mut row_scratch,
                                 &mut x_lut,
                             );
                             if let Ok(mut slot) = latest_bg.lock() {
@@ -1361,7 +1363,7 @@ pub fn rgb8_crop_bilinear_to_yuv_i420(
     dst_w: usize,
     dst_h: usize,
 ) -> YuvI420Frame {
-    let mut scratch = Vec::new();
+    let mut row_scratch = Vec::new();
     let mut x_lut = Vec::new();
     rgb8_crop_bilinear_to_yuv_i420_scratch(
         rgb,
@@ -1369,7 +1371,7 @@ pub fn rgb8_crop_bilinear_to_yuv_i420(
         src_h,
         dst_w,
         dst_h,
-        &mut scratch,
+        &mut row_scratch,
         &mut x_lut,
     )
 }
@@ -1381,7 +1383,7 @@ pub fn rgba8_fit_bilinear_to_yuv_i420(
     dst_w: usize,
     dst_h: usize,
 ) -> YuvI420Frame {
-    let mut scratch = Vec::new();
+    let mut row_scratch = Vec::new();
     let mut x_lut = Vec::new();
     rgba8_fit_bilinear_to_yuv_i420_scratch(
         rgba,
@@ -1389,7 +1391,7 @@ pub fn rgba8_fit_bilinear_to_yuv_i420(
         src_h,
         dst_w,
         dst_h,
-        &mut scratch,
+        &mut row_scratch,
         &mut x_lut,
     )
 }
@@ -1479,25 +1481,92 @@ struct ScaleSpec {
     fill: Option<[u8; 3]>,
 }
 
-fn scale_rgb_bilinear(
+fn scale_rgb_row_bilinear(
+    src: &[u8],
+    src_w: usize,
+    src_h: usize,
+    spec: &ScaleSpec,
+    row_y: usize,
+    x_lut: &[(usize, usize, i32)],
+    out_row: &mut [u8],
+) {
+    if let Some(fill) = spec.fill {
+        for px in out_row.as_chunks_mut::<3>().0 {
+            px.copy_from_slice(&fill);
+        }
+    }
+    if row_y < spec.dst_y || row_y >= spec.dst_y + spec.dst_h {
+        return;
+    }
+    let dy = row_y - spec.dst_y;
+    let scale_y = spec.src_h as f32 / spec.dst_h as f32;
+    let max_sy = src_h - 1;
+    let fy = spec.src_y as f32 + (dy as f32 + 0.5) * scale_y - 0.5;
+    let y0 = (fy.floor().max(0.0) as usize).min(max_sy);
+    let y1 = (y0 + 1).min(max_sy);
+    let wy = ((fy - y0 as f32).clamp(0.0, 1.0) * 256.0) as i32;
+    let iwy = 256 - wy;
+
+    let src_stride = src_w * spec.bpp;
+    let row0 = y0 * src_stride;
+    let row1 = y1 * src_stride;
+    let out_base = spec.dst_x * 3;
+    for (dx, &(x0_off, x1_off, wx)) in x_lut.iter().enumerate() {
+        let iwx = 256 - wx;
+        let i00 = row0 + x0_off;
+        let i10 = row0 + x1_off;
+        let i01 = row1 + x0_off;
+        let i11 = row1 + x1_off;
+        let dst = out_base + dx * 3;
+
+        for ch in 0..3 {
+            let top = src[i00 + ch] as i32 * iwx + src[i10 + ch] as i32 * wx;
+            let bot = src[i01 + ch] as i32 * iwx + src[i11 + ch] as i32 * wx;
+            out_row[dst + ch] = ((top * iwy + bot * wy + 32768) >> 16) as u8;
+        }
+    }
+}
+
+#[inline]
+fn write_y_row(rgb_row: &[u8], y_row: &mut [u8]) {
+    for (px, out) in rgb_row.as_chunks::<3>().0.iter().zip(y_row.iter_mut()) {
+        let y = ((66 * px[0] as i32 + 129 * px[1] as i32 + 25 * px[2] as i32 + 128) >> 8) + 16;
+        *out = y.clamp(16, 235) as u8;
+    }
+}
+
+#[inline]
+fn write_uv_row(rgb_even: &[u8], rgb_odd: &[u8], u_row: &mut [u8], v_row: &mut [u8]) {
+    for (ux, (u_out, v_out)) in u_row.iter_mut().zip(v_row.iter_mut()).enumerate() {
+        let p = ux * 6;
+        let even = &rgb_even[p..p + 6];
+        let odd = &rgb_odd[p..p + 6];
+        let r = (even[0] as i32 + even[3] as i32 + odd[0] as i32 + odd[3] as i32 + 2) >> 2;
+        let g = (even[1] as i32 + even[4] as i32 + odd[1] as i32 + odd[4] as i32 + 2) >> 2;
+        let b = (even[2] as i32 + even[5] as i32 + odd[2] as i32 + odd[5] as i32 + 2) >> 2;
+        let u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
+        let v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+        *u_out = u.clamp(16, 240) as u8;
+        *v_out = v.clamp(16, 240) as u8;
+    }
+}
+
+fn scale_rgb_bilinear_to_yuv_i420(
     src: &[u8],
     src_w: usize,
     src_h: usize,
     spec: ScaleSpec,
-    scaled_rgb: &mut Vec<u8>,
+    row_rgb: &mut Vec<u8>,
     x_lut: &mut Vec<(usize, usize, i32)>,
-) {
-    scaled_rgb.resize(spec.out_w * spec.out_h * 3, 0);
-    if let Some(fill) = spec.fill {
-        for px in scaled_rgb.as_chunks_mut::<3>().0 {
-            px.copy_from_slice(&fill);
-        }
-    }
-    let scale_x = spec.src_w as f32 / spec.dst_w as f32;
-    let scale_y = spec.src_h as f32 / spec.dst_h as f32;
-    let max_sx = src_w - 1;
-    let max_sy = src_h - 1;
+) -> YuvI420Frame {
+    let uv_w = spec.out_w / 2;
+    let uv_h = spec.out_h / 2;
+    let mut y_plane = vec![0u8; spec.out_w * spec.out_h];
+    let mut u_plane = vec![128u8; uv_w * uv_h];
+    let mut v_plane = vec![128u8; uv_w * uv_h];
 
+    let scale_x = spec.src_w as f32 / spec.dst_w as f32;
+    let max_sx = src_w - 1;
     x_lut.clear();
     x_lut.reserve(spec.dst_w);
     for dx in 0..spec.dst_w {
@@ -1508,32 +1577,38 @@ fn scale_rgb_bilinear(
         x_lut.push((x0 * spec.bpp, x1 * spec.bpp, wx));
     }
 
-    let src_stride = src_w * spec.bpp;
-    for dy in 0..spec.dst_h {
-        let fy = spec.src_y as f32 + (dy as f32 + 0.5) * scale_y - 0.5;
-        let y0 = (fy.floor().max(0.0) as usize).min(max_sy);
-        let y1 = (y0 + 1).min(max_sy);
-        let wy = ((fy - y0 as f32).clamp(0.0, 1.0) * 256.0) as i32;
-        let iwy = 256 - wy;
+    let row_len = spec.out_w * 3;
+    row_rgb.resize(row_len * 2, 0);
+    let (row_even, row_odd) = row_rgb.split_at_mut(row_len);
 
-        let row0 = y0 * src_stride;
-        let row1 = y1 * src_stride;
-        let out_row = (spec.dst_y + dy) * spec.out_w;
+    for uy in 0..uv_h {
+        let row_y = uy * 2;
+        scale_rgb_row_bilinear(src, src_w, src_h, &spec, row_y, x_lut, row_even);
+        scale_rgb_row_bilinear(src, src_w, src_h, &spec, row_y + 1, x_lut, row_odd);
+        write_y_row(row_even, &mut y_plane[row_y * spec.out_w..][..spec.out_w]);
+        write_y_row(
+            row_odd,
+            &mut y_plane[(row_y + 1) * spec.out_w..][..spec.out_w],
+        );
+        write_uv_row(
+            row_even,
+            row_odd,
+            &mut u_plane[uy * uv_w..][..uv_w],
+            &mut v_plane[uy * uv_w..][..uv_w],
+        );
+    }
+    if spec.out_h % 2 == 1 {
+        let row_y = spec.out_h - 1;
+        scale_rgb_row_bilinear(src, src_w, src_h, &spec, row_y, x_lut, row_even);
+        write_y_row(row_even, &mut y_plane[row_y * spec.out_w..][..spec.out_w]);
+    }
 
-        for (dx, &(x0_off, x1_off, wx)) in x_lut.iter().enumerate() {
-            let iwx = 256 - wx;
-            let i00 = row0 + x0_off;
-            let i10 = row0 + x1_off;
-            let i01 = row1 + x0_off;
-            let i11 = row1 + x1_off;
-            let dst = (out_row + spec.dst_x + dx) * 3;
-
-            for ch in 0..3 {
-                let top = src[i00 + ch] as i32 * iwx + src[i10 + ch] as i32 * wx;
-                let bot = src[i01 + ch] as i32 * iwx + src[i11 + ch] as i32 * wx;
-                scaled_rgb[dst + ch] = ((top * iwy + bot * wy + 32768) >> 16) as u8;
-            }
-        }
+    YuvI420Frame {
+        width: spec.out_w,
+        height: spec.out_h,
+        y: y_plane,
+        u: u_plane,
+        v: v_plane,
     }
 }
 
@@ -1543,7 +1618,7 @@ fn rgb8_crop_bilinear_to_yuv_i420_scratch(
     src_h: usize,
     dst_w: usize,
     dst_h: usize,
-    scaled_rgb: &mut Vec<u8>,
+    row_rgb: &mut Vec<u8>,
     x_lut: &mut Vec<(usize, usize, i32)>,
 ) -> YuvI420Frame {
     let src_ratio = src_w as f32 / src_h as f32;
@@ -1565,7 +1640,7 @@ fn rgb8_crop_bilinear_to_yuv_i420_scratch(
         return rgb_crop_direct_to_yuv_i420(rgb, src_w, crop_x, crop_y, dst_w, dst_h);
     }
 
-    scale_rgb_bilinear(
+    scale_rgb_bilinear_to_yuv_i420(
         rgb,
         src_w,
         src_h,
@@ -1583,10 +1658,9 @@ fn rgb8_crop_bilinear_to_yuv_i420_scratch(
             out_h: dst_h,
             fill: None,
         },
-        scaled_rgb,
+        row_rgb,
         x_lut,
-    );
-    rgb_crop_direct_to_yuv_i420(scaled_rgb, dst_w, 0, 0, dst_w, dst_h)
+    )
 }
 
 fn rgba8_fit_bilinear_to_yuv_i420_scratch(
@@ -1595,7 +1669,7 @@ fn rgba8_fit_bilinear_to_yuv_i420_scratch(
     src_h: usize,
     dst_w: usize,
     dst_h: usize,
-    scaled_rgb: &mut Vec<u8>,
+    row_rgb: &mut Vec<u8>,
     x_lut: &mut Vec<(usize, usize, i32)>,
 ) -> YuvI420Frame {
     let src_ratio = src_w as f32 / src_h as f32;
@@ -1615,7 +1689,7 @@ fn rgba8_fit_bilinear_to_yuv_i420_scratch(
     let off_x = (dst_w - fit_w) / 2;
     let off_y = (dst_h - fit_h) / 2;
 
-    scale_rgb_bilinear(
+    scale_rgb_bilinear_to_yuv_i420(
         rgba,
         src_w,
         src_h,
@@ -1633,10 +1707,9 @@ fn rgba8_fit_bilinear_to_yuv_i420_scratch(
             out_h: dst_h,
             fill: Some([14, 15, 17]),
         },
-        scaled_rgb,
+        row_rgb,
         x_lut,
-    );
-    rgb_crop_direct_to_yuv_i420(scaled_rgb, dst_w, 0, 0, dst_w, dst_h)
+    )
 }
 
 pub struct H264VideoEncoder {
@@ -1760,22 +1833,25 @@ pub fn yuv_i420_to_rgba_into(frame: &YuvI420Frame, rgba: &mut [u8]) {
         let y_row = row * w;
         let uv_row = (row >> 1) * half_w;
         let dst_row = y_row * 4;
-        for col in 0..w {
-            let y_val = frame.y[y_row + col] as i32 - 16;
+        let out_row = &mut rgba[dst_row..dst_row + w * 4];
+        let mut col = 0usize;
+        while col < w {
             let uv_idx = uv_row + (col >> 1);
             let u_val = frame.u[uv_idx] as i32 - 128;
             let v_val = frame.v[uv_idx] as i32 - 128;
-
-            let c = 298 * y_val.max(0);
-            let r = ((c + 409 * v_val + 128) >> 8).clamp(0, 255) as u8;
-            let g = ((c - 100 * u_val - 208 * v_val + 128) >> 8).clamp(0, 255) as u8;
-            let b = ((c + 516 * u_val + 128) >> 8).clamp(0, 255) as u8;
-
-            let dst = dst_row + col * 4;
-            rgba[dst] = r;
-            rgba[dst + 1] = g;
-            rgba[dst + 2] = b;
-            rgba[dst + 3] = 255;
+            let r_term = 409 * v_val + 128;
+            let g_term = -100 * u_val - 208 * v_val + 128;
+            let b_term = 516 * u_val + 128;
+            let pair_end = (col + 2).min(w);
+            for c in col..pair_end {
+                let luma = 298 * (frame.y[y_row + c] as i32 - 16).max(0);
+                let dst = c * 4;
+                out_row[dst] = ((luma + r_term) >> 8).clamp(0, 255) as u8;
+                out_row[dst + 1] = ((luma + g_term) >> 8).clamp(0, 255) as u8;
+                out_row[dst + 2] = ((luma + b_term) >> 8).clamp(0, 255) as u8;
+                out_row[dst + 3] = 255;
+            }
+            col += 2;
         }
     }
 }
@@ -2019,11 +2095,11 @@ impl Drop for VideoEncodeWorker {
 
 fn is_h264_keyframe(au: &[u8]) -> bool {
     let mut i = 0usize;
-    while i + 4 < au.len() {
+    while i + 3 < au.len() {
         if au[i] == 0 && au[i + 1] == 0 {
             let nal_pos = if au[i + 2] == 1 {
                 Some(i + 3)
-            } else if au[i + 2] == 0 && au[i + 3] == 1 {
+            } else if i + 4 < au.len() && au[i + 2] == 0 && au[i + 3] == 1 {
                 Some(i + 4)
             } else {
                 None
@@ -2042,8 +2118,16 @@ fn is_h264_keyframe(au: &[u8]) -> bool {
     false
 }
 
+struct PendingDecode {
+    peer_id: u16,
+    gen_id: u32,
+    tier: u8,
+    is_keyframe: bool,
+    au: Vec<u8>,
+}
+
 struct DecodeQueue {
-    pending: VecDeque<(u16, u32, u8, Vec<u8>)>,
+    pending: VecDeque<PendingDecode>,
     peer_gens: HashMap<u16, u32>,
     last_frame: HashMap<u16, u32>,
     remove_peers: Vec<u16>,
@@ -2107,7 +2191,14 @@ impl VideoDecodeWorker {
                     }
                 }
 
-                if let Some((peer_id, item_gen, tier, au)) = item {
+                if let Some(PendingDecode {
+                    peer_id,
+                    gen_id: item_gen,
+                    tier,
+                    au,
+                    ..
+                }) = item
+                {
                     let reset_needed = decoders
                         .get(&peer_id)
                         .is_none_or(|(old_tier, _)| *old_tier != tier);
@@ -2163,18 +2254,18 @@ impl VideoDecodeWorker {
                 }
             }
             if is_kf {
-                guard.pending.retain(|(id, _, _, _)| *id != peer_id);
+                guard.pending.retain(|p| p.peer_id != peer_id);
             } else {
                 let mut per_peer = guard
                     .pending
                     .iter()
-                    .filter(|(id, _, _, _)| *id == peer_id)
+                    .filter(|p| p.peer_id == peer_id)
                     .count();
                 while per_peer >= 2 {
                     if let Some(pos) = guard
                         .pending
                         .iter()
-                        .position(|(id, _, _, bytes)| *id == peer_id && !is_h264_keyframe(bytes))
+                        .position(|p| p.peer_id == peer_id && !p.is_keyframe)
                     {
                         guard.pending.remove(pos);
                         per_peer -= 1;
@@ -2183,7 +2274,13 @@ impl VideoDecodeWorker {
                     }
                 }
             }
-            guard.pending.push_back((peer_id, gen_id, stream_tier, au));
+            guard.pending.push_back(PendingDecode {
+                peer_id,
+                gen_id,
+                tier: stream_tier,
+                is_keyframe: is_kf,
+                au,
+            });
             guard.last_frame.insert(peer_id, frame_id);
             cvar.notify_one();
         }
@@ -2201,7 +2298,7 @@ impl VideoDecodeWorker {
                 .wrapping_add(1);
             guard.peer_gens.insert(peer_id, next);
             guard.last_frame.remove(&peer_id);
-            guard.pending.retain(|(id, _, _, _)| *id != peer_id);
+            guard.pending.retain(|p| p.peer_id != peer_id);
             guard.remove_peers.push(peer_id);
             cvar.notify_one();
         }
@@ -2211,26 +2308,19 @@ impl VideoDecodeWorker {
     }
 
     pub fn drain_decoded(&self) -> Vec<(u16, bool, DecodedRgbaFrame)> {
-        let gens: HashMap<u16, u32> = self
-            .queue
-            .0
-            .lock()
-            .map(|g| g.peer_gens.clone())
-            .unwrap_or_default();
-        self.decoded_out
-            .lock()
-            .map(|mut map| {
-                map.drain()
-                    .filter_map(|(id, (item_gen, is_scr, frame))| {
-                        if *gens.get(&id).unwrap_or(&0) == item_gen {
-                            Some((id, is_scr, frame))
-                        } else {
-                            None
-                        }
-                    })
-                    .collect()
+        let queue = self.queue.0.lock();
+        let Ok(mut map) = self.decoded_out.lock() else {
+            return Vec::new();
+        };
+        map.drain()
+            .filter_map(|(id, (item_gen, is_scr, frame))| {
+                let current = match &queue {
+                    Ok(g) => g.peer_gens.get(&id).copied().unwrap_or(0),
+                    Err(_) => 0,
+                };
+                (current == item_gen).then_some((id, is_scr, frame))
             })
-            .unwrap_or_default()
+            .collect()
     }
 }
 
@@ -2337,7 +2427,11 @@ impl FrameReassembler {
         if entry.received == entry.chunks.len() {
             let completed = self.pending.remove(&frame_id).unwrap();
             self.latest_frame_id = self.latest_frame_id.max(frame_id);
-            let full: Vec<u8> = completed.chunks.into_iter().flatten().flatten().collect();
+            let total_len: usize = completed.chunks.iter().flatten().map(Vec::len).sum();
+            let mut full = Vec::with_capacity(total_len);
+            for chunk in completed.chunks.into_iter().flatten() {
+                full.extend_from_slice(&chunk);
+            }
             return Ok(Some((frame_id, full)));
         }
 
@@ -2363,6 +2457,15 @@ impl FrameReassembler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn h264_keyframe_detection_accepts_headers_at_the_access_unit_boundary() {
+        assert!(is_h264_keyframe(&[0, 0, 1, 5]));
+        assert!(is_h264_keyframe(&[0, 0, 0, 1, 5]));
+        assert!(is_h264_keyframe(&[1, 2, 0, 0, 1, 7]));
+        assert!(!is_h264_keyframe(&[0, 0, 1]));
+        assert!(!is_h264_keyframe(&[0, 0, 0, 1]));
+    }
 
     #[test]
     fn opus_camera_and_screen_h264_roundtrip() {
@@ -2428,5 +2531,246 @@ mod tests {
         let decoded_scr = scr_dec.decode_au(&scr_au).unwrap();
         assert_eq!(decoded_scr.width, scr_prof.width);
         assert_eq!(decoded_scr.height, scr_prof.height);
+    }
+
+    #[test]
+    fn select_with_hysteresis_matches_boundary_tables() {
+        let profiles = [
+            VideoProfile::low_restricted(),
+            VideoProfile::medium_group(),
+            VideoProfile::high_1to1(),
+            VideoProfile::screen_compact(),
+            VideoProfile::screen_high(),
+        ];
+        let low = profiles[0].tier;
+        let medium = profiles[1].tier;
+        let high = profiles[2].tier;
+        let kbps_values = [0, 199, 200, 259, 260, 449, 450, 559, 560, 2400];
+        let kbps_expected = [
+            [
+                low, low, low, low, medium, medium, medium, medium, high, high,
+            ],
+            [
+                low, low, medium, medium, medium, medium, medium, medium, high, high,
+            ],
+            [
+                low, low, medium, medium, medium, medium, high, high, high, high,
+            ],
+        ];
+        for &profile in &profiles {
+            for (i, &kbps) in kbps_values.iter().enumerate() {
+                let expected = match profile.tier {
+                    1 => kbps_expected[0][i],
+                    2 => kbps_expected[1][i],
+                    _ => kbps_expected[2][i],
+                };
+                let got = VideoProfile::select_with_hysteresis(profile, 2, kbps, 0.0).tier;
+                assert_eq!(got, expected, "tier={} kbps={kbps}", profile.tier);
+            }
+        }
+
+        let ema_values = [
+            0.0,
+            15.999,
+            16.0,
+            17.999,
+            18.0,
+            21.999,
+            22.0,
+            29.999,
+            30.0,
+            30.001,
+            41.999,
+            42.0,
+            42.001,
+            f32::NAN,
+        ];
+        let ema_expected = [
+            [
+                high, high, medium, medium, medium, medium, low, low, low, low, low, low, low, low,
+            ],
+            [
+                high, high, high, high, medium, medium, medium, medium, medium, medium, medium,
+                medium, low, medium,
+            ],
+            [
+                high, high, high, high, high, high, high, high, high, medium, medium, medium, low,
+                high,
+            ],
+        ];
+        for &profile in &profiles {
+            let kbps = if profile.tier <= 2 { 560 } else { 450 };
+            for (i, &ema) in ema_values.iter().enumerate() {
+                let expected = match profile.tier {
+                    1 => ema_expected[0][i],
+                    2 => ema_expected[1][i],
+                    _ => ema_expected[2][i],
+                };
+                let got = VideoProfile::select_with_hysteresis(profile, 2, kbps, ema).tier;
+                assert_eq!(got, expected, "tier={} ema={ema:?}", profile.tier);
+            }
+        }
+
+        let count_expected = [high, high, high, medium, medium, medium, low, low, low];
+        for &profile in &profiles {
+            for (count, &expected) in count_expected.iter().enumerate() {
+                let got = VideoProfile::select_with_hysteresis(profile, count, 560, 0.0).tier;
+                assert_eq!(got, expected, "tier={} count={count}", profile.tier);
+            }
+        }
+
+        let nan_conditions = [(2, 199), (2, 200), (2, 560), (3, 560), (6, 560), (2, 450)];
+        let nan_expected = [
+            [low, low, low, low, low, low],
+            [low, medium, medium, medium, low, medium],
+            [low, medium, high, medium, low, high],
+        ];
+        for &profile in &profiles {
+            for (i, &(count, kbps)) in nan_conditions.iter().enumerate() {
+                let expected = match profile.tier {
+                    1 => nan_expected[0][i],
+                    2 => nan_expected[1][i],
+                    _ => nan_expected[2][i],
+                };
+                let got = VideoProfile::select_with_hysteresis(profile, count, kbps, f32::NAN).tier;
+                assert_eq!(
+                    got, expected,
+                    "tier={} count={count} kbps={kbps} NaN",
+                    profile.tier
+                );
+            }
+        }
+    }
+
+    fn reference_scale_rgb_bilinear(
+        src: &[u8],
+        src_w: usize,
+        src_h: usize,
+        spec: ScaleSpec,
+    ) -> Vec<u8> {
+        let mut scaled = vec![0u8; spec.out_w * spec.out_h * 3];
+        if let Some(fill) = spec.fill {
+            for px in scaled.as_chunks_mut::<3>().0 {
+                px.copy_from_slice(&fill);
+            }
+        }
+        let scale_x = spec.src_w as f32 / spec.dst_w as f32;
+        let scale_y = spec.src_h as f32 / spec.dst_h as f32;
+        let max_sx = src_w - 1;
+        let max_sy = src_h - 1;
+        let src_stride = src_w * spec.bpp;
+        for dy in 0..spec.dst_h {
+            let fy = spec.src_y as f32 + (dy as f32 + 0.5) * scale_y - 0.5;
+            let y0 = (fy.floor().max(0.0) as usize).min(max_sy);
+            let y1 = (y0 + 1).min(max_sy);
+            let wy = ((fy - y0 as f32).clamp(0.0, 1.0) * 256.0) as i32;
+            let iwy = 256 - wy;
+            let row0 = y0 * src_stride;
+            let row1 = y1 * src_stride;
+            let out_row = (spec.dst_y + dy) * spec.out_w;
+            for dx in 0..spec.dst_w {
+                let fx = spec.src_x as f32 + (dx as f32 + 0.5) * scale_x - 0.5;
+                let x0 = (fx.floor().max(0.0) as usize).min(max_sx);
+                let x1 = (x0 + 1).min(max_sx);
+                let wx = ((fx - x0 as f32).clamp(0.0, 1.0) * 256.0) as i32;
+                let iwx = 256 - wx;
+                let i00 = row0 + x0 * spec.bpp;
+                let i10 = row0 + x1 * spec.bpp;
+                let i01 = row1 + x0 * spec.bpp;
+                let i11 = row1 + x1 * spec.bpp;
+                let dst = (out_row + spec.dst_x + dx) * 3;
+                for ch in 0..3 {
+                    let top = src[i00 + ch] as i32 * iwx + src[i10 + ch] as i32 * wx;
+                    let bot = src[i01 + ch] as i32 * iwx + src[i11 + ch] as i32 * wx;
+                    scaled[dst + ch] = ((top * iwy + bot * wy + 32768) >> 16) as u8;
+                }
+            }
+        }
+        scaled
+    }
+
+    fn reference_scaled_to_yuv(scaled: &[u8], dst_w: usize, dst_h: usize) -> YuvI420Frame {
+        rgb_crop_direct_to_yuv_i420(scaled, dst_w, 0, 0, dst_w, dst_h)
+    }
+
+    #[test]
+    fn fused_bilinear_scaling_matches_the_full_frame_reference() {
+        let src_w = 64;
+        let src_h = 48;
+        let mut rgb = vec![0u8; src_w * src_h * 3];
+        for (i, px) in rgb.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            px[0] = (i * 7 % 251) as u8;
+            px[1] = (i * 13 % 253) as u8;
+            px[2] = (i * 29 % 241) as u8;
+        }
+        for &(dst_w, dst_h, src_x, src_y, src_w_used, src_h_used) in &[
+            (32usize, 24usize, 0usize, 0usize, 64usize, 48usize),
+            (40, 20, 4, 6, 56, 36),
+            (17, 13, 1, 2, 60, 44),
+        ] {
+            let spec = ScaleSpec {
+                bpp: 3,
+                src_x,
+                src_y,
+                src_w: src_w_used,
+                src_h: src_h_used,
+                dst_x: 0,
+                dst_y: 0,
+                dst_w,
+                dst_h,
+                out_w: dst_w,
+                out_h: dst_h,
+                fill: None,
+            };
+            let reference = reference_scale_rgb_bilinear(&rgb, src_w, src_h, spec);
+            let expected = reference_scaled_to_yuv(&reference, dst_w, dst_h);
+            let mut row_rgb = Vec::new();
+            let mut x_lut = Vec::new();
+            let got =
+                scale_rgb_bilinear_to_yuv_i420(&rgb, src_w, src_h, spec, &mut row_rgb, &mut x_lut);
+            assert_eq!(got.width, expected.width);
+            assert_eq!(got.height, expected.height);
+            assert_eq!(got.y, expected.y, "luma mismatch for {dst_w}x{dst_h}");
+            assert_eq!(got.u, expected.u, "chroma u mismatch for {dst_w}x{dst_h}");
+            assert_eq!(got.v, expected.v, "chroma v mismatch for {dst_w}x{dst_h}");
+        }
+    }
+
+    #[test]
+    fn fused_scaling_with_letterbox_fill_matches_the_full_frame_reference() {
+        let src_w = 40;
+        let src_h = 30;
+        let mut rgba = vec![0u8; src_w * src_h * 4];
+        for (i, px) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            px[0] = (i * 11 % 251) as u8;
+            px[1] = (i * 17 % 253) as u8;
+            px[2] = (i * 23 % 241) as u8;
+            px[3] = 255;
+        }
+        let (dst_w, dst_h, off_x, off_y, fit_w, fit_h) =
+            (32usize, 32usize, 4usize, 7usize, 24usize, 18usize);
+        let spec = ScaleSpec {
+            bpp: 4,
+            src_x: 0,
+            src_y: 0,
+            src_w,
+            src_h,
+            dst_x: off_x,
+            dst_y: off_y,
+            dst_w: fit_w,
+            dst_h: fit_h,
+            out_w: dst_w,
+            out_h: dst_h,
+            fill: Some([14, 15, 17]),
+        };
+        let reference = reference_scale_rgb_bilinear(&rgba, src_w, src_h, spec);
+        let expected = reference_scaled_to_yuv(&reference, dst_w, dst_h);
+        let mut row_rgb = Vec::new();
+        let mut x_lut = Vec::new();
+        let got =
+            scale_rgb_bilinear_to_yuv_i420(&rgba, src_w, src_h, spec, &mut row_rgb, &mut x_lut);
+        assert_eq!(got.y, expected.y, "luma mismatch with letterbox fill");
+        assert_eq!(got.u, expected.u, "chroma u mismatch with letterbox fill");
+        assert_eq!(got.v, expected.v, "chroma v mismatch with letterbox fill");
     }
 }

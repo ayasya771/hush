@@ -264,8 +264,13 @@ impl<const RATE: usize, const DOMAIN: u8> KeccakSponge<RATE, DOMAIN> {
             }
             if self.pos == 0 && out.len() >= 8 {
                 let lanes = (out.len().min(RATE) / 8).min(Self::LANES);
-                for (dst, lane) in out.chunks_exact_mut(8).zip(&self.state[..lanes]) {
-                    dst.copy_from_slice(&lane.to_le_bytes());
+                for (dst, lane) in out
+                    .as_chunks_mut::<8>()
+                    .0
+                    .iter_mut()
+                    .zip(&self.state[..lanes])
+                {
+                    *dst = lane.to_le_bytes();
                 }
                 self.pos = lanes * 8;
                 out = &mut out[self.pos..];
@@ -435,17 +440,16 @@ fn poly_ntt(f: &mut Poly) {
     let mut k = 1usize;
     let mut len = 128usize;
     while len >= 2 {
-        let mut start = 0usize;
-        while start < N {
+        for block in f.chunks_exact_mut(2 * len) {
+            let (low, high) = block.split_at_mut(len);
             let zeta = NTT_ZETAS_MONT[k];
             k += 1;
-            for j in start..(start + len) {
-                let t = fqmul(zeta, f[j + len]);
-                let a = f[j];
-                f[j + len] = a - t;
-                f[j] = a + t;
+            for (a, b) in low.iter_mut().zip(high) {
+                let t = fqmul(zeta, *b);
+                let a0 = *a;
+                *b = a0 - t;
+                *a = a0 + t;
             }
-            start += 2 * len;
         }
         len >>= 1;
     }
@@ -456,17 +460,16 @@ fn poly_inv_ntt_scaled(f: &mut Poly, final_scale: i16) {
     let mut k = 127usize;
     let mut len = 2usize;
     while len <= 128 {
-        let mut start = 0usize;
-        while start < N {
+        for block in f.chunks_exact_mut(2 * len) {
+            let (low, high) = block.split_at_mut(len);
             let zeta = NTT_ZETAS_MONT[k];
             k = k.saturating_sub(1);
-            for j in start..(start + len) {
-                let t = f[j];
-                let b = f[j + len];
-                f[j] = barrett_reduce_i16(t + b);
-                f[j + len] = fqmul(zeta, b - t);
+            for (a, b) in low.iter_mut().zip(high) {
+                let t = *a;
+                let b0 = *b;
+                *a = barrett_reduce_i16(t + b0);
+                *b = fqmul(zeta, b0 - t);
             }
-            start += 2 * len;
         }
         len <<= 1;
     }
@@ -477,11 +480,16 @@ fn poly_inv_ntt_scaled(f: &mut Poly, final_scale: i16) {
 
 #[inline]
 fn poly_basemul_acc_mont(acc: &mut Poly, f: &Poly, g: &Poly) {
-    for i in 0..128 {
-        let a0 = f[2 * i];
-        let a1 = f[2 * i + 1];
-        let b0 = g[2 * i];
-        let b1 = g[2 * i + 1];
+    for (i, ((f_pair, g_pair), acc_pair)) in f
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(g.as_chunks::<2>().0)
+        .zip(acc.as_chunks_mut::<2>().0.iter_mut())
+        .enumerate()
+    {
+        let [a0, a1] = *f_pair;
+        let [b0, b1] = *g_pair;
         let gamma = BASE_GAMMAS_MONT[i];
 
         let mut r0 = fqmul(a1, b1);
@@ -490,8 +498,8 @@ fn poly_basemul_acc_mont(acc: &mut Poly, f: &Poly, g: &Poly) {
 
         let r1 = fqmul(a0, b1) + fqmul(a1, b0);
 
-        acc[2 * i] = barrett_reduce_i16(acc[2 * i] + r0);
-        acc[2 * i + 1] = barrett_reduce_i16(acc[2 * i + 1] + r1);
+        acc_pair[0] = barrett_reduce_i16(acc_pair[0] + r0);
+        acc_pair[1] = barrett_reduce_i16(acc_pair[1] + r1);
     }
 }
 
@@ -526,49 +534,56 @@ fn decompress_coeff(d: usize, y: u16) -> i16 {
 
 fn byte_encode_12(poly: &Poly, out: &mut [u8]) {
     debug_assert_eq!(out.len(), 384);
-    for i in 0..128 {
-        let c0 = canonicalize_i16(poly[2 * i]);
-        let c1 = canonicalize_i16(poly[2 * i + 1]);
-        out[3 * i] = c0 as u8;
-        out[3 * i + 1] = ((c0 >> 8) as u8) | (((c1 & 0x0F) as u8) << 4);
-        out[3 * i + 2] = (c1 >> 4) as u8;
+    for (pair, chunk) in poly
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(out.as_chunks_mut::<3>().0)
+    {
+        let c0 = canonicalize_i16(pair[0]);
+        let c1 = canonicalize_i16(pair[1]);
+        chunk[0] = c0 as u8;
+        chunk[1] = ((c0 >> 8) as u8) | (((c1 & 0x0F) as u8) << 4);
+        chunk[2] = (c1 >> 4) as u8;
     }
 }
 
 #[inline]
-fn unpack_12(input: &[u8], i: usize) -> (u16, u16) {
-    let b0 = input[3 * i] as u16;
-    let b1 = input[3 * i + 1] as u16;
-    let b2 = input[3 * i + 2] as u16;
+fn unpack_12(chunk: &[u8; 3]) -> (u16, u16) {
+    let b0 = chunk[0] as u16;
+    let b1 = chunk[1] as u16;
+    let b2 = chunk[2] as u16;
     (b0 | ((b1 & 0x0F) << 8), (b1 >> 4) | (b2 << 4))
 }
 
-fn byte_decode_12_checked(input: &[u8]) -> Result<Poly, PqError> {
+fn validate_encoded_12(input: &[u8]) -> Result<(), PqError> {
     debug_assert_eq!(input.len(), 384);
-    let mut poly = [0i16; N];
     let mut any_invalid = Choice::from(0u8);
-    for i in 0..128 {
-        let (c0, c1) = unpack_12(input, i);
+    for chunk in input.as_chunks::<3>().0 {
+        let (c0, c1) = unpack_12(chunk);
         let bad0 = Choice::from(((3328u32.wrapping_sub(c0 as u32)) >> 31) as u8);
         let bad1 = Choice::from(((3328u32.wrapping_sub(c1 as u32)) >> 31) as u8);
         any_invalid |= bad0 | bad1;
-        poly[2 * i] = c0 as i16;
-        poly[2 * i + 1] = c1 as i16;
     }
     if bool::from(any_invalid) {
         Err(PqError::InvalidEncapsulationKey)
     } else {
-        Ok(poly)
+        Ok(())
     }
 }
 
 fn byte_decode_12_mod_q(input: &[u8]) -> Poly {
     debug_assert_eq!(input.len(), 384);
     let mut poly = [0i16; N];
-    for i in 0..128 {
-        let (c0, c1) = unpack_12(input, i);
-        poly[2 * i] = barrett_reduce_i16(c0 as i16);
-        poly[2 * i + 1] = barrett_reduce_i16(c1 as i16);
+    for (pair, chunk) in poly
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(input.as_chunks::<3>().0)
+    {
+        let (c0, c1) = unpack_12(chunk);
+        pair[0] = barrett_reduce_i16(c0 as i16);
+        pair[1] = barrett_reduce_i16(c1 as i16);
     }
     poly
 }
@@ -617,20 +632,24 @@ fn sample_ntt(rho: &[u8; 32], idx1: u8, idx2: u8) -> Poly {
     let mut a_hat = [0i16; N];
     let mut block = [0u8; 168];
     let mut j = 0usize;
-    while j < N {
+    'blocks: while j < N {
         xof.squeeze(&mut block);
-        let mut pos = 0usize;
-        while pos < 168 && j < N {
-            let d1 = (block[pos] as u16) | (((block[pos + 1] & 0x0F) as u16) << 8);
-            let d2 = ((block[pos + 1] >> 4) as u16) | ((block[pos + 2] as u16) << 4);
-            pos += 3;
+        for chunk in block.as_chunks::<3>().0 {
+            let d1 = (chunk[0] as u16) | (((chunk[1] & 0x0F) as u16) << 8);
+            let d2 = ((chunk[1] >> 4) as u16) | ((chunk[2] as u16) << 4);
             if d1 < Q {
                 a_hat[j] = d1 as i16;
                 j += 1;
+                if j == N {
+                    break 'blocks;
+                }
             }
-            if j < N && d2 < Q {
+            if d2 < Q {
                 a_hat[j] = d2 as i16;
                 j += 1;
+                if j == N {
+                    break 'blocks;
+                }
             }
         }
     }
@@ -658,21 +677,16 @@ fn sample_poly_cbd_2(bytes: &[u8; 128]) -> Poly {
 }
 
 fn kpke_keygen(d: &[u8; 32]) -> ([u8; EK_BYTES], [u8; DK_PKE_BYTES]) {
-    let mut g_out = sha3_512(&[d, &[K as u8]]);
-    let mut rho = [0u8; 32];
-    let mut sigma = [0u8; 32];
-    rho.copy_from_slice(&g_out[0..32]);
-    sigma.copy_from_slice(&g_out[32..64]);
-    g_out.zeroize();
+    let g_out = Zeroizing::new(sha3_512(&[d, &[K as u8]]));
+    let rho: [u8; 32] = g_out[..32].try_into().unwrap();
+    let mut sigma: [u8; 32] = g_out[32..].try_into().unwrap();
 
     let mut prf_buf = [0u8; 128];
     let mut s_hat = [[0i16; N]; K];
     let mut e_hat = [[0i16; N]; K];
-    let mut nonce = 0u8;
 
-    for slot in s_hat.iter_mut().chain(e_hat.iter_mut()) {
-        prf_eta2(&sigma, nonce, &mut prf_buf);
-        nonce += 1;
+    for (nonce, slot) in s_hat.iter_mut().chain(e_hat.iter_mut()).enumerate() {
+        prf_eta2(&sigma, nonce as u8, &mut prf_buf);
         *slot = sample_poly_cbd_2(&prf_buf);
         poly_ntt(slot);
     }
@@ -705,12 +719,9 @@ fn kpke_encrypt_validated(
     msg: &[u8; 32],
     rand_coins: &[u8; 32],
 ) -> [u8; CT_BYTES] {
-    let mut t_hat = [[0i16; N]; K];
-    for i in 0..K {
-        t_hat[i] = byte_decode_12_mod_q(&ek[i * 384..(i + 1) * 384]);
-    }
-    let mut rho = [0u8; 32];
-    rho.copy_from_slice(&ek[1536..1568]);
+    let t_hat: [[i16; N]; K] =
+        core::array::from_fn(|i| byte_decode_12_mod_q(&ek[i * 384..(i + 1) * 384]));
+    let rho: &[u8; 32] = ek[1536..1568].try_into().unwrap();
 
     let mut prf_buf = [0u8; 128];
     let mut y_hat = [[0i16; N]; K];
@@ -736,7 +747,7 @@ fn kpke_encrypt_validated(
     for i in 0..K {
         let mut acc = [0i16; N];
         for (j, y) in y_hat.iter().enumerate() {
-            let a_t_ij = sample_ntt(&rho, i as u8, j as u8);
+            let a_t_ij = sample_ntt(rho, i as u8, j as u8);
             poly_basemul_acc_mont(&mut acc, &a_t_ij, y);
         }
         poly_inv_ntt_scaled(&mut acc, INV128_MONT2);
@@ -794,7 +805,7 @@ impl MlKem1024EncapsKey {
         let mut bytes = [0u8; EK_BYTES];
         bytes.copy_from_slice(raw);
         for i in 0..K {
-            let _ = byte_decode_12_checked(&bytes[i * 384..(i + 1) * 384])?;
+            validate_encoded_12(&bytes[i * 384..(i + 1) * 384])?;
         }
         Ok(Self { bytes })
     }

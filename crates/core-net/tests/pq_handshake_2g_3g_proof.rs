@@ -19,7 +19,8 @@ use core_net::hushv3::{
 };
 use core_net::{CONTROL_MAGIC, ControlSignal, NetProfile, NetworkImpairment, PROTOCOL_VERSION};
 use std::collections::{HashMap, HashSet};
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 const STEP: Duration = Duration::from_millis(10);
@@ -252,16 +253,19 @@ fn decode_hex(hex: &str) -> Vec<u8> {
         .collect()
 }
 
-fn mls_key_package() -> Vec<u8> {
-    decode_hex(MLS_KEY_PACKAGE_HEX)
+fn mls_key_package() -> &'static [u8] {
+    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
+    BYTES.get_or_init(|| decode_hex(MLS_KEY_PACKAGE_HEX))
 }
 
-fn mls_commit() -> Vec<u8> {
-    decode_hex(MLS_COMMIT_HEX)
+fn mls_commit() -> &'static [u8] {
+    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
+    BYTES.get_or_init(|| decode_hex(MLS_COMMIT_HEX))
 }
 
-fn mls_welcome() -> Vec<u8> {
-    decode_hex(MLS_WELCOME_HEX)
+fn mls_welcome() -> &'static [u8] {
+    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
+    BYTES.get_or_init(|| decode_hex(MLS_WELCOME_HEX))
 }
 
 fn v3_control(
@@ -331,23 +335,23 @@ fn public_context(slot_id: &[u8; 8]) -> Vec<u8> {
 }
 
 fn host_addr() -> SocketAddr {
-    "10.0.0.1:4001".parse().expect("socket address")
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)), 4001)
 }
 
 fn joiner_addr() -> SocketAddr {
-    "10.0.0.2:4002".parse().expect("socket address")
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2)), 4002)
 }
 
 fn relay_addr() -> SocketAddr {
-    "10.0.0.9:3478".parse().expect("socket address")
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9)), 3478)
 }
 
 fn victim_addr() -> SocketAddr {
-    "198.51.100.77:443".parse().expect("socket address")
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 77)), 443)
 }
 
 fn attacker_addr() -> SocketAddr {
-    "203.0.113.5:6000".parse().expect("socket address")
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 5)), 6000)
 }
 
 struct Prng(u64);
@@ -463,18 +467,21 @@ impl Endpoint {
     }
 
     fn send_pending(&mut self, now: Instant) {
-        match self.pending.clone() {
-            Some(Pending::CookieRequest) => {
+        let Some(pending) = self.pending.take() else {
+            return;
+        };
+        match &pending {
+            Pending::CookieRequest => {
                 let request = CookieFrame::Request {
                     slot_id: self.slot_id,
                     sender_id: self.sender_id,
                 };
                 self.outbox.push(relay_addr(), request.encode(), now);
             }
-            Some(Pending::Message(outgoing)) => self.push(&outgoing, now),
-            Some(Pending::Flight(flight)) => self.push_flight(&flight, now),
-            None => {}
+            Pending::Message(outgoing) => self.push(outgoing, now),
+            Pending::Flight(flight) => self.push_flight(flight, now),
         }
+        self.pending = Some(pending);
     }
 
     fn begin(&mut self, pending: Pending, reply_len: usize, now: Instant) {
@@ -736,7 +743,7 @@ impl Joiner {
         )
         .encode();
         let Ok(sealed_kp) =
-            seal_pake_payload(&key, &self.io.slot_id, JOINER_ID, 1, &mls_key_package())
+            seal_pake_payload(&key, &self.io.slot_id, JOINER_ID, 1, mls_key_package())
         else {
             self.fail();
             return;
@@ -787,7 +794,7 @@ impl Joiner {
                     self.fail();
                     return;
                 };
-                if welcome != mls_welcome() {
+                if welcome.as_slice() != mls_welcome() {
                     return;
                 }
                 self.welcome_seen = true;
@@ -849,26 +856,24 @@ impl Host {
 
     fn tick(&mut self, now: Instant) {
         self.io.tick(now);
-        let retry = self.session.as_ref().and_then(|session| {
-            if session.group_retry_at.is_some_and(|at| now >= at) {
-                session.group_flight.clone()
-            } else {
-                None
-            }
-        });
-        if let Some(flight) = retry {
-            self.io.push_flight(&flight, now);
-            self.answer_resends += 1;
-            let every = retry_after(
-                RETRY_BASE,
-                GROUP_REPLY_LEN,
-                GROUP_REPLY_LEN,
-                self.io.outbox.link_floor_bps(),
-            );
-            if let Some(session) = self.session.as_mut() {
-                session.group_retry_at = Some(now + every);
-            }
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        if !session.group_retry_at.is_some_and(|at| now >= at) {
+            return;
         }
+        let Some(flight) = session.group_flight.as_ref() else {
+            return;
+        };
+        self.io.push_flight(flight, now);
+        self.answer_resends += 1;
+        let every = retry_after(
+            RETRY_BASE,
+            GROUP_REPLY_LEN,
+            GROUP_REPLY_LEN,
+            self.io.outbox.link_floor_bps(),
+        );
+        session.group_retry_at = Some(now + every);
     }
 
     fn on_datagram(&mut self, source: SocketAddr, datagram: &[u8], now: Instant) {
@@ -918,8 +923,7 @@ impl Host {
         }
         if let Some(session) = &self.session {
             if session.pake_init == payload {
-                let response = session.response.clone();
-                self.io.push(&response, now);
+                self.io.push(&session.response, now);
                 self.answer_resends += 1;
             }
             return;
@@ -1008,8 +1012,8 @@ impl Host {
         let Some(session) = self.session.as_mut() else {
             return;
         };
-        if let Some(flight) = session.group_flight.clone() {
-            self.io.push_flight(&flight, now);
+        if let Some(flight) = session.group_flight.as_ref() {
+            self.io.push_flight(flight, now);
             self.answer_resends += 1;
             return;
         }
@@ -1021,7 +1025,7 @@ impl Host {
             self.failed = true;
             return;
         };
-        if key_package != mls_key_package() {
+        if key_package.as_slice() != mls_key_package() {
             self.failed = true;
             return;
         }
@@ -1030,11 +1034,11 @@ impl Host {
             self.io.slot_id,
             HOST_ID,
             JOINER_ID,
-            mls_commit(),
+            mls_commit().to_vec(),
         )
         .encode();
         let Ok(sealed_welcome) =
-            seal_pake_payload(&key, &self.io.slot_id, HOST_ID, 2, &mls_welcome())
+            seal_pake_payload(&key, &self.io.slot_id, HOST_ID, 2, mls_welcome())
         else {
             self.failed = true;
             return;
@@ -1731,8 +1735,8 @@ fn proof_v3_pake_and_mls_messages_have_real_sizes_and_cross_multiple_mtu_safe_ch
     assert_eq!(mls_commit().len(), MLS_COMMIT_LEN);
     assert_eq!(mls_welcome().len(), MLS_WELCOME_LEN);
     let (pake, key) = real_pake_signals(slot_id);
-    let sealed_kp = seal_pake_payload(&key, &slot_id, JOINER_ID, 1, &mls_key_package()).unwrap();
-    let sealed_welcome = seal_pake_payload(&key, &slot_id, HOST_ID, 2, &mls_welcome()).unwrap();
+    let sealed_kp = seal_pake_payload(&key, &slot_id, JOINER_ID, 1, mls_key_package()).unwrap();
+    let sealed_welcome = seal_pake_payload(&key, &slot_id, HOST_ID, 2, mls_welcome()).unwrap();
     let key_package = v3_control(
         HUSH_FRAME_KEY_PACKAGE,
         slot_id,
@@ -1740,7 +1744,13 @@ fn proof_v3_pake_and_mls_messages_have_real_sizes_and_cross_multiple_mtu_safe_ch
         HOST_ID,
         sealed_kp,
     );
-    let commit = v3_control(HUSH_FRAME_COMMIT, slot_id, HOST_ID, JOINER_ID, mls_commit());
+    let commit = v3_control(
+        HUSH_FRAME_COMMIT,
+        slot_id,
+        HOST_ID,
+        JOINER_ID,
+        mls_commit().to_vec(),
+    );
     let welcome = v3_control(
         HUSH_FRAME_WELCOME,
         slot_id,

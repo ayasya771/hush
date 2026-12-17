@@ -3,9 +3,10 @@ mod limits;
 use core_crypto::{AttemptGuard, MICRO_SFU_HEADER_LEN, MicroSfuHeader};
 use core_net::chunk::{CHUNK_FRAME_TYPE, Chunk, Reassembler};
 use core_net::cookie::{COOKIE_FRAME_LEN, COOKIE_REQUEST_TYPE, CookieFrame, CookieJar};
-use core_net::relay_link::{RELAY_COOKIE_SCOPE, relay_open, relay_seal};
+use core_net::relay_link::{RELAY_COOKIE_SCOPE, relay_open_in_place, relay_seal};
 use core_net::{CONTROL_MAGIC, ControlSignal, PROTOCOL_VERSION, bind_relay_udp};
 use limits::{Limits, SourceGuards};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
@@ -17,17 +18,33 @@ const MAX_LIVE_SLOTS: usize = 4_096;
 const RELAY_VERSION: &str = env!("CARGO_PKG_VERSION");
 const RELAY_KEY_LEN: usize = 32;
 
-fn read_relay_key() -> Option<[u8; RELAY_KEY_LEN]> {
-    let value = std::env::var("HUSH_RELAY_KEY").ok()?;
-    let bytes = value.trim().as_bytes();
-    if bytes.len() != RELAY_KEY_LEN * 2 {
-        return None;
+fn read_relay_key() -> Result<Option<[u8; RELAY_KEY_LEN]>, String> {
+    match std::env::var("HUSH_RELAY_KEY") {
+        Ok(value) => parse_relay_key(&value),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            Err("HUSH_RELAY_KEY must be valid Unicode text".to_string())
+        }
     }
+}
+
+fn parse_relay_key(value: &str) -> Result<Option<[u8; RELAY_KEY_LEN]>, String> {
+    let bytes = value.trim().as_bytes();
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    if bytes.len() != RELAY_KEY_LEN * 2 {
+        return Err("HUSH_RELAY_KEY must be exactly 64 hexadecimal characters".to_string());
+    }
+    let nibble = |byte: u8| {
+        hex_nibble(byte)
+            .ok_or_else(|| "HUSH_RELAY_KEY must contain only hexadecimal characters".to_string())
+    };
     let mut key = [0u8; RELAY_KEY_LEN];
     for (byte, pair) in key.iter_mut().zip(bytes.as_chunks::<2>().0) {
-        *byte = (hex_nibble(pair[0])? << 4) | hex_nibble(pair[1])?;
+        *byte = (nibble(pair[0])? << 4) | nibble(pair[1])?;
     }
-    Some(key)
+    Ok(Some(key))
 }
 
 fn hex_nibble(b: u8) -> Option<u8> {
@@ -168,6 +185,13 @@ fn main() -> std::io::Result<()> {
         .cloned()
         .or_else(|| std::env::var("HUSH_RELAY_BIND").ok())
         .unwrap_or_else(|| "0.0.0.0:3478".to_string());
+    let relay_key = match read_relay_key() {
+        Ok(key) => key,
+        Err(message) => {
+            eprintln!("hush-relay: {message}");
+            std::process::exit(2);
+        }
+    };
     let socket = bind_relay_udp(&bind_addr).map_err(|e| std::io::Error::other(e.to_string()))?;
     let slot_cap = std::env::var("HUSH_RELAY_MAX_SLOTS")
         .ok()
@@ -181,19 +205,14 @@ fn main() -> std::io::Result<()> {
             .map(|addr| addr.to_string())
             .unwrap_or(bind_addr)
     );
+    if relay_key.is_some() {
+        eprintln!("hush-relay: authenticated control frames enabled");
+    }
 
     let mut slots: HashMap<[u8; 8], SlotEntry> = HashMap::new();
     let mut rooms: HashMap<u32, RoomState> = HashMap::new();
     let mut guards = SourceGuards::new(Limits::from_env());
     let jar = CookieJar::new(Instant::now()).map_err(|e| std::io::Error::other(e.to_string()))?;
-    let relay_key = read_relay_key();
-
-    if let Some(key) = &relay_key {
-        eprintln!(
-            "hush-relay authenticated key: {}",
-            key.iter().map(|b| format!("{b:02x}")).collect::<String>()
-        );
-    }
 
     let mut reassembler = Reassembler::default();
     let mut buf = [0u8; 2048];
@@ -202,20 +221,15 @@ fn main() -> std::io::Result<()> {
     loop {
         if let Ok((len, src)) = socket.recv_from(&mut buf) {
             let now = Instant::now();
-            let packet = if let Some(key) = &relay_key {
-                match relay_open(key, &buf[..len]) {
-                    Some(inner) => {
-                        let n = inner.len().min(buf.len());
-                        buf[..n].copy_from_slice(&inner[..n]);
-                        Some(&buf[..n])
-                    }
-                    None => None,
-                }
+            let len = if let Some(key) = &relay_key {
+                let Some(len) = relay_open_in_place(key, &mut buf[..len]) else {
+                    continue;
+                };
+                len
             } else {
-                Some(&buf[..len])
+                len
             };
-            let Some(packet) = packet else { continue };
-            let len = packet.len();
+            let packet = &buf[..len];
             if len >= 5 && packet[0..4] == CONTROL_MAGIC {
                 if let Some(message) = admit(
                     &socket,
@@ -250,7 +264,7 @@ fn main() -> std::io::Result<()> {
                 sender.last_seen = now;
                 room.last_active = now;
                 broadcast_to_members(room, hdr.sender_id, now, |addr| {
-                    let _ = socket.send_to(packet, addr);
+                    send_authenticated(&socket, &relay_key, addr, packet);
                 });
             }
         }
@@ -340,7 +354,7 @@ fn admit(
                     version: PROTOCOL_VERSION,
                 }
                 .encode();
-                let _ = socket.send_to(&update, src);
+                send_authenticated(socket, key, src, &update);
             }
             None
         }
@@ -349,10 +363,10 @@ fn admit(
 
 fn send_authenticated(socket: &UdpSocket, key: &Option<[u8; 32]>, dst: SocketAddr, bytes: &[u8]) {
     let payload = match key {
-        Some(key) => relay_seal(key, bytes),
-        None => bytes.to_vec(),
+        Some(key) => Cow::Owned(relay_seal(key, bytes)),
+        None => Cow::Borrowed(bytes),
     };
-    let _ = socket.send_to(&payload, dst);
+    let _ = socket.send_to(payload.as_ref(), dst);
 }
 
 fn send_signal(socket: &UdpSocket, key: &Option<[u8; 32]>, dst: SocketAddr, signal: ControlSignal) {
@@ -673,6 +687,38 @@ fn handle_control(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn hex_key(key: &[u8; RELAY_KEY_LEN]) -> String {
+        key.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    #[test]
+    fn relay_key_parser_is_strict_about_malformed_values() {
+        let key = [0x5a; RELAY_KEY_LEN];
+        let hex = hex_key(&key);
+        assert_eq!(parse_relay_key(&hex), Ok(Some(key)));
+        assert_eq!(parse_relay_key(&hex.to_uppercase()), Ok(Some(key)));
+        assert_eq!(parse_relay_key(&format!("  {hex}\n")), Ok(Some(key)));
+        assert_eq!(parse_relay_key(""), Ok(None));
+        assert_eq!(parse_relay_key(" \t\r\n"), Ok(None));
+
+        let malformed = [
+            "0".to_string(),
+            "zz".to_string(),
+            hex[..63].to_string(),
+            format!("{hex}00"),
+            format!("{}zz", &hex[..62]),
+            "g".repeat(64),
+        ];
+        for bad in malformed {
+            let error = parse_relay_key(&bad).expect_err("malformed key must fail closed");
+            assert!(error.starts_with("HUSH_RELAY_KEY"), "{error}");
+            assert!(
+                !error.contains(&bad),
+                "error leaked the configured value: {error}"
+            );
+        }
+    }
 
     #[test]
     fn punch_requires_authenticated_room_member_and_source() {

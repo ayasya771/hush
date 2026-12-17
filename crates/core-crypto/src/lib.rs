@@ -4,7 +4,7 @@ pub mod cpace_p384;
 pub mod mlkem1024_p384;
 pub mod oquake;
 pub mod pq_mlkem1024;
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::aead::{Aead, AeadInPlace, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use hkdf::Hkdf;
 use sha2::{Digest, Sha384};
@@ -116,30 +116,26 @@ fn hmac_sha384(key: &[u8], parts: &[&[u8]]) -> [u8; CONFIRM_MAC_LEN] {
     const BLOCK_SIZE: usize = 128;
     let mut key_block = [0u8; BLOCK_SIZE];
     if key.len() > BLOCK_SIZE {
-        let digest = Sha384::digest(key);
-        key_block[..48].copy_from_slice(&digest);
+        key_block[..48].copy_from_slice(&Sha384::digest(key));
     } else {
         key_block[..key.len()].copy_from_slice(key);
     }
 
     let mut ipad = [0x36u8; BLOCK_SIZE];
     let mut opad = [0x5cu8; BLOCK_SIZE];
-    for i in 0..BLOCK_SIZE {
-        ipad[i] ^= key_block[i];
-        opad[i] ^= key_block[i];
+    for ((inner, outer), key) in ipad.iter_mut().zip(&mut opad).zip(key_block) {
+        *inner ^= key;
+        *outer ^= key;
     }
-
     let mut inner = Sha384::new();
     inner.update(ipad);
-    for p in parts {
-        inner.update(p);
+    for part in parts {
+        inner.update(part);
     }
-    let inner_hash = inner.finalize();
-
     let mut outer = Sha384::new();
     outer.update(opad);
-    outer.update(inner_hash);
-    let mac: [u8; CONFIRM_MAC_LEN] = outer.finalize().into();
+    outer.update(inner.finalize());
+    let mac = outer.finalize().into();
 
     key_block.zeroize();
     ipad.zeroize();
@@ -329,18 +325,17 @@ impl EpochMediaCipher {
         };
         let hdr = header.to_bytes();
         let nonce = header.nonce();
-        let ct = ChaCha20Poly1305::new(Key::from_slice(key.as_bytes()))
-            .encrypt(
+        let mut pkt = Vec::with_capacity(MEDIA_V3_HEADER_LEN + plaintext.len() + 16);
+        pkt.extend_from_slice(&hdr);
+        pkt.extend_from_slice(plaintext);
+        let tag = ChaCha20Poly1305::new(Key::from_slice(key.as_bytes()))
+            .encrypt_in_place_detached(
                 Nonce::from_slice(&nonce),
-                Payload {
-                    msg: plaintext,
-                    aad: &hdr,
-                },
+                &hdr,
+                &mut pkt[MEDIA_V3_HEADER_LEN..],
             )
             .map_err(|_| CryptoError::AeadFailure)?;
-        let mut pkt = Vec::with_capacity(MEDIA_V3_HEADER_LEN + ct.len());
-        pkt.extend_from_slice(&hdr);
-        pkt.extend_from_slice(&ct);
+        pkt.extend_from_slice(tag.as_slice());
         Ok(pkt)
     }
 
@@ -525,11 +520,58 @@ mod tests {
     }
 
     #[test]
+    fn media_seal_matches_the_standard_aead_layout() {
+        let key = [9u8; 32];
+        let cipher = EpochMediaCipher::new(7, 3, [(7, SessionKey::from_bytes(key))]);
+        let header = MediaV3Header {
+            room_id: 42,
+            epoch: 3,
+            sender_id: 7,
+            stream_tier: 2,
+            media_kind: 1,
+            seq_num: 5,
+        };
+        let plaintext = b"media payload";
+        let expected = ChaCha20Poly1305::new(Key::from_slice(&key))
+            .encrypt(
+                Nonce::from_slice(&header.nonce()),
+                Payload {
+                    msg: plaintext,
+                    aad: &header.to_bytes(),
+                },
+            )
+            .unwrap();
+        let packet = cipher.seal(42, 2, 1, 5, plaintext).unwrap();
+        let mut expected_packet = header.to_bytes().to_vec();
+        expected_packet.extend_from_slice(&expected);
+        assert_eq!(packet, expected_packet);
+        assert_eq!(cipher.open(&packet).unwrap(), (header, plaintext.to_vec()));
+    }
+
+    #[test]
     fn organizer_secrets_are_device_bound() {
         let pin = PinCode::parse("Ab3!kZ").unwrap();
         let first = derive_organizer_rejoin(&[7u8; 32], &pin);
         let second = derive_organizer_rejoin(&[9u8; 32], &pin);
         assert_ne!(first.0, second.0);
         assert_ne!(first.1, second.1);
+    }
+
+    #[test]
+    fn hmac_sha384_matches_rfc4231() {
+        let hex =
+            |bytes: &[u8]| -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() };
+        assert_eq!(
+            hex(&hmac_sha384(b"Jefe", &[b"what do ya want for nothing?"])),
+            "af45d2e376484031617f78d2b58a6b1b9c7ef464f5a01b47e42ec3736322445e8e2240ca5e69e2c78b3239ecfab21649"
+        );
+        let long_key = [0xaau8; 131];
+        assert_eq!(
+            hex(&hmac_sha384(
+                &long_key,
+                &[b"Test Using Larger Than Block-Size Key - Hash Key First"]
+            )),
+            "4ece084485813e9088d2c63a041bc5b44f9ef1012a2b588f3cd11f05033ac4c60c2ef6ab4030fe8296248df163f44952"
+        );
     }
 }

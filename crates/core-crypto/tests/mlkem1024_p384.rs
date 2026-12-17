@@ -621,29 +621,17 @@ fn ephemeral_scalar_rejection_sampling_boundaries() {
 
 #[test]
 fn official_draft_appendix_b3_mlkem1024_p384_vectors_match_every_byte() {
-    let raw = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../R&D/ietf-drafts/draft-irtf-cfrg-concrete-hybrid-kems-04.txt"),
-    )
-    .unwrap();
-    let body = raw
-        .rsplit_once("B.3.  MLKEM1024-P384")
-        .unwrap()
-        .1
-        .split_once("Acknowledgments")
-        .unwrap()
-        .0;
+    let body = include_str!("data/mlkem1024_p384_b3.txt");
     let field = |block: &str, name: &str| -> Vec<u8> {
-        let hex_str: String = block
+        let hex = block
             .split_once(&format!("{name} = "))
             .unwrap()
             .1
             .lines()
-            .map(str::trim)
-            .take_while(|l| !l.contains(" = "))
-            .filter(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_hexdigit()))
-            .collect();
-        unhex(&hex_str)
+            .next()
+            .unwrap()
+            .trim();
+        unhex(hex)
     };
 
     let blocks: Vec<_> = body.split("seed = ").skip(1).collect();

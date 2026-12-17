@@ -46,10 +46,13 @@ device identity.
 
 ## Known limits
 
-- Relay control frames are encrypted and authenticated only when the relay
+- Relay datagrams are encrypted and authenticated only when the relay
   and the clients share `HUSH_RELAY_KEY`. Without the key, an attacker on the
-  path can observe who is talking to whom and when. Even with the key, on-path
-  observers still see the client and relay endpoints, packet sizes, and timing.
+  path can observe who is talking to whom and when and can tamper with the
+  datagrams it carries. Even with the key, on-path observers still see the
+  client and relay endpoints, packet sizes, and timing.
+- A nonempty malformed relay key is rejected instead of silently selecting the
+  unauthenticated mode.
 - A missed call is reported after a few bounded retries inside the join window.
   No call history is kept and no callback is attempted later.
 - Screen-capture protection covers the hush window only; other windows, notifications, and the system UI remain capturable. hush cannot detect every recording tool or device camera; during a meeting it shows a separate warning for screenshot attempts (Print Screen, Win+Shift+S, screenshots placed on the clipboard, screenshot tools) and for recording attempts it can observe (Win+Alt+R/G, known recording tools started or brought forward, and Android 15+ screen-recording callbacks), while its window stays hidden from capture; Android 14+ reports screenshots through the system screen-capture callback.

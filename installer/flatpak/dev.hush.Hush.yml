@@ -5,17 +5,15 @@ sdk: org.freedesktop.Sdk
 command: hush
 finish-args:
   - --share=network
-  - --device=video
-  - --device=audio
+  - --device=all
   - --socket=pulseaudio
   - --socket=wayland
   - --socket=x11
   - --share=ipc
-  - --socket=system-dbus
-  - --socket=session-dbus
+  - --socket=system-bus
+  - --socket=session-bus
   - --filesystem=xdg-run/pipewire-0:rw
   - --filesystem=xdg-run/pipewire-0.lock:rw
-  - --device=dri
   - --talk-name=org.kde.StatusNotifierWatcher
   - --talk-name=org.ayatana.StatusNotifierWatcher
 cleanup:

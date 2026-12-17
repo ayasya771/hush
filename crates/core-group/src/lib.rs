@@ -421,21 +421,22 @@ pub struct MeetingGroup {
     code_key: SessionKey,
 }
 
-fn sender_id_of(member: &mls_rs_core::group::Member) -> Result<u16, GroupCryptoError> {
-    let cred = member
-        .signing_identity
+fn sender_id_of(identity: &SigningIdentity) -> Result<u16, GroupCryptoError> {
+    let cred = identity
         .credential
         .as_basic()
         .ok_or(GroupCryptoError::Identity)?;
-    if cred.identifier.len() != SENDER_ID_CREDENTIAL_LEN {
-        return Err(GroupCryptoError::Identity);
-    }
-    Ok(u16::from_be_bytes([cred.identifier[0], cred.identifier[1]]))
+    let identifier: [u8; SENDER_ID_CREDENTIAL_LEN] = cred
+        .identifier
+        .as_slice()
+        .try_into()
+        .map_err(|_| GroupCryptoError::Identity)?;
+    Ok(u16::from_be_bytes(identifier))
 }
 
 impl MeetingGroup {
     fn export_session_key(
-        group: &mut Group<HushMlsConfig>,
+        group: &Group<HushMlsConfig>,
         label: &[u8],
         ctx: &[u8],
     ) -> Result<SessionKey, GroupCryptoError> {
@@ -455,11 +456,13 @@ impl MeetingGroup {
         let mut ctx = [0u8; 12];
         ctx[..8].copy_from_slice(&group.current_epoch().to_be_bytes());
         let mut keys = Vec::new();
-        for member in group.roster().members() {
-            let sender_id = sender_id_of(&member)?;
+        for member in group.roster().members_iter() {
+            let sender_id = sender_id_of(&member.signing_identity)?;
             ctx[8..12].copy_from_slice(&member.index.to_be_bytes());
-            let key = Self::export_session_key(group, b"hush-media-v3", &ctx)?;
-            keys.push((sender_id, key));
+            keys.push((
+                sender_id,
+                Self::export_session_key(group, b"hush-media-v3", &ctx)?,
+            ));
         }
         let code_key = Self::export_session_key(group, b"hush-meeting-code-v3", &ctx[..8])?;
         group.delete_exporter();
@@ -467,12 +470,11 @@ impl MeetingGroup {
     }
 
     fn from_group(mut group: Group<HushMlsConfig>) -> Result<Self, GroupCryptoError> {
-        let local_index = group.current_member_index();
-        let local_member = group
-            .roster()
-            .member_with_index(local_index)
-            .map_err(|_| GroupCryptoError::Identity)?;
-        let local_sender_id = sender_id_of(&local_member)?;
+        let local_sender_id = sender_id_of(
+            group
+                .current_member_signing_identity()
+                .map_err(|_| GroupCryptoError::Identity)?,
+        )?;
         let (keys, code_key) = Self::export_epoch_keys(&mut group)?;
         let media = EpochMediaCipher::new(local_sender_id, group.current_epoch(), keys);
         Ok(Self {
@@ -502,14 +504,13 @@ impl MeetingGroup {
     }
 
     pub fn member_count(&self) -> usize {
-        self.group.roster().members().len()
+        self.group.roster().member_identities_iter().count()
     }
 
     pub fn member_sender_ids(&self) -> Result<Vec<u16>, GroupCryptoError> {
         self.group
             .roster()
-            .members()
-            .iter()
+            .member_identities_iter()
             .map(sender_id_of)
             .collect()
     }
@@ -557,29 +558,25 @@ impl MeetingGroup {
         let member = self
             .group
             .roster()
-            .members()
-            .into_iter()
-            .find(|member| sender_id_of(member).ok() == Some(sender_id))
+            .members_iter()
+            .find(|member| sender_id_of(&member.signing_identity).ok() == Some(sender_id))
             .ok_or(GroupCryptoError::Identity)?;
         self.remove_member(member.index as u16)
     }
 
     pub fn process_commit(&mut self, commit_bytes: &[u8]) -> Result<bool, GroupCryptoError> {
         let msg = MlsMessage::from_bytes(commit_bytes)?;
-        match self.group.process_incoming_message(msg)? {
-            ReceivedMessage::Commit(desc) => match desc.effect {
+        if let ReceivedMessage::Commit(desc) = self.group.process_incoming_message(msg)? {
+            match desc.effect {
                 CommitEffect::Removed { .. } => {
                     self.media.clear();
-                    Ok(false)
+                    return Ok(false);
                 }
-                CommitEffect::NewEpoch(_) => {
-                    self.rotate_media()?;
-                    Ok(true)
-                }
-                _ => Ok(true),
-            },
-            _ => Ok(true),
+                CommitEffect::NewEpoch(_) => self.rotate_media()?,
+                _ => {}
+            }
         }
+        Ok(true)
     }
 
     pub fn seal_media(

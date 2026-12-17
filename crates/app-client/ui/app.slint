@@ -323,6 +323,10 @@ component VideoTile inherits Rectangle {
     property <float> effective-zoom: root.allow-zoom ? max(1.0, min(3.0, root.zoom-level)) : 1.0;
     property <bool> show-zoom-controls: root.allow-zoom && root.is-screen && root.cam-on;
     property <bool> is-zoomed: root.show-zoom-controls && root.effective-zoom > 1.01;
+    property <bool> can-zoom-in: root.effective-zoom < 2.99;
+    property <length> overlay-inset: max(8px, root.unit * 0.75);
+    property <length> badge-inset: root.is-mini ? 6px : root.overlay-inset;
+    property <length> pin-inset: root.is-mini ? 5px : root.overlay-inset;
     property <bool> tile-hovered: tile-hit.has-hover || pin-hit.has-hover || pinned-pill-hit.has-hover || zoom-out-hit.has-hover || zoom-reset-hit.has-hover || zoom-in-hit.has-hover;
     property <bool> screen-audio-live: root.is-screen && root.audio-playing;
     property <bool> voice-live: !root.is-screen && root.is-speaking;
@@ -335,6 +339,13 @@ component VideoTile inherits Rectangle {
         ? max(24px, min(34px, root.height * 0.42))
         : max(42px, min(64px, min(root.width, root.height) * 0.24));
 
+    function zoom-offset(old-z: float, next-z: float, extent: length, offset: length) -> length {
+        return max(
+            -(extent * (next-z - 1.0)),
+            min(0px, extent * 0.5 - (-offset + extent * 0.5) * (next-z / max(1.0, old-z)))
+        );
+    }
+
     function apply-zoom(old-z: float, next-z: float) {
         if (next-z <= 1.01) {
             root.zoom-level = 1.0;
@@ -342,14 +353,8 @@ component VideoTile inherits Rectangle {
             screen-flick.content-y = 0px;
         } else {
             root.zoom-level = next-z;
-            screen-flick.content-x = max(
-                -(root.width * (next-z - 1.0)),
-                min(0px, root.width * 0.5 - (-screen-flick.content-x + root.width * 0.5) * (next-z / max(1.0, old-z)))
-            );
-            screen-flick.content-y = max(
-                -(root.height * (next-z - 1.0)),
-                min(0px, root.height * 0.5 - (-screen-flick.content-y + root.height * 0.5) * (next-z / max(1.0, old-z)))
-            );
+            screen-flick.content-x = root.zoom-offset(old-z, next-z, root.width, screen-flick.content-x);
+            screen-flick.content-y = root.zoom-offset(old-z, next-z, root.height, screen-flick.content-y);
         }
     }
 
@@ -421,8 +426,8 @@ component VideoTile inherits Rectangle {
     }
 
     Rectangle {
-        x: root.is-mini ? 6px : max(8px, root.unit * 0.75);
-        y: parent.height - self.height - (root.is-mini ? 6px : max(8px, root.unit * 0.75));
+        x: root.badge-inset;
+        y: parent.height - self.height - root.badge-inset;
         height: root.is-mini ? 18px : max(22px, root.unit * 1.9);
         width: min(
             parent.width - (root.is-muted ? (root.is-mini ? 34px : 48px) : 18px),
@@ -496,8 +501,8 @@ component VideoTile inherits Rectangle {
     if !root.is-screen && root.is-muted : Rectangle {
         width: root.is-mini ? 18px : 24px;
         height: root.is-mini ? 18px : 24px;
-        x: parent.width - self.width - (root.is-mini ? 6px : max(8px, root.unit * 0.75));
-        y: parent.height - self.height - (root.is-mini ? 6px : max(8px, root.unit * 0.75));
+        x: parent.width - self.width - root.badge-inset;
+        y: parent.height - self.height - root.badge-inset;
         border-radius: self.height / 2;
         background: Theme.muted-soft-bg;
         border-width: 1px;
@@ -555,8 +560,8 @@ component VideoTile inherits Rectangle {
         visible: root.can-pin && root.is-pinned && !root.is-mini;
         height: 28px;
         width: pinned-row.preferred-width + 2px;
-        x: parent.width - self.width - max(8px, root.unit * 0.75);
-        y: max(8px, root.unit * 0.75);
+        x: parent.width - self.width - root.overlay-inset;
+        y: root.overlay-inset;
         border-radius: 8px;
         background: pinned-pill-hit.has-hover ? Theme.muted-soft-bg : Theme.sage-bg;
         border-width: 1px;
@@ -605,8 +610,8 @@ component VideoTile inherits Rectangle {
     Rectangle {
         width: root.is-mini ? 22px : 28px;
         height: root.is-mini ? 22px : 28px;
-        x: parent.width - self.width - (root.is-mini ? 5px : max(8px, root.unit * 0.75));
-        y: root.is-mini ? 5px : max(8px, root.unit * 0.75);
+        x: parent.width - self.width - root.pin-inset;
+        y: root.pin-inset;
         border-radius: root.is-mini ? 6px : 8px;
         opacity: (root.can-pin && !root.is-pinned && root.tile-hovered) ? 1.0 : 0.0;
         background: pin-hit.has-hover ? Theme.btn-primary-hover : Theme.btn-primary-bg;
@@ -639,8 +644,8 @@ component VideoTile inherits Rectangle {
         visible: root.show-zoom-controls;
         height: 28px;
         width: zoom-row.preferred-width + 2px;
-        x: parent.width - self.width - max(8px, root.unit * 0.75);
-        y: parent.height - self.height - max(8px, root.unit * 0.75);
+        x: parent.width - self.width - root.overlay-inset;
+        y: parent.height - self.height - root.overlay-inset;
         border-radius: 8px;
         background: Theme.badge-dark-bg;
         border-width: 1px;
@@ -663,7 +668,7 @@ component VideoTile inherits Rectangle {
                 height: 22px;
                 y: (parent.height - self.height) / 2;
                 border-radius: 5px;
-                background: (root.effective-zoom > 1.01 && zoom-out-hit.has-hover) ? Theme.muted-soft-bg : transparent;
+                background: (root.is-zoomed && zoom-out-hit.has-hover) ? Theme.muted-soft-bg : transparent;
 
                 Path {
                     width: 13px;
@@ -672,7 +677,7 @@ component VideoTile inherits Rectangle {
                     y: (parent.height - self.height) / 2;
                     viewbox-width: 24;
                     viewbox-height: 24;
-                    stroke: root.effective-zoom > 1.01 ? Theme.text-primary : Theme.text-muted;
+                    stroke: root.is-zoomed ? Theme.text-primary : Theme.text-muted;
                     stroke-width: 2px;
                     fill: transparent;
                     commands: "M 5 12 L 19 12";
@@ -681,7 +686,7 @@ component VideoTile inherits Rectangle {
                 zoom-out-hit := TouchArea {
                     width: 100%;
                     height: 100%;
-                    enabled: root.show-zoom-controls && root.effective-zoom > 1.01;
+                    enabled: root.is-zoomed;
                     clicked => {
                         root.apply-zoom(root.effective-zoom, max(1.0, root.effective-zoom - 0.25));
                     }
@@ -722,7 +727,7 @@ component VideoTile inherits Rectangle {
                 height: 22px;
                 y: (parent.height - self.height) / 2;
                 border-radius: 5px;
-                background: (root.effective-zoom < 2.99 && zoom-in-hit.has-hover) ? Theme.muted-soft-bg : transparent;
+                background: (root.can-zoom-in && zoom-in-hit.has-hover) ? Theme.muted-soft-bg : transparent;
 
                 Path {
                     width: 13px;
@@ -731,7 +736,7 @@ component VideoTile inherits Rectangle {
                     y: (parent.height - self.height) / 2;
                     viewbox-width: 24;
                     viewbox-height: 24;
-                    stroke: root.effective-zoom < 2.99 ? Theme.text-primary : Theme.text-muted;
+                    stroke: root.can-zoom-in ? Theme.text-primary : Theme.text-muted;
                     stroke-width: 2px;
                     fill: transparent;
                     commands: "M 12 5 L 12 19 M 5 12 L 19 12";
@@ -740,7 +745,7 @@ component VideoTile inherits Rectangle {
                 zoom-in-hit := TouchArea {
                     width: 100%;
                     height: 100%;
-                    enabled: root.show-zoom-controls && root.effective-zoom < 2.99;
+                    enabled: root.show-zoom-controls && root.can-zoom-in;
                     clicked => {
                         root.apply-zoom(root.effective-zoom, min(3.0, root.effective-zoom + 0.25));
                     }
@@ -811,7 +816,7 @@ component ShareSourceCard inherits Rectangle {
                 border-width: 1px;
                 border-color: Theme.card-border;
 
-                if !root.item.is-window : Path {
+                Path {
                     width: 14px;
                     height: 14px;
                     x: (parent.width - self.width) / 2;
@@ -821,20 +826,9 @@ component ShareSourceCard inherits Rectangle {
                     stroke: Theme.text-primary;
                     stroke-width: 1.8px;
                     fill: transparent;
-                    commands: "M 3 5 C 3 3.9 3.9 3 5 3 L 19 3 C 20.1 3 21 3.9 21 5 L 21 15 C 21 16.1 20.1 17 19 17 L 5 17 C 3.9 17 3 16.1 3 15 Z M 8 21 L 16 21 M 12 17 L 12 21";
-                }
-
-                if root.item.is-window : Path {
-                    width: 14px;
-                    height: 14px;
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    viewbox-width: 24;
-                    viewbox-height: 24;
-                    stroke: Theme.text-primary;
-                    stroke-width: 1.8px;
-                    fill: transparent;
-                    commands: "M 3 5 C 3 3.9 3.9 3 5 3 L 19 3 C 20.1 3 21 3.9 21 5 L 21 19 C 21 20.1 20.1 21 19 21 L 5 21 C 3.9 21 3 20.1 3 19 Z M 3 9 L 21 9";
+                    commands: root.item.is-window
+                        ? "M 3 5 C 3 3.9 3.9 3 5 3 L 19 3 C 20.1 3 21 3.9 21 5 L 21 19 C 21 20.1 20.1 21 19 21 L 5 21 C 3.9 21 3 20.1 3 19 Z M 3 9 L 21 9"
+                        : "M 3 5 C 3 3.9 3.9 3 5 3 L 19 3 C 20.1 3 21 3.9 21 5 L 21 15 C 21 16.1 20.1 17 19 17 L 5 17 C 3.9 17 3 16.1 3 15 Z M 8 21 L 16 21 M 12 17 L 12 21";
                 }
             }
 
@@ -920,6 +914,9 @@ export component AppWindow inherits Window {
 
     out property <length> stage-width: max(200px, root.width - root.pad * 2);
     out property <length> stage-height: max(180px, root.height - root.top-safe - root.bot-safe);
+    property <int> grid-cols-clamped: max(1, root.grid-cols);
+    property <int> grid-rows-clamped: max(1, root.grid-rows);
+    property <length> grid-cell-w: (root.stage-width - root.gap * (root.grid-cols-clamped - 1)) / root.grid-cols-clamped;
 
     in-out property <int> screen-mode: 0;
     in-out property <string> local-name: "";
@@ -944,6 +941,7 @@ export component AppWindow inherits Window {
     in property <bool> camera-enabled: false;
     in property <bool> screen-sharing: false;
     in property <bool> local-speaking: false;
+    property <bool> mic-live: root.local-speaking && !root.mic-muted;
     in-out property <float> screen-zoom: 1.0;
 
     in property <bool> stage-mode: false;
@@ -970,7 +968,6 @@ export component AppWindow inherits Window {
     in property <string> app-version: "";
     in property <bool> update-available: false;
     in property <string> update-label: "Update now";
-    in property <string> share-url: "";
     in property <string> capture-warning: "";
 
     callback theme-toggled(bool);
@@ -1324,10 +1321,8 @@ export component AppWindow inherits Window {
             width: root.stage-width;
             height: root.stage-height;
 
-            property <int> cols: max(1, root.grid-cols);
-            property <int> rows: max(1, root.grid-rows);
-            property <length> cell-w: (grid-area.width - root.gap * (grid-area.cols - 1)) / grid-area.cols;
-            property <length> cell-h: (grid-area.height - root.gap * (grid-area.rows - 1)) / grid-area.rows;
+            property <length> cell-w: root.grid-cell-w;
+            property <length> cell-h: (grid-area.height - root.gap * (root.grid-rows-clamped - 1)) / root.grid-rows-clamped;
 
             for tile in root.grid-tiles : GridTile {
                 entry: tile;
@@ -1349,11 +1344,9 @@ export component AppWindow inherits Window {
             height: root.stage-height;
             clip: true;
 
-            property <int> cols: max(1, root.grid-cols);
-            property <int> rows: max(1, root.grid-rows);
-            property <length> cell-w: (scroll-grid-area.width - root.gap * (scroll-grid-area.cols - 1)) / scroll-grid-area.cols;
+            property <length> cell-w: root.grid-cell-w;
             property <length> cell-h: max(150px, scroll-grid-area.cell-w * 0.62);
-            property <length> total-h: scroll-grid-area.rows * scroll-grid-area.cell-h + (scroll-grid-area.rows - 1) * root.gap;
+            property <length> total-h: root.grid-rows-clamped * scroll-grid-area.cell-h + (root.grid-rows-clamped - 1) * root.gap;
 
             Flickable {
                 width: scroll-grid-area.width;
@@ -1600,34 +1593,23 @@ export component AppWindow inherits Window {
                         height: 24px;
                         y: (parent.height - self.height) / 2;
                         border-radius: 6px;
-                        background: copy-code.has-hover ? Theme.pill-btn-hover : transparent;
+                        background: code_hover_area.has-hover ? Theme.pill-btn-hover : transparent;
 
                         animate background { duration: 100ms; easing: ease-out; }
 
-                        if !root.code-copied : Path {
+                        Path {
                             width: 14px;
                             height: 14px;
                             x: (parent.width - self.width) / 2;
                             y: (parent.height - self.height) / 2;
                             viewbox-width: 24;
                             viewbox-height: 24;
-                            stroke: Theme.text-secondary;
-                            stroke-width: 1.8px;
+                            stroke: root.code-copied ? Theme.speaking : Theme.text-secondary;
+                            stroke-width: root.code-copied ? 2.2px : 1.8px;
                             fill: transparent;
-                            commands: "M 9 9 L 19 9 L 19 20 L 9 20 Z M 5 15 L 5 5 L 15 5";
-                        }
-
-                        if root.code-copied : Path {
-                            width: 14px;
-                            height: 14px;
-                            x: (parent.width - self.width) / 2;
-                            y: (parent.height - self.height) / 2;
-                            viewbox-width: 24;
-                            viewbox-height: 24;
-                            stroke: Theme.speaking;
-                            stroke-width: 2.2px;
-                            fill: transparent;
-                            commands: "M 5 13 L 10 18 L 19 7";
+                            commands: root.code-copied
+                                ? "M 5 13 L 10 18 L 19 7"
+                                : "M 9 9 L 19 9 L 19 20 L 9 20 Z M 5 15 L 5 5 L 15 5";
                         }
 
                         copy-code := TouchArea {
@@ -1940,13 +1922,14 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                Rectangle {
+                match-card := Rectangle {
+                    property <bool> match-active: root.e2ee-verified || match-hit.has-hover;
                     width: 100%;
                     height: 36px;
                     border-radius: 9px;
-                    background: (root.e2ee-verified || match-hit.has-hover) ? Theme.sage-bg : Theme.input-bg;
+                    background: match-card.match-active ? Theme.sage-bg : Theme.input-bg;
                     border-width: 1px;
-                    border-color: (root.e2ee-verified || match-hit.has-hover) ? Theme.sage-border : Theme.input-border;
+                    border-color: match-card.match-active ? Theme.sage-border : Theme.input-border;
 
                     animate background { duration: 120ms; easing: ease-out; }
                     animate border-color { duration: 120ms; easing: ease-out; }
@@ -1961,7 +1944,7 @@ export component AppWindow inherits Window {
                             y: (parent.height - self.height) / 2;
                             viewbox-width: 24;
                             viewbox-height: 24;
-                            stroke: (root.e2ee-verified || match-hit.has-hover) ? Theme.sage-fg : Theme.text-secondary;
+                            stroke: match-card.match-active ? Theme.sage-fg : Theme.text-secondary;
                             stroke-width: 2px;
                             fill: transparent;
                             commands: "M 12 3 L 19 6 L 19 12 C 19 16.5 16 19.8 12 21 C 8 19.8 5 16.5 5 12 L 5 6 Z M 9 12 L 11 14 L 15 10";
@@ -1969,7 +1952,7 @@ export component AppWindow inherits Window {
 
                         Text {
                             text: "They match";
-                            color: (root.e2ee-verified || match-hit.has-hover) ? Theme.sage-fg : Theme.text-primary;
+                            color: match-card.match-active ? Theme.sage-fg : Theme.text-primary;
                             font-size: 12.5px;
                             font-weight: 600;
                             vertical-alignment: center;
@@ -2014,8 +1997,8 @@ export component AppWindow inherits Window {
                     background: root.mic-muted
                         ? Theme.muted-soft-bg
                         : (mic-touch.has-hover ? Theme.pill-btn-hover : transparent);
-                    border-width: (!root.mic-muted && root.local-speaking) ? 1.6px : (root.mic-muted ? 1px : 0px);
-                    border-color: (!root.mic-muted && root.local-speaking) ? Theme.speaking : Theme.muted-soft-border;
+                    border-width: root.mic-live ? 1.6px : (root.mic-muted ? 1px : 0px);
+                    border-color: root.mic-live ? Theme.speaking : Theme.muted-soft-border;
 
                     animate background { duration: 110ms; easing: ease-out; }
                     animate border-color { duration: 100ms; easing: ease-out; }
@@ -2027,7 +2010,7 @@ export component AppWindow inherits Window {
                         y: (parent.height - self.height) / 2;
                         viewbox-width: 24;
                         viewbox-height: 24;
-                        stroke: root.mic-muted ? Theme.muted-soft-fg : ((!root.mic-muted && root.local-speaking) ? Theme.speaking : Theme.text-primary);
+                        stroke: root.mic-muted ? Theme.muted-soft-fg : (root.mic-live ? Theme.speaking : Theme.text-primary);
                         stroke-width: 1.9px;
                         fill: transparent;
                         commands: "M 9 5 C 9 3.3 10.3 2 12 2 C 13.7 2 15 3.3 15 5 L 15 12 C 15 13.7 13.7 15 12 15 C 10.3 15 9 13.7 9 12 Z M 5 11 C 5 14.9 8.1 18 12 18 C 15.9 18 19 14.9 19 11 M 12 18 L 12 22 M 8 22 L 16 22";

@@ -69,7 +69,7 @@ printf '%s\n' "$KEY"
 
 Save this value somewhere private. You will use the same key on the relay and every desktop client that connects through it.
 
-Without the key, hush still encrypts call audio and video end to end, but relay control messages are not authenticated. Setting the key is strongly recommended.
+Without the key, hush still encrypts call audio and video end to end, but relay transport is not authenticated. Setting the key is strongly recommended.
 
 ### 3. Start the relay
 
@@ -210,7 +210,7 @@ You normally need only the relay key and the client address. Leave the other val
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `HUSH_RELAY_BIND` | `0.0.0.0:3478` | Address and port the relay listens on; a command-line bind address takes precedence |
-| `HUSH_RELAY_KEY` | unset | 64-character hex key used to seal and authenticate relay control frames |
+| `HUSH_RELAY_KEY` | unset | 64-character hex key used to seal and authenticate relay datagrams |
 | `HUSH_RELAY_MAX_SLOTS` | 4096 | Maximum live meeting slots across the relay |
 | `HUSH_RELAY_MAX_LIVE_SLOTS` | 256 | Maximum live slots per source address |
 | `HUSH_RELAY_JOIN_BURST` | 30 | Join requests allowed in one burst |
@@ -257,8 +257,9 @@ For service failures on Linux, run `systemctl status hush-relay` and `journalctl
 ## Privacy and security in plain language
 
 - Call audio and video are end-to-end encrypted whether or not a relay key is set.
-- `HUSH_RELAY_KEY` protects the **control messages between the client and relay**. It is not the meeting password and it is not the media-encryption key.
-- Without a shared relay key, an on-path attacker can observe or forge relay control traffic.
+- `HUSH_RELAY_KEY` protects the **datagrams between the client and relay**. It is not the meeting password and it is not the end-to-end media-encryption key.
+- A nonempty malformed key is rejected instead of silently enabling unauthenticated mode.
+- Without a shared relay key, an on-path attacker can observe relay traffic and tamper with the datagrams it carries.
 - Even with a key, the relay and network observers can still see endpoints, packet sizes, and timing. The key does not make the call invisible.
 - The relay keeps meeting state only in memory and does not store transcripts or call recordings.
 - Treat the relay key like a password. Share it only with the people who should use your relay, and keep terminal and service logs private.
@@ -271,8 +272,8 @@ Desktop developers can simulate a poor network before starting hush:
 
 | `HUSH_NET_SIM` value | Simulated connection |
 | --- | --- |
-| `gprs2g` | GPRS 2G |
-| `edge275g` | EDGE 2G |
+| `gprs` | GPRS 2G |
+| `edge` | EDGE 2G |
 | `weak3g` | Weak 3G |
 | `strong3g` | Strong 3G |
 

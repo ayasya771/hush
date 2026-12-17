@@ -7,48 +7,20 @@ use core_crypto::oquake::{
 };
 use core_crypto::pq_mlkem1024::OsEntropy;
 
-fn draft_text() -> String {
-    std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../R&D/ietf-drafts/draft-vos-cfrg-pqpake-04.txt"),
-    )
-    .unwrap()
-}
-
-fn section<'a>(doc: &'a str, start: &str, end: &str) -> &'a str {
-    doc.rsplit_once(start).unwrap().1.split_once(end).unwrap().0
-}
-
 fn field_lines<'a>(sec: &'a str, label: &str) -> Vec<&'a str> {
     let needle = format!("{label}:");
-    let mut collecting = false;
-    let mut out = Vec::new();
-    for line in sec.lines() {
-        let t = line.trim();
-        if !collecting {
-            if let Some(rest) = t.strip_prefix(&needle) {
-                collecting = true;
-                let r = rest.trim();
-                if !r.is_empty() {
-                    out.push(r);
-                }
-            }
-            continue;
-        }
-        if t.is_empty()
-            || t.starts_with('\x0c')
-            || t.starts_with("Vos,")
-            || t.starts_with("Internet-Draft")
-            || t.contains("[Page ")
-        {
-            continue;
-        }
-        if t.starts_with('#') || t.contains(':') {
-            break;
-        }
-        out.push(t);
+    let mut lines = sec.lines();
+    let Some(rest) = lines.find_map(|line| line.trim_start().strip_prefix(&needle)) else {
+        return Vec::new();
+    };
+    let rest = rest.trim();
+    if !rest.is_empty() {
+        return vec![rest];
     }
-    out
+    lines
+        .map(str::trim)
+        .take_while(|line| !line.is_empty())
+        .collect()
 }
 
 fn unhex(s: &str) -> Vec<u8> {
@@ -130,8 +102,7 @@ fn kemeleon_q_and_binary_kem_invariants_hold() {
 
 #[test]
 fn official_appendix_e1_2_ml_bua_skem_1024_vector() {
-    let doc = draft_text();
-    let sec = section(&doc, "E.1.2.  ML-BUA-sKEM-1024", "E.2.  OQUAKE");
+    let sec = include_str!("data/pqpake_e1_2.txt");
     let seed: [u8; 64] = hex_field(sec, "keygen_seed").try_into().unwrap();
     let m_vals = m_field(sec);
     let encaps_m: [u8; 32] = hex_field(sec, "encaps_m").try_into().unwrap();
@@ -151,8 +122,7 @@ fn official_appendix_e1_2_ml_bua_skem_1024_vector() {
 
 #[test]
 fn official_appendix_e2_oquake_1024_vector() {
-    let doc = draft_text();
-    let sec = section(&doc, "E.2.  OQUAKE", "E.3.  OQUAKE+");
+    let sec = include_str!("data/pqpake_e2.txt");
 
     let prs = hex_field(sec, "PRS");
     let sid = hex_field(sec, "sid");
@@ -237,8 +207,7 @@ fn official_appendix_e2_oquake_1024_vector() {
 
 #[test]
 fn official_appendix_e4_cpaceoquake_stage2_and_combiner_vector() {
-    let doc = draft_text();
-    let sec = section(&doc, "E.4.  CPaceOQUAKE", "E.5.  CPaceOQUAKE+");
+    let sec = include_str!("data/pqpake_e4.txt");
 
     let prs = hex_field(sec, "PRS");
     let cpace_isk = hex_field(sec, "cpace_ISK");

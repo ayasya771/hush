@@ -9,7 +9,7 @@ use crate::{
         cpace_p384_offer, cpace_p384_seal,
     },
     oquake::{
-        OQUAKE_KEY_LEN, OQUAKE_TH_LEN, OquakeError, OquakeKey, OquakeState,
+        OQUAKE_INIT_LEN, OQUAKE_KEY_LEN, OQUAKE_TH_LEN, OquakeError, OquakeKey, OquakeState,
         combine_cpace_oquake_key, oquake_finish, oquake_init, oquake_respond, transcript_hash,
     },
     pq_mlkem1024::EntropySource,
@@ -49,11 +49,9 @@ impl From<OquakeError> for CpaceOquakeError {
     }
 }
 
-fn framed(data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(data.len() + 2);
+fn push_framed(out: &mut Vec<u8>, data: &[u8]) {
     out.extend_from_slice(&(data.len() as u16).to_be_bytes());
     out.extend_from_slice(data);
-    out
 }
 
 fn unframe(data: &[u8]) -> Option<&[u8]> {
@@ -106,7 +104,8 @@ pub fn cpace_oquake_offer<R: EntropySource>(
     rng: &mut R,
 ) -> Result<(CpaceOquakeOffer, Vec<u8>), CpaceOquakeError> {
     let (cpace, ya) = cpace_p384_offer(prs, secret_context, public_context, &[], rng)?;
-    let msg1 = framed(&ya);
+    let mut msg1 = Vec::with_capacity(CPACEOQUAKE_P384_MSG1_LEN);
+    push_framed(&mut msg1, &ya);
     Ok((CpaceOquakeOffer { cpace }, msg1))
 }
 
@@ -131,7 +130,8 @@ pub fn cpace_oquake_answer<R: EntropySource>(
 
     let (oquake, oquake_init_msg) = oquake_init(dst, prs, &cpace_th, &cpace_key, rng)?;
 
-    let mut msg2 = framed(&yb);
+    let mut msg2 = Vec::with_capacity(CPACEOQUAKE_P384_MSG2_PREFIX + OQUAKE_INIT_LEN);
+    push_framed(&mut msg2, &yb);
     msg2.extend_from_slice(&oquake_init_msg);
 
     Ok((

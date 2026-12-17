@@ -52,6 +52,33 @@ fn part_len(total_len: usize, count: usize, index: usize) -> usize {
     }
 }
 
+fn encode_header(
+    out: &mut Vec<u8>,
+    route: Route,
+    message_id: u32,
+    index: u8,
+    count: u8,
+    total_len: u16,
+    cookie: Option<&[u8; COOKIE_LEN]>,
+) {
+    out.extend_from_slice(&CONTROL_MAGIC);
+    out.push(CHUNK_FRAME_TYPE);
+    out.extend_from_slice(&route.slot_id);
+    out.extend_from_slice(&route.sender_id.to_be_bytes());
+    out.push(route.kind);
+    out.extend_from_slice(&message_id.to_be_bytes());
+    out.push(index);
+    out.push(count);
+    out.extend_from_slice(&total_len.to_be_bytes());
+    match cookie {
+        Some(cookie) => {
+            out.push(FLAG_COOKIE);
+            out.extend_from_slice(cookie);
+        }
+        None => out.push(0),
+    }
+}
+
 pub fn split_message(
     route: Route,
     message_id: u32,
@@ -62,20 +89,28 @@ pub fn split_message(
         return Err(NetError::InvalidControlFrame);
     }
     let count = chunk_count(message.len());
+    let base = message.len().div_ceil(count);
+    let cookie_bytes = if cookie.is_some() { COOKIE_LEN } else { 0 };
     let mut datagrams = Vec::with_capacity(count);
     let mut offset = 0;
     for index in 0..count {
-        let len = part_len(message.len(), count, index);
-        let chunk = Chunk {
+        let len = if index + 1 < count {
+            base
+        } else {
+            message.len() - base * (count - 1)
+        };
+        let mut datagram = Vec::with_capacity(CHUNK_HEADER_BYTES + cookie_bytes + len);
+        encode_header(
+            &mut datagram,
             route,
             message_id,
-            index: index as u8,
-            count: count as u8,
-            total_len: message.len() as u16,
-            cookie,
-            payload: message[offset..offset + len].to_vec(),
-        };
-        datagrams.push(chunk.encode());
+            index as u8,
+            count as u8,
+            message.len() as u16,
+            cookie.as_ref(),
+        );
+        datagram.extend_from_slice(&message[offset..offset + len]);
+        datagrams.push(datagram);
         offset += len;
     }
     Ok(datagrams)
@@ -97,22 +132,15 @@ impl Chunk {
     pub fn encode(&self) -> Vec<u8> {
         let cookie_bytes = if self.cookie.is_some() { COOKIE_LEN } else { 0 };
         let mut out = Vec::with_capacity(CHUNK_HEADER_BYTES + cookie_bytes + self.payload.len());
-        out.extend_from_slice(&CONTROL_MAGIC);
-        out.push(CHUNK_FRAME_TYPE);
-        out.extend_from_slice(&self.route.slot_id);
-        out.extend_from_slice(&self.route.sender_id.to_be_bytes());
-        out.push(self.route.kind);
-        out.extend_from_slice(&self.message_id.to_be_bytes());
-        out.push(self.index);
-        out.push(self.count);
-        out.extend_from_slice(&self.total_len.to_be_bytes());
-        match &self.cookie {
-            Some(cookie) => {
-                out.push(FLAG_COOKIE);
-                out.extend_from_slice(cookie);
-            }
-            None => out.push(0),
-        }
+        encode_header(
+            &mut out,
+            self.route,
+            self.message_id,
+            self.index,
+            self.count,
+            self.total_len,
+            self.cookie.as_ref(),
+        );
         out.extend_from_slice(&self.payload);
         out
     }
@@ -125,20 +153,17 @@ impl Chunk {
         {
             return Err(NetError::InvalidControlFrame);
         }
-        let mut slot_id = [0u8; 8];
-        slot_id.copy_from_slice(&buf[5..13]);
         let (cookie, payload) = match buf[24] {
             0 => (None, &buf[CHUNK_HEADER_BYTES..]),
-            FLAG_COOKIE if buf.len() >= CHUNK_HEADER_BYTES + COOKIE_LEN => {
-                let mut cookie = [0u8; COOKIE_LEN];
-                cookie.copy_from_slice(&buf[CHUNK_HEADER_BYTES..CHUNK_HEADER_BYTES + COOKIE_LEN]);
-                (Some(cookie), &buf[CHUNK_HEADER_BYTES + COOKIE_LEN..])
-            }
+            FLAG_COOKIE if buf.len() >= CHUNK_HEADER_BYTES + COOKIE_LEN => (
+                Some(crate::read_array(buf, CHUNK_HEADER_BYTES)),
+                &buf[CHUNK_HEADER_BYTES + COOKIE_LEN..],
+            ),
             _ => return Err(NetError::InvalidControlFrame),
         };
         let chunk = Self {
             route: Route {
-                slot_id,
+                slot_id: crate::read_array(buf, 5),
                 sender_id: u16::from_be_bytes([buf[13], buf[14]]),
                 kind: buf[15],
             },

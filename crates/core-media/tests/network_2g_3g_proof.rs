@@ -151,7 +151,6 @@ fn proof_p384_handshake_survives_2g_gprs_and_edge() {
                             }
                             .encode();
                             host_state = Some(state);
-                            host_reply_pkt = Some(reply.clone());
                             enqueue_v3_frame(
                                 &mut net_b_to_a,
                                 &reply,
@@ -161,6 +160,7 @@ fn proof_p384_handshake_survives_2g_gprs_and_edge() {
                                 now,
                                 profile,
                             );
+                            host_reply_pkt = Some(reply);
                         }
                     }
                     ControlSignal::PakeFin { payload, .. } => {
@@ -210,8 +210,8 @@ fn proof_p384_handshake_survives_2g_gprs_and_edge() {
                         payload: finish,
                     }
                     .encode();
-                    joiner_finish_pkt = Some(finish.clone());
                     enqueue_v3_frame(&mut net_a_to_b, &finish, slot_id, 3, addr_b, now, profile);
+                    joiner_finish_pkt = Some(finish);
                     last_finish_tx = now;
                 }
             }
@@ -272,6 +272,7 @@ fn run_voice_sim(
     let mut speech_frames_sent = 0u64;
     let mut active_wire_bytes = 0u64;
     let mut active_frames = 0u64;
+    let tier = if use_bundler { VOICE_BUNDLE_TIER } else { 3 };
 
     for f in 0..total_frames {
         let now = t0 + Duration::from_millis((f as u64) * 20);
@@ -297,7 +298,6 @@ fn run_voice_sim(
 
         if let Some(payload) = maybe_pkt {
             seq += 1;
-            let tier = if use_bundler { VOICE_BUNDLE_TIER } else { 3 };
             let sealed = cipher.seal(1, tier, 0, seq, &payload).unwrap();
             let wire_len = (sealed.len() + 28) as u64;
             if talking {

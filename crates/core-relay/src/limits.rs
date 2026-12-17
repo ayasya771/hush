@@ -105,7 +105,7 @@ impl SourceLimiter {
     }
 
     pub fn allow(&mut self, key: SourceKey, now: Instant) -> bool {
-        if !self.buckets.contains_key(&key) && self.buckets.len() >= MAX_TRACKED_SOURCES {
+        if self.buckets.len() >= MAX_TRACKED_SOURCES && !self.buckets.contains_key(&key) {
             self.forget_full(now);
             if self.buckets.len() >= MAX_TRACKED_SOURCES {
                 return true;

@@ -60,8 +60,11 @@ both sides need a relay. The app has no relay setting: set `HUSH_RELAY_ADDR` and
 when the relay uses one, `HUSH_RELAY_KEY`, before starting it from the terminal:
 
 ```bash
-HUSH_RELAY_ADDR=relay.example.net:3478 HUSH_RELAY_KEY=<64 hex characters> hush
+HUSH_RELAY_ADDR=203.0.113.10:3478 HUSH_RELAY_KEY=<64 hex characters> hush
 ```
+
+Replace `203.0.113.10` with the relay's real numeric IP address. The current
+client does not accept a hostname or URL here.
 
 You can run the relay in the Linux container for personal use:
 

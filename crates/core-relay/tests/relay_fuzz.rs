@@ -61,11 +61,7 @@ impl Rng {
     }
 
     fn fill<const N: usize>(&mut self) -> [u8; N] {
-        let mut out = [0u8; N];
-        for byte in &mut out {
-            *byte = self.byte();
-        }
-        out
+        std::array::from_fn(|_| self.byte())
     }
 
     fn pick<T: Copy>(&mut self, items: &[T]) -> T {
@@ -294,10 +290,12 @@ impl Stormer {
         if self.socket.send_to(datagram, self.relay).is_ok() {
             self.sent_datagrams += 1;
             self.sent_bytes += datagram.len();
-            match answer_to_unproven(datagram) {
-                Some(Answer::Challenge) => self.challenges_due += 1,
-                Some(Answer::UpdateNotice) => self.update_notices_due += 1,
-                None => {}
+            if self.cookie.is_none() {
+                match answer_to_unproven(datagram) {
+                    Some(Answer::Challenge) => self.challenges_due += 1,
+                    Some(Answer::UpdateNotice) => self.update_notices_due += 1,
+                    None => {}
+                }
             }
         }
     }
@@ -552,14 +550,14 @@ fn proven_datagrams(rng: &mut Rng, stormer: &Stormer) -> Vec<Vec<u8>> {
         5 => {
             let signal = storm_signal(rng);
             let message_id = rng.next() as u32;
-            let parts = chunks(
+            let mut parts = chunks(
                 &signal.encode(),
                 &signal,
                 stormer.sender_id,
                 stormer.cookie,
                 message_id,
             );
-            vec![mutate(rng, parts[0].clone())]
+            vec![mutate(rng, parts.swap_remove(0))]
         }
         _ => {
             let room_id = rng.pick(&STORM_ROOMS);
@@ -646,13 +644,12 @@ fn a_storm_of_random_and_damaged_datagrams_leaves_the_relay_and_the_meeting_alon
             pacer.barrier();
         }
         for stormer in &mut stormers {
-            let datagrams = if stormer.cookie.is_some() {
-                proven_datagrams(&mut rng, stormer)
+            if stormer.cookie.is_some() {
+                for datagram in proven_datagrams(&mut rng, stormer) {
+                    stormer.send(&datagram);
+                }
             } else {
-                vec![unproven_datagram(&mut rng)]
-            };
-            for datagram in &datagrams {
-                stormer.send(datagram);
+                stormer.send(&unproven_datagram(&mut rng));
             }
         }
         for stormer in &mut stormers {

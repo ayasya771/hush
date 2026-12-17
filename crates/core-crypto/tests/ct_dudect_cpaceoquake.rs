@@ -102,7 +102,7 @@ struct Samples {
 
 impl Samples {
     fn statistics(&self, shift: f64) -> Vec<Welch> {
-        let mut tests = vec![Welch::default(); CROPS + 2];
+        let mut tests = vec![Welch::default(); CROPS + 1];
         let shifted = |time: f64, class: usize| if class == 1 { time + shift } else { time };
         for (&time, &class) in self.times.iter().zip(&self.classes) {
             let x = shifted(time, class);

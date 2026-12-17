@@ -1,3 +1,4 @@
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -23,10 +24,6 @@ static DOWNLOAD_DIR: OnceLock<PathBuf> = OnceLock::new();
 pub fn set_platform(fetcher: Fetcher, downloader: Downloader, installer: Installer) {
     let _ = FETCHER.set(fetcher);
     let _ = DOWNLOADER.set(downloader);
-    set_installer(installer);
-}
-
-pub fn set_installer(installer: Installer) {
     let _ = INSTALLER.set(installer);
 }
 
@@ -90,26 +87,31 @@ fn asset_url(body: &str, name: &str) -> Option<String> {
     None
 }
 
-fn numbers(version: &str) -> Vec<u32> {
-    version
-        .split(['.', '-', '+'])
-        .map(|part| {
-            part.split(|c: char| !c.is_ascii_digit())
-                .next()
-                .unwrap_or_default()
-                .parse()
-                .unwrap_or(0)
-        })
-        .collect()
+fn version_parts(version: &str) -> impl Iterator<Item = u32> + '_ {
+    version.split(['.', '-', '+']).map(|part| {
+        part.split(|c: char| !c.is_ascii_digit())
+            .next()
+            .unwrap_or_default()
+            .parse()
+            .unwrap_or(0)
+    })
 }
 
 pub fn is_newer(remote: &str, current: &str) -> bool {
-    let mut remote = numbers(remote);
-    let mut current = numbers(current);
-    let len = remote.len().max(current.len());
-    remote.resize(len, 0);
-    current.resize(len, 0);
-    remote > current
+    let mut remote = version_parts(remote);
+    let mut current = version_parts(current);
+    loop {
+        match (remote.next(), current.next()) {
+            (None, None) => return false,
+            (left, right) => {
+                let left = left.unwrap_or_default();
+                let right = right.unwrap_or_default();
+                if left != right {
+                    return left > right;
+                }
+            }
+        }
+    }
 }
 
 pub fn check_release() -> Option<(String, String)> {
@@ -130,7 +132,15 @@ pub fn download_path() -> PathBuf {
 }
 
 pub fn download(url: &str, dest: &Path) -> bool {
-    DOWNLOADER.get().is_some_and(|f| f(url, dest))
+    let Some(downloader) = DOWNLOADER.get() else {
+        return false;
+    };
+    if let Some(parent) = dest.parent()
+        && fs::create_dir_all(parent).is_err()
+    {
+        return false;
+    }
+    downloader(url, dest)
 }
 
 pub fn install(dest: &Path) -> bool {
@@ -189,36 +199,22 @@ pub fn install_platform() {
 pub fn install_platform() {}
 
 #[cfg(target_os = "android")]
-fn android_download(url: &str, dest: &Path) -> bool {
-    std::process::Command::new("curl")
-        .args([
-            "-sSL",
-            "--max-time",
-            "1800",
-            "-o",
-            &dest.to_string_lossy(),
-            url,
-        ])
-        .output()
-        .is_ok_and(|o| o.status.success())
-}
+pub fn install_platform() {}
 
-#[cfg(target_os = "android")]
-fn android_install(_dest: &Path) -> bool {
-    false
-}
+#[cfg(test)]
+mod tests {
+    use super::is_newer;
 
-#[cfg(target_os = "android")]
-pub fn install_platform() {
-    set_platform(android_fetch, android_download, android_install);
-}
-
-#[cfg(target_os = "android")]
-fn android_fetch(url: &str) -> Option<String> {
-    std::process::Command::new("curl")
-        .args(["-sSL", "--max-time", "25", url])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| String::from_utf8(o.stdout).ok())
+    #[test]
+    fn version_comparison_pads_missing_parts_and_ignores_suffixes() {
+        assert!(is_newer("1.2.4", "1.2.3"));
+        assert!(!is_newer("1.2.3", "1.2.4"));
+        assert!(!is_newer("1.2.3", "1.2.3"));
+        assert!(!is_newer("1.2", "1.2.0"));
+        assert!(!is_newer("1.2.0", "1.2"));
+        assert!(is_newer("1.2.1", "1.2"));
+        assert!(is_newer("1.10", "1.9"));
+        assert!(!is_newer("1.0.0-rc1", "1.0.0"));
+        assert!(is_newer("1.0.0-1", "1.0.0"));
+    }
 }

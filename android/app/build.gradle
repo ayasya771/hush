@@ -8,40 +8,38 @@ def releaseKeystorePassword = System.getenv('HUSH_KEYSTORE_PASSWORD')
 def releaseKeyAlias = System.getenv('HUSH_KEYSTORE_ALIAS')
 
 def rustRoot = file('../..')
-def rustTargets = ['arm64-v8a', 'x86_64']
+def rustTargets = ['arm64-v8a': 'aarch64-linux-android', 'x86_64': 'x86_64-linux-android']
+def minSdkApi = 24
 
 task buildRustLibs(type: Exec) {
     workingDir rustRoot
     doFirst {
         def sdkHome = System.getenv('ANDROID_HOME') ?: android.sdkDirectory?.absolutePath ?: ''
         def ndkHome = android.ndkDirectory?.exists() ? android.ndkDirectory.absolutePath : (System.getenv('ANDROID_NDK_HOME') ?: '')
-        environment 'ANDROID_HOME', sdkHome
-        environment 'ANDROID_SDK_ROOT', sdkHome
-        environment 'ANDROID_NDK_HOME', ndkHome
-        environment 'ANDROID_NDK_ROOT', ndkHome
-        def compilePlatform = android.compileSdkVersion ?: 'android-34'
-        def defaultAndroidJar = file("${sdkHome}/platforms/${compilePlatform}/android.jar")
-        if (!System.getenv('ANDROID_JAR') && defaultAndroidJar.exists()) {
-            environment 'ANDROID_JAR', defaultAndroidJar.absolutePath
-        }
-        def buildToolsVer = android.buildToolsVersion
-        def defaultD8Jar = buildToolsVer ? file("${sdkHome}/build-tools/${buildToolsVer}/lib/d8.jar") : null
-        if (!System.getenv('ANDROID_D8_JAR') && defaultD8Jar?.exists()) {
-            environment 'ANDROID_D8_JAR', defaultD8Jar.absolutePath
+        ['ANDROID_HOME', 'ANDROID_SDK_ROOT'].each { environment it, sdkHome }
+        ['ANDROID_NDK_HOME', 'ANDROID_NDK_ROOT'].each { environment it, ndkHome }
+        [
+            ANDROID_JAR: file("${sdkHome}/platforms/${android.compileSdkVersion ?: 'android-34'}/android.jar"),
+            ANDROID_D8_JAR: file("${sdkHome}/build-tools/${android.buildToolsVersion}/lib/d8.jar"),
+        ].each { name, jar ->
+            if (!System.getenv(name) && jar.exists()) {
+                environment name, jar.absolutePath
+            }
         }
         def javaHome = System.getenv('JAVA_HOME') ?: System.getProperty('java.home')
         if (javaHome) {
             environment 'JAVA_HOME', javaHome
         }
         def noUndef = '-C link-arg=-Wl,--no-undefined'
-        def aarch64Flags = System.getenv('CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS')
-        def x8664Flags = System.getenv('CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS')
-        environment 'CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS', aarch64Flags ? "${aarch64Flags} ${noUndef}" : noUndef
-        environment 'CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS', x8664Flags ? "${x8664Flags} ${noUndef}" : noUndef
+        rustTargets.values().each { triple ->
+            def name = "CARGO_TARGET_${triple.toUpperCase(Locale.ROOT).replace('-', '_')}_RUSTFLAGS"
+            def flags = System.getenv(name)
+            environment name, flags ? "${flags} ${noUndef}" : noUndef
+        }
     }
     commandLine 'cargo', 'ndk',
-            '-P', '24',
-            '-t', rustTargets.join(','),
+            '-P', minSdkApi.toString(),
+            '-t', rustTargets.keySet().join(','),
             '-o', file('src/main/jniLibs').absolutePath,
             'build', '--release', '--locked', '-p', 'app-client-android'
 }
@@ -58,12 +56,12 @@ android {
 
     defaultConfig {
         applicationId 'org.hush.client'
-        minSdk 24
+        minSdk minSdkApi
         targetSdk 34
         versionCode 1
         versionName '1.0.0'
         ndk {
-            abiFilters.addAll(rustTargets)
+            abiFilters.addAll(rustTargets.keySet())
         }
     }
 

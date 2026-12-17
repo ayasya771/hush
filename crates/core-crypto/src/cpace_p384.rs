@@ -2,7 +2,7 @@
 
 use core::fmt;
 use p384::{
-    AffinePoint, FieldBytes, NistP384, ProjectivePoint, Scalar,
+    FieldBytes, NistP384, ProjectivePoint, Scalar,
     elliptic_curve::{ff::PrimeField, group::Group, sec1::ToSec1Point},
     hash2curve::GroupDigest,
 };
@@ -21,6 +21,7 @@ const CPACE_P384_DSI: &[u8] = b"CPaceP384_XMD:SHA-384_SSWU_NU_";
 const CPACE_P384_DSI_ISK: &[u8] = b"CPaceP384_XMD:SHA-384_SSWU_NU__ISK";
 const CPACE_P384_DST: &[u8] = b"CPaceP384_XMD:SHA-384_SSWU_NU__DST";
 const HASH_BLOCK_SIZE: usize = 128;
+type TranscriptFn = fn(&[u8], &[u8], &[u8], &[u8]) -> Vec<u8>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CpaceP384Error {
@@ -135,65 +136,112 @@ impl CpaceP384Exchange {
     }
 }
 
-fn leb128_encode(mut n: u64) -> Vec<u8> {
-    let mut out = Vec::new();
+fn leb128_len(mut n: usize) -> usize {
+    let mut len = 1;
+    while n >= 0x80 {
+        n >>= 7;
+        len += 1;
+    }
+    len
+}
+
+fn leb128_encode(mut n: usize, out: &mut [u8; 10]) -> usize {
+    let mut len = 0;
     loop {
         let mut byte = (n & 0x7f) as u8;
         n >>= 7;
         if n != 0 {
             byte |= 0x80;
         }
-        out.push(byte);
+        out[len] = byte;
+        len += 1;
         if n == 0 {
-            return out;
+            return len;
         }
     }
 }
 
-fn prepend_len(bytes: &[u8]) -> Vec<u8> {
-    let mut out = leb128_encode(bytes.len() as u64);
+fn push_lv(out: &mut Vec<u8>, bytes: &[u8]) {
+    let mut len = [0u8; 10];
+    let n = leb128_encode(bytes.len(), &mut len);
+    out.extend_from_slice(&len[..n]);
     out.extend_from_slice(bytes);
-    out
 }
 
 fn lv_cat(parts: &[&[u8]]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(parts.iter().map(|part| part.len() + 2).sum());
+    let mut out = Vec::with_capacity(
+        parts
+            .iter()
+            .map(|part| leb128_len(part.len()) + part.len())
+            .sum(),
+    );
     for part in parts {
-        out.extend_from_slice(&prepend_len(part));
+        push_lv(&mut out, part);
     }
     out
 }
 
+fn update_lv_cat<D: Digest>(hasher: &mut D, parts: &[&[u8]]) {
+    let mut len = [0u8; 10];
+    for part in parts {
+        let n = leb128_encode(part.len(), &mut len);
+        hasher.update(&len[..n]);
+        hasher.update(part);
+    }
+}
+
 fn generator_string(dsi: &[u8], prs: &[u8], ci: &[u8], sid: &[u8], s_in_bytes: usize) -> Vec<u8> {
-    let len_zpad = s_in_bytes.saturating_sub(prepend_len(prs).len() + prepend_len(dsi).len() + 1);
-    let zpad = vec![0u8; len_zpad];
-    lv_cat(&[dsi, prs, &zpad, ci, sid])
+    let zpad = s_in_bytes
+        .saturating_sub(leb128_len(dsi.len()) + dsi.len() + leb128_len(prs.len()) + prs.len() + 1);
+    let mut out = Vec::with_capacity(
+        leb128_len(dsi.len())
+            + dsi.len()
+            + leb128_len(prs.len())
+            + prs.len()
+            + leb128_len(zpad)
+            + zpad
+            + leb128_len(ci.len())
+            + ci.len()
+            + leb128_len(sid.len())
+            + sid.len(),
+    );
+    push_lv(&mut out, dsi);
+    push_lv(&mut out, prs);
+    let mut len = [0u8; 10];
+    let n = leb128_encode(zpad, &mut len);
+    out.extend_from_slice(&len[..n]);
+    out.resize(out.len() + zpad, 0);
+    push_lv(&mut out, ci);
+    push_lv(&mut out, sid);
+    out
 }
 
 fn transcript_ir(ya: &[u8], ada: &[u8], yb: &[u8], adb: &[u8]) -> Vec<u8> {
     lv_cat(&[ya, ada, yb, adb])
 }
 
-fn o_cat(a: &[u8], b: &[u8]) -> Vec<u8> {
-    let (first, second) = if a > b { (a, b) } else { (b, a) };
+fn transcript_oc(ya: &[u8], ada: &[u8], yb: &[u8], adb: &[u8]) -> Vec<u8> {
+    let (first, second) = ordered_lv_pair(ya, ada, yb, adb);
     let mut out = Vec::with_capacity(2 + first.len() + second.len());
     out.extend_from_slice(b"oc");
-    out.extend_from_slice(first);
-    out.extend_from_slice(second);
+    out.extend_from_slice(&first);
+    out.extend_from_slice(&second);
     out
 }
 
-fn transcript_oc(ya: &[u8], ada: &[u8], yb: &[u8], adb: &[u8]) -> Vec<u8> {
-    o_cat(&lv_cat(&[ya, ada]), &lv_cat(&[yb, adb]))
+fn ordered_lv_pair(ya: &[u8], ada: &[u8], yb: &[u8], adb: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let a = lv_cat(&[ya, ada]);
+    let b = lv_cat(&[yb, adb]);
+    if a > b { (a, b) } else { (b, a) }
 }
 
 fn point_to_bytes(point: &ProjectivePoint) -> [u8; CPACE_P384_POINT_BYTES] {
-    let encoded = AffinePoint::from(*point).to_uncompressed_point();
+    let encoded = point.to_affine().to_uncompressed_point();
     encoded.as_slice().try_into().unwrap()
 }
 
 fn point_to_x(point: &ProjectivePoint) -> [u8; CPACE_P384_SCALAR_BYTES] {
-    let encoded = AffinePoint::from(*point).to_uncompressed_point();
+    let encoded = point.to_affine().to_uncompressed_point();
     encoded.as_slice()[1..=CPACE_P384_SCALAR_BYTES]
         .try_into()
         .unwrap()
@@ -204,7 +252,13 @@ fn calculate_generator(
     ci: &[u8],
     sid: &[u8],
 ) -> Result<ProjectivePoint, CpaceP384Error> {
-    let gen_str = generator_string(CPACE_P384_DSI, prs, ci, sid, HASH_BLOCK_SIZE);
+    let gen_str = Zeroizing::new(generator_string(
+        CPACE_P384_DSI,
+        prs,
+        ci,
+        sid,
+        HASH_BLOCK_SIZE,
+    ));
     NistP384::encode_from_bytes(&[gen_str.as_slice()], &[CPACE_P384_DST])
         .map_err(|_| CpaceP384Error::HashToCurveFailure)
 }
@@ -241,12 +295,13 @@ fn scalar_mult_vfy(
     encoded: &[u8],
 ) -> Result<[u8; CPACE_P384_SCALAR_BYTES], CpaceP384Error> {
     let point = CpaceP384Element::from_bytes(encoded)?;
-    Ok(point_to_x(&scalar_mult(scalar, point.as_projective())?))
+    let shared = Zeroizing::new(scalar_mult(scalar, point.as_projective())?);
+    Ok(point_to_x(&shared))
 }
 
 fn derive_isk(sid: &[u8], k: &[u8; CPACE_P384_SCALAR_BYTES], transcript: &[u8]) -> CpaceP384Secret {
     let mut hasher = Sha384::new();
-    hasher.update(lv_cat(&[CPACE_P384_DSI_ISK, sid, k]));
+    update_lv_cat(&mut hasher, &[CPACE_P384_DSI_ISK, sid, k]);
     hasher.update(transcript);
     CpaceP384Secret(hasher.finalize().into())
 }
@@ -287,7 +342,7 @@ pub fn cpace_p384_answer<R: EntropySource>(
     CpaceP384Error,
 > {
     let (state, public_share) = cpace_p384_offer(prs, ci, sid, adb, rng)?;
-    let k = scalar_mult_vfy(&state.scalar, peer_share)?;
+    let k = Zeroizing::new(scalar_mult_vfy(&state.scalar, peer_share)?);
     let isk = derive_isk(
         sid,
         &k,
@@ -300,9 +355,9 @@ fn seal_with(
     state: &CpaceP384Exchange,
     peer_share: &[u8],
     peer_ad: &[u8],
-    transcript: fn(&[u8], &[u8], &[u8], &[u8]) -> Vec<u8>,
+    transcript: TranscriptFn,
 ) -> Result<CpaceP384Secret, CpaceP384Error> {
-    let k = scalar_mult_vfy(&state.scalar, peer_share)?;
+    let k = Zeroizing::new(scalar_mult_vfy(&state.scalar, peer_share)?);
     Ok(derive_isk(
         &state.sid,
         &k,
@@ -331,11 +386,10 @@ pub fn cpace_p384_seal_ordered(
     seal_with(state, peer_share, peer_ad, transcript_oc)
 }
 
-fn session_id(transcript: Vec<u8>) -> [u8; CPACE_P384_ISK_BYTES] {
+fn session_id_start() -> Sha384 {
     let mut hasher = Sha384::new();
     hasher.update(b"CPaceSidOutput");
-    hasher.update(transcript);
-    hasher.finalize().into()
+    hasher
 }
 
 pub fn cpace_p384_session_id_in_order(
@@ -344,7 +398,9 @@ pub fn cpace_p384_session_id_in_order(
     yb: &[u8],
     adb: &[u8],
 ) -> [u8; CPACE_P384_ISK_BYTES] {
-    session_id(transcript_ir(ya, ada, yb, adb))
+    let mut hasher = session_id_start();
+    update_lv_cat(&mut hasher, &[ya, ada, yb, adb]);
+    hasher.finalize().into()
 }
 
 pub fn cpace_p384_session_id_ordered(
@@ -353,7 +409,12 @@ pub fn cpace_p384_session_id_ordered(
     yb: &[u8],
     adb: &[u8],
 ) -> [u8; CPACE_P384_ISK_BYTES] {
-    session_id(transcript_oc(ya, ada, yb, adb))
+    let (first, second) = ordered_lv_pair(ya, ada, yb, adb);
+    let mut hasher = session_id_start();
+    hasher.update(b"oc");
+    hasher.update(&first);
+    hasher.update(&second);
+    hasher.finalize().into()
 }
 
 #[cfg(test)]
@@ -570,5 +631,24 @@ mod tests {
         );
         assert!(scalar_mult_vfy(&s, &invalid_point).is_err());
         assert!(scalar_mult_vfy(&s, &[0]).is_err());
+    }
+
+    #[test]
+    fn leb128_length_prefixes_handle_multi_byte_lengths() {
+        let p127 = [0x11u8; 127];
+        let p128 = [0x22u8; 128];
+        let p300 = [0x33u8; 300];
+        let parts: [&[u8]; 5] = [b"", b"a", &p127, &p128, &p300];
+        let joined = lv_cat(&parts);
+        assert_eq!(&joined[..5], &[0x00, 0x01, b'a', 0x7f, 0x11]);
+        assert_eq!(&joined[131..136], &[0x80, 0x01, 0x22, 0x22, 0x22]);
+        assert_eq!(&joined[261..266], &[0xac, 0x02, 0x33, 0x33, 0x33]);
+        assert_eq!(joined.len(), 563);
+
+        let mut incremental = Sha384::new();
+        update_lv_cat(&mut incremental, &parts);
+        let mut whole = Sha384::new();
+        whole.update(&joined);
+        assert_eq!(incremental.finalize(), whole.finalize());
     }
 }

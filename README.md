@@ -124,9 +124,11 @@ computer with a reachable numeric public IP address and allow UDP 3478 through
 the firewall.
 
 Set the same private `HUSH_RELAY_KEY` on the relay and every desktop client.
-The key is 64 hexadecimal characters and protects relay control messages; call
-audio and video are end-to-end encrypted either way. Point each desktop client
-at the relay with `HUSH_RELAY_ADDR`, using a numeric `IP:port` address.
+The key is 64 hexadecimal characters and protects datagrams sent through the
+relay; call audio and video are end-to-end encrypted either way. A malformed
+key is rejected instead of silently disabling authentication. Point each
+desktop client at the relay with `HUSH_RELAY_ADDR`, using a numeric `IP:port`
+address.
 
 For the complete beginner-friendly walkthrough, including Windows and Linux
 commands, key generation, firewall setup, a systemd service, upgrades, and

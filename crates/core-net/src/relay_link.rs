@@ -3,7 +3,7 @@
 use crate::chunk::{COOKIE_LEN, Route, split_message};
 use crate::cookie::CookieFrame;
 use crate::{ControlSignal, NetError};
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::aead::{Aead, AeadInPlace, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use std::collections::VecDeque;
 use std::net::SocketAddr;
@@ -124,7 +124,7 @@ impl RelayLink {
 
     pub fn open_inbound(&self, envelope: &[u8]) -> Option<Vec<u8>> {
         match self.key {
-            Some(key) => open_envelope(&key, envelope),
+            Some(key) => relay_open(&key, envelope),
             None => Some(envelope.to_vec()),
         }
     }
@@ -174,26 +174,29 @@ impl RelayLink {
         }
         self.cookie = Some(cookie);
         self.prune(now);
-        let mut kinds_done = Vec::new();
+        let mut recent = std::mem::take(&mut self.recent);
+        let mut kinds_done = [false; 256];
         let mut resend = Vec::new();
-        for sent in self.recent.iter_mut().rev() {
+        for (index, sent) in recent.iter_mut().enumerate().rev() {
             if sent.route.slot_id != slot_id || sent.cookie == Some(cookie) {
                 continue;
             }
-            if !kinds_done.contains(&sent.route.kind) {
-                kinds_done.push(sent.route.kind);
-                resend.push((sent.route, sent.message.clone()));
+            let kind = usize::from(sent.route.kind);
+            if !kinds_done[kind] {
+                kinds_done[kind] = true;
+                resend.push(index);
             }
             sent.cookie = Some(cookie);
             sent.sent_at = now;
         }
         let mut datagrams = Vec::new();
-        for (route, mut message) in resend.into_iter().rev() {
-            if let Ok(parts) = self.split(route, &message) {
+        for index in resend.into_iter().rev() {
+            let sent = &recent[index];
+            if let Ok(parts) = self.split(sent.route, &sent.message) {
                 datagrams.extend(parts);
             }
-            message.zeroize();
         }
+        self.recent = recent;
         datagrams
             .into_iter()
             .map(|d| self.seal_datagram(d))
@@ -218,7 +221,10 @@ pub fn relay_seal(key: &[u8; 32], plaintext: &[u8]) -> Vec<u8> {
 }
 
 pub fn relay_open(key: &[u8; 32], envelope: &[u8]) -> Option<Vec<u8>> {
-    open_envelope(key, envelope)
+    let mut plaintext = envelope.to_vec();
+    let len = relay_open_in_place(key, &mut plaintext)?;
+    plaintext.truncate(len);
+    Some(plaintext)
 }
 
 fn seal_envelope(key: &[u8; 32], plaintext: &[u8]) -> Vec<u8> {
@@ -239,20 +245,21 @@ fn seal_envelope(key: &[u8; 32], plaintext: &[u8]) -> Vec<u8> {
     out
 }
 
-fn open_envelope(key: &[u8; 32], envelope: &[u8]) -> Option<Vec<u8>> {
-    if envelope.len() < RELAY_NONCE_LEN {
-        return None;
-    }
-    let (nonce, ciphertext) = envelope.split_at(RELAY_NONCE_LEN);
+pub fn relay_open_in_place(key: &[u8; 32], envelope: &mut [u8]) -> Option<usize> {
+    let (nonce, ciphertext) = envelope.split_at_mut_checked(RELAY_NONCE_LEN)?;
+    let nonce: [u8; RELAY_NONCE_LEN] = nonce.try_into().ok()?;
+    let len = ciphertext.len().checked_sub(16)?;
+    let (plaintext, tag) = ciphertext.split_at_mut(len);
     ChaCha20Poly1305::new(Key::from_slice(key))
-        .decrypt(
-            Nonce::from_slice(nonce),
-            Payload {
-                msg: ciphertext,
-                aad: &[],
-            },
+        .decrypt_in_place_detached(
+            Nonce::from_slice(&nonce),
+            &[],
+            plaintext,
+            chacha20poly1305::Tag::from_slice(tag),
         )
-        .ok()
+        .ok()?;
+    envelope.copy_within(RELAY_NONCE_LEN..RELAY_NONCE_LEN + len, 0);
+    Some(len)
 }
 
 #[cfg(test)]
@@ -278,6 +285,9 @@ mod tests {
         );
         let opened = relay_open(&key, &sealed).expect("sealed envelope opens with same key");
         assert_eq!(&opened, plaintext);
+        let mut in_place = sealed.clone();
+        let len = relay_open_in_place(&key, &mut in_place).expect("in-place envelope opens");
+        assert_eq!(&in_place[..len], plaintext);
     }
 
     #[test]
@@ -290,6 +300,7 @@ mod tests {
             relay_open(&bad, &sealed).is_none(),
             "wrong key must not open"
         );
+        assert!(relay_open_in_place(&bad, &mut sealed.clone()).is_none());
     }
 
     #[test]

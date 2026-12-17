@@ -109,17 +109,10 @@ impl CookieJar {
         now: Instant,
     ) -> bool {
         let window = self.window(now);
-        let current = self
-            .mac(window, source, slot_id)
-            .as_slice()
-            .ct_eq(cookie.as_slice());
-        let previous = match window.checked_sub(1) {
-            Some(earlier) => self
-                .mac(earlier, source, slot_id)
-                .as_slice()
-                .ct_eq(cookie.as_slice()),
-            None => Choice::from(0),
-        };
+        let current = self.mac(window, source, slot_id).ct_eq(cookie);
+        let previous = window.checked_sub(1).map_or(Choice::from(0), |earlier| {
+            self.mac(earlier, source, slot_id).ct_eq(cookie)
+        });
         bool::from(current | previous)
     }
 

@@ -350,6 +350,7 @@ impl VoiceEnhancer {
         self.far_end_rms *= 0.92;
 
         let mut pre = [0.0f32; FRAME_10MS_SAMPLES];
+        let mut pre_sum_sq = 0.0f32;
         for (slot, &sample) in pre.iter_mut().zip(raw.iter().take(FRAME_10MS_SAMPLES)) {
             let s = if sample.is_finite() {
                 (sample as f64).clamp(-1.0, 1.0)
@@ -361,8 +362,9 @@ impl VoiceEnhancer {
             let dehum = (self.hum.filter_sample(hp) as f32).clamp(-1.0, 1.0);
             let clean = self.declicker.process(dehum).clamp(-1.0, 1.0);
             *slot = clean;
+            pre_sum_sq += clean * clean;
         }
-        let pre_rms = rms(&pre);
+        let pre_rms = (pre_sum_sq / FRAME_10MS_SAMPLES as f32).sqrt();
         if pre_rms > 0.14 {
             let safe_gain = (0.14 / pre_rms).clamp(1.0, 4.8);
             self.input_gain = self.input_gain.min(safe_gain);
@@ -370,7 +372,7 @@ impl VoiceEnhancer {
 
         let mut stage_out = [0.0f32; FRAME_10MS_SAMPLES];
         let used_gain = self.input_gain;
-        let vad = if self.thermal != ThermalTier::CriticalThermal {
+        let (vad, frame_rms) = if self.thermal != ThermalTier::CriticalThermal {
             let scale = 32_768.0 * used_gain;
             let inv_scale = 1.0 / scale;
             let mut nn_in = [0.0f32; FRAME_10MS_SAMPLES];
@@ -385,16 +387,17 @@ impl VoiceEnhancer {
                 0.0
             };
             let wet_mix = 1.0 - dry_mix;
+            let mut frame_sum_sq = 0.0f32;
             for ((dst, &out), &src) in stage_out.iter_mut().zip(nn_out.iter()).zip(pre.iter()) {
-                *dst = (out * inv_scale).clamp(-1.0, 1.0) * wet_mix + src * dry_mix;
+                let mixed = (out * inv_scale).clamp(-1.0, 1.0) * wet_mix + src * dry_mix;
+                *dst = mixed;
+                frame_sum_sq += mixed * mixed;
             }
-            prob
+            (prob, (frame_sum_sq / FRAME_10MS_SAMPLES as f32).sqrt())
         } else {
             stage_out.copy_from_slice(&pre);
-            (pre_rms * 28.0).clamp(0.0, 1.0)
+            ((pre_rms * 28.0).clamp(0.0, 1.0), pre_rms)
         };
-
-        let frame_rms = rms(&stage_out);
 
         if vad < 0.45 {
             let alpha = if frame_rms < self.noise_floor {
