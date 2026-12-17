@@ -138,15 +138,6 @@ currently has no custom relay-address or relay-key setting.
 Self-hosting is for personal, non-commercial calls with invited people. See
 [SECURITY.md](SECURITY.md) for the full threat model.
 
-## What Hush does not do
-
-- It does not hide that a call is taking place, only what is said in it.
-- It does not protect you from someone who already has your device.
-- It does not keep a missed call or call you back later; it reports the call as missed and moves on.
-- A relay sees the addresses, packet sizes and timing of the traffic it forwards.
-- It cannot stop someone from photographing the screen with a separate camera.
-- It is not a replacement for emergency services.
-
 ## Legal
 
 Hush is personal-use software for individuals. Read the
