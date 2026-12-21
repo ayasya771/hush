@@ -49,8 +49,6 @@
   --muted: #675E50;
   --seal: #1E4A3A;
   --seal-ground: #1E4A3A;
-  --accent: #1E4A3A;
-  --night-accent: #9FC3AB;
   --on-seal: #F4F0E7;
   --sage: #9FC3AB;
   --obsidian: #161411;
@@ -83,7 +81,6 @@
   --ink-2: #C9C0B1;
   --muted: #A79C8B;
   --seal: #9FC3AB;
-  --accent: #9FC3AB;
   --obsidian: #100E0C;
   --night-2: #1B1814;
   --night-3: #161411;
@@ -99,9 +96,7 @@ html {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
   scroll-padding-top: 24px;
-}
-@media (prefers-reduced-motion: no-preference) {
-  html { scroll-behavior: smooth; }
+  scroll-behavior: smooth;
 }
 
 body {
@@ -120,7 +115,7 @@ body {
 }
 
 /* Animate the mode swap across text, containers and buttons. */
-body :where(a, button, section, div, p, h1, h2, h3, span, li, ul, ol, figure, figcaption, code, strong, em, input, label, svg, path, circle, rect, line, use) {
+body :where(*) {
   transition: background-color .3s var(--ease), border-color .3s var(--ease), color .3s var(--ease), fill .3s var(--ease), box-shadow .3s var(--ease);
 }
 
@@ -138,13 +133,13 @@ ul { margin: 0; padding: 0; list-style: none; }
 figure { margin: 0; }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--seal);
   outline-offset: 3px;
   border-radius: 2px;
 }
-.privacy :focus-visible { outline-color: var(--night-accent); }
+.privacy :focus-visible { outline-color: var(--sage); }
 .download :focus-visible { outline-color: var(--sage); }
-.download-card :focus-visible { outline-color: var(--accent); }
+.download-card :focus-visible { outline-color: var(--seal); }
 .site-footer :focus-visible { outline-color: var(--on-seal); }
 
 .container {
@@ -184,24 +179,17 @@ figure { margin: 0; }
 .logo-sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
 .logo { display: block; height: auto; overflow: visible; }
 .lg-ink { fill: var(--ink); }
-.lg-paper { fill: #F4F0E7; }
+.lg-paper { fill: var(--on-seal); }
 .lg-seal { fill: var(--seal); }
 /* The app icon is a brand tile: green square, paper letter, in both modes. */
-#logo-icon .lg-seal { fill: #1E4A3A; }
-#logo-icon .lg-paper { fill: #F4F0E7; }
-.logo-small { width: 114px; height: 28px; }
+#logo-icon .lg-seal { fill: var(--seal-ground); }
 .logo-medium,
 .logo-large { display: none; }
 .hero-signature .logo-medium { display: block; }
-.logo-seal { width: 160px; height: 40px; }
 @media (min-width: 900px) {
   .hero-signature .logo-medium { display: none; }
   .hero-signature .logo-large { display: block; }
 }
-@media (prefers-reduced-motion: no-preference) {
-  .lg-ink, .lg-seal { transition: fill .25s var(--ease); }
-}
-
 .micro {
   margin: 0;
   font-family: var(--font-mono);
@@ -226,7 +214,6 @@ figure { margin: 0; }
   min-height: 82px;
 }
 .brand { grid-column: 1; display: inline-flex; align-items: center; justify-self: start; padding: 6px 0; text-decoration: none; }
-.brand .logo { display: block; height: clamp(26px, 4vw, 28px); width: auto; }
 .brand .logo-app { height: clamp(26px, 4.5vw, 30px); width: clamp(26px, 4.5vw, 30px); }
 .primary-nav {
   grid-column: 2;
@@ -252,7 +239,7 @@ figure { margin: 0; }
   right: 0;
   bottom: 2px;
   height: 1px;
-  background: var(--accent);
+  background: var(--seal);
   transform: scaleX(0);
   transform-origin: left;
   transition: transform .28s var(--ease);
@@ -352,7 +339,7 @@ figure { margin: 0; }
   font-style: italic;
   font-weight: 400;
   letter-spacing: -.012em;
-  color: var(--accent);
+  color: var(--seal);
 }
 .h1-line {
   display: inline-block;
@@ -428,7 +415,7 @@ figure { margin: 0; }
   font-size: 10.5px;
   font-weight: 500;
   letter-spacing: .12em;
-  color: var(--accent);
+  color: var(--seal);
 }
 .step-body h3 {
   font-family: var(--font-display);
@@ -469,12 +456,12 @@ figure { margin: 0; }
   flex: none;
   margin-top: 2px;
   fill: none;
-  stroke: var(--accent);
+  stroke: var(--seal);
   stroke-width: 1.6;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.verify-note .micro { margin-bottom: 5px; color: var(--accent); }
+.verify-note .micro { margin-bottom: 5px; color: var(--seal); }
 .verify-note > div > p:last-child {
   max-width: 68ch;
   font-size: 13.5px;
@@ -660,7 +647,7 @@ figure { margin: 0; }
   font-size: 10.5px;
   font-weight: 500;
   letter-spacing: .12em;
-  color: var(--night-accent);
+  color: var(--sage);
 }
 .fact-body h3 {
   font-family: var(--font-display);
@@ -693,7 +680,7 @@ figure { margin: 0; }
   font-weight: 500;
   letter-spacing: .12em;
   text-transform: uppercase;
-  color: var(--night-accent);
+  color: var(--sage);
   white-space: nowrap;
 }
 
@@ -707,6 +694,14 @@ figure { margin: 0; }
   padding-bottom: clamp(64px, 8vw, 96px);
 }
 .download h2 { color: var(--on-seal); }
+.dl-beta {
+  max-width: 46ch;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--on-seal-soft);
+}
+.dl-beta a { color: var(--on-seal); text-underline-offset: 3px; text-decoration-color: var(--sage); }
+.dl-beta a:hover { color: var(--sage); }
 .download-card {
   padding: 8px clamp(20px, 3.2vw, 40px) 0;
   background: var(--leaf);
@@ -741,7 +736,7 @@ figure { margin: 0; }
 }
 .dl-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: clamp(14px, 3vw, 36px);
   margin: 0 -12px;
@@ -753,9 +748,9 @@ figure { margin: 0; }
   transition: background-color .22s var(--ease), border-color .3s var(--ease), color .3s var(--ease);
 }
 .dl-row:hover { background: var(--paper); }
-.dl-row:hover .dl-file { color: var(--accent); }
+.dl-row:hover .dl-file { color: var(--seal); }
 .dl-row:hover .dl-action,
-.dl-row:focus-visible .dl-action { color: var(--accent); }
+.dl-row:focus-visible .dl-action { color: var(--seal); }
 .dl-row:hover .dl-arrow { background: var(--seal); border-color: var(--seal); color: var(--paper); }
 .dl-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .dl-file {
@@ -862,16 +857,14 @@ figure { margin: 0; }
   from { opacity: 0; transform: translateY(14px); }
   to { opacity: 1; transform: translateY(0); }
 }
-@media (prefers-reduced-motion: no-preference) {
-  .hero-signature,
-  .hero-title,
-  .hero-sub,
-  .hero-actions { animation: rise .85s var(--ease) both; }
-  .hero-signature { animation-delay: .12s; }
-  .hero-title { animation-delay: .22s; }
-  .hero-sub { animation-delay: .32s; }
-  .hero-actions { animation-delay: .4s; }
-}
+.hero-signature,
+.hero-title,
+.hero-sub,
+.hero-actions { animation: rise .85s var(--ease) both; }
+.hero-signature { animation-delay: .12s; }
+.hero-title { animation-delay: .22s; }
+.hero-sub { animation-delay: .32s; }
+.hero-actions { animation-delay: .4s; }
 .js .reveal {
   opacity: 0;
   transform: translateY(16px);
@@ -885,6 +878,7 @@ figure { margin: 0; }
   .js .reveal { opacity: 1 !important; transform: none !important; transition: none !important; }
   *, *::before, *::after {
     animation-duration: .001ms !important;
+    animation-delay: 0s !important;
     animation-iteration-count: 1 !important;
     transition-duration: .001ms !important;
     scroll-behavior: auto !important;
@@ -960,7 +954,7 @@ figure { margin: 0; }
   .dl-arrow { width: 18px; height: 18px; border: 0; border-radius: 0; }
   .dl-arrow .icon { width: 14px; height: 14px; }
   .dl-row:hover .dl-arrow,
-  .dl-row:focus-visible .dl-arrow { background: transparent; border-color: transparent; color: var(--accent); }
+  .dl-row:focus-visible .dl-arrow { background: transparent; border-color: transparent; color: var(--seal); }
   .download { padding-bottom: 56px; }
   .site-footer { padding: 0 0 24px; }
   .footer-inner { padding-top: 28px; }

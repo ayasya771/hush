@@ -48,37 +48,5 @@ $Content = [regex]::Replace($Content, '<svg class="logo-sprite".*?</svg>\s*', ''
 
 $Content = [regex]::Replace($Content, '(<body id="top">)', '$1' + "`r`n" + $Sprite, 1)
 
-$Replacements = @(
-    @{
-        Pattern = '<img src="assets/logo/hush-signature-small\.svg" alt="hush" width="130" height="32">'
-        Result  = '<svg class="logo logo-small" viewBox="0 0 522 128" role="img" aria-label="hush"><use href="#logo-small"/></svg>'
-    },
-    @{
-        Pattern = '<picture class="hero-signature">\s*<source media="\(min-width: 900px\)" srcset="assets/logo/hush-signature-large\.svg">\s*<img src="assets/logo/hush-signature\.svg" width="513" height="128">\s*</picture>'
-        Result  = '<span class="hero-signature"><svg class="logo logo-medium" viewBox="0 0 513 128" role="img" aria-label="hush"><use href="#logo-medium"/></svg><svg class="logo logo-large" viewBox="0 0 508.5 128" role="img" aria-label="hush"><use href="#logo-large"/></svg></span>'
-    },
-    @{
-        Pattern = '<img src="assets/logo/hush-signature-small\.svg" width="130" height="32">'
-        Result  = '<svg class="logo logo-small" viewBox="0 0 522 128" role="img" aria-label="hush"><use href="#logo-small"/></svg>'
-    },
-    @{
-        Pattern = '<img src="assets/logo/hush-app-icon\.svg" width="248" height="248">'
-        Result  = '<svg class="logo logo-icon" viewBox="0 0 1024 1024" role="img" aria-label="hush app icon"><use href="#logo-icon"/></svg>'
-    },
-    @{
-        Pattern = '<img src="assets/logo/hush-signature-on-seal\.svg" width="160" height="40">'
-        Result  = '<svg class="logo logo-seal" viewBox="0 0 513 128" role="img" aria-label="hush"><use href="#logo-seal"/></svg>'
-    }
-)
-
-foreach ($Item in $Replacements) {
-    if ([regex]::IsMatch($Content, $Item.Pattern)) {
-        $Content = [regex]::Replace($Content, $Item.Pattern, $Item.Result)
-    }
-    elseif (-not $Content.Contains($Item.Result)) {
-        throw "Neither source markup nor generated markup found: $($Item.Pattern)"
-    }
-}
-
 Set-Content -LiteralPath $Html -Value $Content -Encoding UTF8 -NoNewline
-Write-Host "Rebuilt landing logo sprite and rewired index.html"
+Write-Host "Rebuilt docs logo sprite in index.html"

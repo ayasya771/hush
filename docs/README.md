@@ -25,7 +25,7 @@ Then open <http://127.0.0.1:8787/>. There is no build step, framework, analytics
 | Hero | Signature, **Private calls. Nothing kept.**, the short subtitle `Encrypted video calls without the clutter. No accounts, no chat, no feed. Just you and your loved ones.`, and one centred **Download** button that jumps to the download section. |
 | 01 · The room | Three steps (open hush, share the code, join), the "when everyone leaves" line, a Verify reminder, and a drawn lobby plate. |
 | 02 · Privacy Policies | Four privacy facts with small print on the relay and the local profile, and the app-icon plate. |
-| 03 · Download | The v1.0.0 artifacts. |
+| 03 · Download | Beta v1.0.0 artifacts, with the SHA-256 checksum link and unsigned-Windows/sideload notes. |
 | Footer | On-seal signature, relay guide, licence, security policy, copyright and Back to top. It sits outside `<main>` so it is exposed as a `contentinfo` landmark. |
 
 The page is deliberately short: no feature grid, FAQ, pricing, testimonials, stock photography or
@@ -41,11 +41,11 @@ is disabled under `prefers-reduced-motion`).
 | `styles.css` | Design tokens, layout, responsive rules, motion. |
 | `main.js` | Light/dark toggle (light default, choice saved only on click) and the IntersectionObserver fade for content blocks. With JavaScript off or reduced motion on, all content is visible. |
 | `site.webmanifest` | App name, colours and local icon paths. |
-| `assets/logo/` | The five kit SVGs used as the source for the inline logo sprite: signature small, medium and large, signature on seal, and the app icon. |
+| `assets/logo/` | Kit SVGs: the five used by the inline sprite (signature small/medium/large, signature on seal, app icon), plus the two reverse variants used by the root README's dark-mode lockup. |
 | `assets/fonts/` | WOFF2 subsets: Bodoni Moda roman + italic, Manrope, IBM Plex Mono 400/500, plus the three SIL OFL licence files. |
 | `assets/favicon/` | Favicon, Apple touch icon and manifest icons from the kit. |
 | `assets/og-image.png` | 1200 × 630 social card, built from the page's own type and palette. |
-| `downloads/` | The v1.0.0 artifacts, copied from `dist/`, and `SHA256SUMS.txt`. |
+| `downloads/` | The seven beta v1.0.0 artifacts, copied from `dist/`, and `SHA256SUMS.txt`. |
 | `preview-desktop.png`, `preview-mobile.png` | Full-page reference screenshots. |
 
 ## Brand & assets
@@ -60,7 +60,7 @@ is disabled under `prefers-reduced-motion`).
   Fonts were subset to Latin with `fontTools` and self-hosted. The kit's `fonts/` folder ships the
   roman Bodoni variable font only; the italic face was recovered from the WOFF2 embedded in the kit's
   `index.html` and is covered by the same SIL OFL licence.
-- **Logo usage.** Header: small signature at 28 px. Hero: large signature from 900 px wide, medium
+- **Logo usage.** Header: app icon tile at 26–30 px. Hero: large signature from 900 px wide, medium
   below it. Lobby plate: small signature. Footer: signature on seal. Plate: primary seal-green app
   icon. Clear space and "one door per lockup" rules are kept. The wordmarks are inline SVGs whose ink
   and seal-knob fills follow the active theme; the app icon keeps its seal-green tile and paper mark
@@ -79,7 +79,7 @@ is disabled under `prefers-reduced-motion`).
 | `hush-setup-x64.exe` | 6.7 MB | Most Windows PCs, 64-bit |
 | `hush-setup-arm64.exe` | 6.4 MB | Windows on ARM |
 | `hush-setup-x86.exe` | 6.4 MB | Older 32-bit Windows |
-| `hush-app.apk` | 36.5 MB | Android 7.0+, arm64-v8a and x86_64; 64-bit only |
+| `hush-app.apk` | 36.3 MB | Android 7.0+, arm64-v8a and x86_64; 64-bit only |
 | `hush-1.0.0-linux-x86_64.AppImage` | 9.0 MB | Linux x86_64 (Intel/AMD), ChromeOS |
 | `hush-1.0.0-linux-aarch64.AppImage` | 8.6 MB | Linux ARM64 (Chromebooks, Pi 4/5) |
 | `hush_1.0.0-1_amd64.deb` | 7.0 MB | Debian/Ubuntu/Fedora (installed) |
@@ -92,14 +92,18 @@ artifact to a GitHub Release on a `v*` tag; no tag has been published yet, so th
 a Releases page. When a release is published, point the rows at the release assets and update this
 README if needed.
 
-The repository's root `.gitignore` excludes installers, APKs, AppImages, `.deb`/`.rpm` packages, and
-`docs/downloads/*` except `SHA256SUMS.txt`. Deploy `docs/downloads/` alongside the page, or host the
-artifacts separately and update the download hrefs.
+The Downloads section labels these builds **beta**, links `SHA256SUMS.txt`, and tells testers to verify
+the checksums before installing; it also warns that the Windows installers are unsigned (SmartScreen
+may warn) and Android installs by sideloading. The root `.gitignore` still excludes other installer
+types and the remaining `dist/` builds, but the seven published artifacts and `SHA256SUMS.txt` are
+tracked in `docs/downloads/` so GitHub Pages serves them with the page. Recompute
+`SHA256SUMS.txt` and update the download rows whenever artifacts change.
 
-Expectations stated on the page: Windows installers are per-user and unsigned (SmartScreen may warn);
-Android is sideloaded and asks for install and camera/microphone permission; screen sharing is available on Windows and Linux (Wayland/X11);
-the Android app has no relay setting; the app opens maximized (taskbar visible) on Windows, Linux, and ChromeOS, and double-click on the background or a video tile toggles true fullscreen; Android opens full screen; screenshots and screen recordings of the window are blocked on Windows 10 (2004 or later) and Android; there is no launch-page notice, and a screenshot or screen-recording attempt during a meeting shows a separate short warning for that action while the call keeps running. These come from the
-v1.0.0 source and packaging, not device tests.
+Expectations stated on the page: the downloads are beta v1.0.0 builds for testing and should be
+verified against `SHA256SUMS.txt` before installing; Windows installers are unsigned and may trigger
+SmartScreen; Android installs by sideloading; the relay sees addresses, traffic sizes and timing; the
+local profile is readable by anyone with access to your files; the Android app has no relay setting.
+These come from the v1.0.0 source and packaging, not device tests.
 
 ## Deploying
 
@@ -150,9 +154,10 @@ The social card's source is not shipped; it was rendered at 1200 × 630 from the
   tree, alt text for the signature, reduced-motion path. Verification numbers and caveats use readable
   body sizes; mono is reserved for labels and data.
 - **Behaviour:** no-JS (all content visible because JS adds the reveal classes), reduced motion,
-  file:// preview, the hero Download button lands on `#download` at the 24 px scroll offset, Windows,
-  Linux and Android download links return 200 (checksums in `downloads/SHA256SUMS.txt`), internal anchors and
-  external links (licence, relay guide in `DEPLOYMENT.md`, security policy).
+  file:// preview, the hero Download button lands on `#download` at the 24 px scroll offset, the
+  Downloads beta note and SHA-256 link render, all seven download links resolve to tracked artifacts
+  matching `downloads/SHA256SUMS.txt`, internal anchors and external links (licence, relay guide in
+  `DEPLOYMENT.md`, security policy).
 - **Assets:** all local images and fonts load; fonts are small (about 85 KB total); no external requests.
 
 ## Credits

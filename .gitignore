@@ -156,7 +156,12 @@ $RECYCLE.BIN/
 android/.kotlin/
 *.salive
 hush-release*
+# Published beta artifacts served with the landing page.
 /docs/downloads/*
 !/docs/downloads/SHA256SUMS.txt
+!/docs/downloads/hush-setup-*.exe
+!/docs/downloads/hush-app.apk
+!/docs/downloads/hush-1.0.0-linux-*.AppImage
+!/docs/downloads/hush_1.0.0-1_amd64.deb
 
 /_*.ps1
