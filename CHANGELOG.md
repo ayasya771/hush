@@ -66,6 +66,14 @@ Protocol version 3.
 - A maximized window now fills the work area correctly before the taskbar is shown; double-click enters true fullscreen and brings the window into focus.
 - Capture-attempt warnings now appear only in a meeting and distinguish the two cases: "Screenshots are blocked during a meeting" and "Screen recording is blocked during a meeting". Windows detects Print Screen, Win+Shift+S, clipboard screenshots, screenshot tools, Win+Alt+R/G, and known recording tools started or brought forward; Android 14+ reports screenshots and Android 15+ reports screen recordings through system callbacks. The meeting connection is not touched.
 - Linux packages use the seal-green application icon, and their metadata no longer describes the software as open source or as storing nothing.
+- The `.deb` installs on Ubuntu 24.04 and the `.rpm` installs on current Fedora: both drop the WebKit and app-indicator requirements hush does not use, declare the graphics, font, and input libraries it does use, and state the glibc version they need (2.35 for the `.deb`, 2.39 for the `.rpm`).
+- The ARM64 Linux build starts on glibc 2.35 and later, which covers Debian 12 and the Raspberry Pi OS and ChromeOS Linux releases built on it; it needed glibc 2.39 before.
+- The AppImage and `.tar.gz` launchers no longer load libraries from the folder they are started in.
+- The Windows x64 and x86 builds no longer need the Visual C++ runtime to be installed.
+- The Windows updater reads the release details GitHub sends, opens the installer it downloads, and reports a failed download instead of closing hush.
+- A desktop with `HUSH_RELAY_KEY` set accepts calls from its local network again, including from Android phones, which have no relay key.
+- The Android app no longer closes at launch on Android 14 and later: it now declares the permission the system requires for screenshot notices.
+- Screenshots and screen recordings are now really blocked on Android; the window flag that hides hush was never applied before.
 - The app lobby claim now reads "No accounts · No history" to match the documented threat model.
 
 ### Removed

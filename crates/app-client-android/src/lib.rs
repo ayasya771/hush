@@ -179,7 +179,7 @@ mod android {
                 .l()?;
             let flag = env
                 .get_static_field(
-                    jni_str!("android/view/Window"),
+                    jni_str!("android/view/WindowManager$LayoutParams"),
                     jni_str!("FLAG_SECURE"),
                     jni_sig!("I"),
                 )?

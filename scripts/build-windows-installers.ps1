@@ -82,6 +82,8 @@ $env:PATH = "$MingwBin;$env:PATH"
 $env:CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_LINKER = Join-Path $MingwBin "aarch64-w64-mingw32-clang.exe"
 $env:CC_aarch64_pc_windows_gnullvm = Join-Path $MingwBin "aarch64-w64-mingw32-clang.exe"
 $env:AR_aarch64_pc_windows_gnullvm = Join-Path $MingwBin "llvm-ar.exe"
+$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = "-C target-feature=+crt-static"
+$env:CARGO_TARGET_I686_PC_WINDOWS_MSVC_RUSTFLAGS = "-C target-feature=+crt-static"
 
 foreach ($Entry in $Targets) {
     Write-Host "Building $($Entry.Target)"

@@ -1,9 +1,9 @@
 # Run your own hush relay
 
-A relay helps people connect when their networks cannot make a direct peer-to-peer connection.
+A relay connects people who are on different networks.
 It forwards encrypted meeting traffic. It cannot read your call audio or video, and it does not have the meeting keys.
 
-You usually need a relay only when a call cannot connect on its own. You do not need one for every call.
+People on the same local network connect directly and do not need a relay. Every call between different networks needs one.
 
 > Self-hosting is for your own personal, non-commercial calls with invited people. Public, commercial, and organizational relay hosting is not permitted by the [license](LICENSE).
 
@@ -42,6 +42,8 @@ The `.tar.gz` package also contains `usr/bin/hush-relay`. If you only have the A
 ./hush-1.0.0-linux-x86_64.AppImage --appimage-extract
 ./squashfs-root/usr/bin/hush-relay --version
 ```
+
+The rest of this guide writes `hush-relay` and `hush` for short. On Windows, and with the AppImage or `.tar.gz`, type the full path to the program instead.
 
 ### 2. Create a secret relay key
 
@@ -134,7 +136,7 @@ $env:HUSH_RELAY_KEY = 'PASTE_YOUR_64_CHARACTER_KEY_HERE'
 HUSH_RELAY_ADDR="203.0.113.10:3478" HUSH_RELAY_KEY="PASTE_YOUR_64_CHARACTER_KEY_HERE" hush
 ```
 
-Use the same key on the relay and every client. An IPv6 address uses brackets, for example `[2001:db8::1]:3478`.
+Use the same key on the relay and every client. An IPv6 address uses brackets, for example `[2001:db8::1]:3478`. The relay listens on IPv4 unless you start it with an IPv6 address, for example `hush-relay '[::]:3478'`.
 
 The current desktop client accepts a numeric `IP:port` address, not `https://`, a hostname, or a domain name. If `HUSH_RELAY_ADDR` is not set, it tries a relay on the same computer at `127.0.0.1:3478`.
 
@@ -189,6 +191,8 @@ MemoryMax=256M
 WantedBy=multi-user.target
 ```
 
+If you use the AppImage or `.tar.gz`, first copy the relay with `sudo install -m 755 path/to/hush-relay /usr/local/bin/` and put `/usr/local/bin/hush-relay` in `ExecStart`. The service cannot run a program from your home folder.
+
 Enable and start the service:
 
 ```bash
@@ -230,7 +234,7 @@ Increasing burst limits can weaken the relay's anti-amplification protection. Do
 2. Run `hush-relay --version` to check the relay version.
 3. Restart the relay and confirm its startup output.
 
-A relay and client with incompatible protocol versions do not join each other. The client receives an update notice instead.
+Clients and relays with different protocol versions cannot join a call together, so update them at the same time.
 
 **Change the key:**
 

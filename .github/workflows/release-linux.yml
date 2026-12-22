@@ -95,6 +95,7 @@ jobs:
               export AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar
               export PKG_CONFIG_ALLOW_CROSS=1
               export PKG_CONFIG_LIBDIR=/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig
+              export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=lld -C link-arg=-B$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/gcc-ld"
               ;;
           esac
           export APPIMAGE_EXTRACT_AND_RUN=1

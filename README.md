@@ -12,8 +12,8 @@ listening in and nothing left behind.
 
 There is no account to create. There is no password to remember. There is no
 call history, no recording, and no profile sitting on a server waiting to be
-looked at. You start a call, you share one short code with the people you want
-in, and the call happens.
+looked at. You start a call, you send a short code to the person you want in,
+and the call happens.
 
 ## Why people like it
 
@@ -51,13 +51,16 @@ or phone you want to install on:
 | `hush-setup-arm64.exe` | Windows computers with an ARM processor |
 | `hush-1.0.0-linux-x86_64.AppImage` | Linux x86_64 (Intel/AMD) and ChromeOS |
 | `hush-1.0.0-linux-aarch64.AppImage` | Linux ARM64 (Chromebooks, Pi 4/5) |
-| `hush_1.0.0-1_amd64.deb` | Debian/Ubuntu/Fedora (installed) |
+| `hush_1.0.0-1_amd64.deb` | Debian 12+ and Ubuntu 22.04+ (installed) |
+| `hush-1.0.0-1.x86_64.rpm` | Fedora (installed) |
 | `hush-app.apk` | Android 7.0 and later (64-bit) |
 
 The Windows downloads are installers: double-click the file, follow the steps,
-and Hush is ready to use. The Linux downloads run hush and hush-relay; the
-AppImage works on ChromeOS through the Linux container. The Android file is an
-app package: open it on your phone and allow it to install.
+and Hush is ready to use. The Linux packages install hush and hush-relay. The
+AppImage runs without installing: make the file executable, then open it. If it
+says FUSE is missing, run `sudo apt install libfuse2` once. It also works on
+ChromeOS; follow the [ChromeOS guide](installer/chromeos/INSTALL.md). The
+Android file is an app package: open it on your phone and allow it to install.
 
 On a phone, Hush asks for permission to use the camera and the microphone.
 Allow both when the phone asks, otherwise your friends will not be able to see
@@ -65,12 +68,17 @@ or hear you.
 
 ## How to use it
 
+People on the same local network can call each other right away. To call someone
+on a different network, such as a friend in another house, you first need
+[a relay](#running-your-own-relay). The Android app cannot use a relay yet, so
+phones can only call people on the same local network.
+
 ### Start a call
 
 1. Open Hush.
 2. Type the name other people will see, for example "Ayasya".
 3. Press **New meeting**.
-4. Hush shows you a six-character meeting code. Send that code to the people you want in.
+4. Hush shows you a six-character meeting code. Send that code to the first person you want in.
 
 ### Join a call
 
@@ -78,12 +86,19 @@ or hear you.
 2. Type the code someone sent you, exactly as shown. The code is case-sensitive.
 3. Hush joins as soon as the sixth character is entered.
 
-That is it. Everyone who enters the same code lands in the same call.
+That is it. Once someone has joined, the code changes every time a person joins
+or leaves, and every ten minutes, and the old code stops working. To bring in
+the next person, send them the code hush shows at that moment. New people can
+join only while the person who started the call is still in it.
 
 ### Leave a call
 
 Press **Leave**. The call closes for you and the people stay connected. When
 everyone leaves, the call is gone.
+
+The person who started the call should be the last to leave. Without a relay,
+they also pass the others' sound and picture along, so a group call breaks up
+when they go.
 
 ### Window size
 
@@ -114,14 +129,18 @@ one is called back later.
 
 ## Running your own relay
 
-Sometimes two people cannot connect directly, usually because one of them is
-behind a strict home or office network. A relay helps them connect by forwarding
+Hush connects people directly only when they are on the same local network. A
+call between different networks always needs a relay, which forwards the
 encrypted meeting traffic. It cannot read the call or recover the meeting keys.
 
 The **hush-relay** program is included in the Windows installer and the Linux
 packages. It listens on UDP 3478 by default. For Internet calls, run it on a
 computer with a reachable numeric public IP address and allow UDP 3478 through
 the firewall.
+
+Every client and the relay must use **protocol version 3**, which is what hush
+1.0.0 uses. A client on a different version cannot join, so if calls keep being
+missed, check that everyone has the same hush release.
 
 Set the same private `HUSH_RELAY_KEY` on the relay and every desktop client.
 The key is 64 hexadecimal characters and protects datagrams sent through the

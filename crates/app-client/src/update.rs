@@ -21,6 +21,7 @@ static PENDING: OnceLock<(String, String)> = OnceLock::new();
 #[cfg(target_os = "android")]
 static DOWNLOAD_DIR: OnceLock<PathBuf> = OnceLock::new();
 
+#[cfg(any(target_os = "windows", target_os = "android"))]
 pub fn set_platform(fetcher: Fetcher, downloader: Downloader, installer: Installer) {
     let _ = FETCHER.set(fetcher);
     let _ = DOWNLOADER.set(downloader);
@@ -65,22 +66,28 @@ pub fn asset_name() -> &'static str {
     ""
 }
 
-fn json_string(body: &str, key: &str) -> Option<String> {
-    let pattern = format!("\"{key}\":\"");
-    let start = body.find(&pattern)? + pattern.len();
-    let end = body[start..].find('"')? + start;
-    Some(body[start..end].to_string())
+fn json_string<'a>(body: &'a str, key: &str) -> Option<(&'a str, &'a str)> {
+    let quoted = format!("\"{key}\"");
+    let mut rest = body;
+    while let Some(index) = rest.find(&quoted) {
+        rest = &rest[index + quoted.len()..];
+        let value = rest
+            .trim_start()
+            .strip_prefix(':')
+            .and_then(|value| value.trim_start().strip_prefix('"'));
+        if let Some(value) = value {
+            let end = value.find('"')?;
+            return Some((&value[..end], &value[end..]));
+        }
+    }
+    None
 }
 
 fn asset_url(body: &str, name: &str) -> Option<String> {
     let mut rest = body;
-    while let Some(index) = rest.find("\"name\":\"") {
-        let after = &rest[index + 8..];
-        let end = after.find('"')?;
-        let found = &after[..end];
-        let tail = &after[end..];
+    while let Some((found, tail)) = json_string(rest, "name") {
         if found == name {
-            return json_string(tail, "browser_download_url");
+            return json_string(tail, "browser_download_url").map(|(url, _)| url.to_string());
         }
         rest = tail;
     }
@@ -114,12 +121,16 @@ pub fn is_newer(remote: &str, current: &str) -> bool {
     }
 }
 
+fn parse_release(body: &str, asset: &str) -> Option<(String, String)> {
+    let (tag, _) = json_string(body, "tag_name")?;
+    let version = tag.trim_start_matches('v').to_string();
+    let url = asset_url(body, asset)?;
+    Some((version, url))
+}
+
 pub fn check_release() -> Option<(String, String)> {
     let body = FETCHER.get()?(RELEASES_URL)?;
-    let tag = json_string(&body, "tag_name")?;
-    let version = tag.trim_start_matches('v').to_string();
-    let url = asset_url(&body, asset_name())?;
-    Some((version, url))
+    parse_release(&body, asset_name())
 }
 
 pub fn download_path() -> PathBuf {
@@ -166,7 +177,7 @@ fn windows_fetch(url: &str) -> Option<String> {
 #[cfg(target_os = "windows")]
 fn windows_download(url: &str, dest: &Path) -> bool {
     curl(&[
-        "-sSL",
+        "-fsSL",
         "--max-time",
         "1800",
         "-o",
@@ -179,12 +190,11 @@ fn windows_download(url: &str, dest: &Path) -> bool {
 
 #[cfg(target_os = "windows")]
 fn windows_install(dest: &Path) -> bool {
-    let script = format!(
-        "ping -n 4 127.0.0.1 >nul & start \"\" \"{}\"",
-        dest.display()
-    );
     std::process::Command::new("cmd")
-        .args(["/C", &script])
+        .raw_arg(format!(
+            "/C ping -n 4 127.0.0.1 >nul & start \"\" \"{}\"",
+            dest.display()
+        ))
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .is_ok()
@@ -203,7 +213,43 @@ pub fn install_platform() {}
 
 #[cfg(test)]
 mod tests {
-    use super::is_newer;
+    use super::{is_newer, parse_release};
+
+    const RELEASE: &str = r#"{
+  "tag_name": "v1.0.1",
+  "name": null,
+  "assets": [
+    {
+      "name": "hush-setup-x64.exe",
+      "label": "",
+      "uploader": { "login": "someone" },
+      "browser_download_url": "https://example.invalid/x64"
+    },
+    {
+      "name": "hush-app.apk",
+      "label": null,
+      "browser_download_url": "https://example.invalid/apk"
+    }
+  ]
+}"#;
+
+    #[test]
+    fn release_details_are_read_from_indented_and_compact_json() {
+        let compact: String = RELEASE.split_whitespace().collect();
+        for body in [RELEASE, compact.as_str()] {
+            let found = |asset| parse_release(body, asset);
+            let expected = |url: &str| Some(("1.0.1".to_string(), url.to_string()));
+            assert_eq!(
+                found("hush-setup-x64.exe"),
+                expected("https://example.invalid/x64")
+            );
+            assert_eq!(
+                found("hush-app.apk"),
+                expected("https://example.invalid/apk")
+            );
+            assert_eq!(found("hush-setup-arm64.exe"), None);
+        }
+    }
 
     #[test]
     fn version_comparison_pads_missing_parts_and_ignores_suffixes() {

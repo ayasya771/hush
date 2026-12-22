@@ -383,11 +383,13 @@ impl MeetingGroup {
         ctx: &[u8],
     ) -> Result<SessionKey, GroupCryptoError> {
         let raw = group.export_secret(label, ctx, 32)?;
-        let arr: [u8; 32] = raw
+        let mut arr: [u8; 32] = raw
             .as_bytes()
             .try_into()
             .map_err(|_| GroupCryptoError::KeyLength)?;
-        Ok(session_key_from_array(arr))
+        let key = session_key_from_array(arr);
+        arr.zeroize();
+        Ok(key)
     }
 
     fn export_epoch_keys(

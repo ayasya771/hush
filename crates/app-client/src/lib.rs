@@ -1151,7 +1151,6 @@ fn open_relay_packet(
     configured_relay: SocketAddr,
     src: SocketAddr,
     mut pkt: Vec<u8>,
-    direct_peers: &HashMap<u16, SocketAddr>,
 ) -> Option<Vec<u8>> {
     match relay_key {
         Some(key) if src == configured_relay => {
@@ -1159,13 +1158,7 @@ fn open_relay_packet(
             pkt.truncate(len);
             Some(pkt)
         }
-        Some(key) if direct_peers.values().any(|&dst| dst == src) => {
-            let len = relay_open_in_place(&key, &mut pkt)?;
-            pkt.truncate(len);
-            Some(pkt)
-        }
-        None => Some(pkt),
-        _ => None,
+        _ => Some(pkt),
     }
 }
 
@@ -3039,13 +3032,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
 
             rt.control_reassembler.expire(now);
             for (pkt, src) in incoming.drain(..) {
-                let Some(pkt) = open_relay_packet(
-                    rt.relay_key,
-                    rt.configured_relay,
-                    src,
-                    pkt,
-                    &rt.direct_peers,
-                ) else {
+                let Some(pkt) = open_relay_packet(rt.relay_key, rt.configured_relay, src, pkt)
+                else {
                     continue;
                 };
                 if abort_message.is_some() {
@@ -4296,7 +4284,8 @@ fn handle_incoming_control(
             }
         }
         ControlSignal::SlotExpired { slot_id } => {
-            if let Some(pending) = rt.pending_guest_pake.as_ref()
+            if src == rt.configured_relay
+                && let Some(pending) = rt.pending_guest_pake.as_ref()
                 && slot_id == pending.slot_id
                 && !rt.joiner_awaiting_host_confirm
                 && rt.relay_expired_at.is_none()
@@ -4305,7 +4294,7 @@ fn handle_incoming_control(
             }
         }
         ControlSignal::SlotLocked { .. } => {
-            if rt.pending_guest_pake.is_some() {
+            if src == rt.configured_relay && rt.pending_guest_pake.is_some() {
                 return Some("Meeting ended".to_string());
             }
         }
@@ -4515,26 +4504,22 @@ mod tests {
 
     #[test]
     fn only_relay_packets_are_opened_when_keyed() {
-        use std::collections::HashMap;
         let key = [0x42u8; 32];
         let relay: SocketAddr = "127.0.0.1:3478".parse().unwrap();
         let direct: SocketAddr = "192.0.2.10:4000".parse().unwrap();
         let plaintext = b"media";
         let sealed = relay_seal(&key, plaintext);
-        let mut peers = HashMap::new();
-        peers.insert(1, direct);
-        let sealed2 = sealed.clone();
         assert_eq!(
-            open_relay_packet(Some(key), relay, relay, sealed, &peers).as_deref(),
+            open_relay_packet(Some(key), relay, relay, sealed).as_deref(),
             Some(&plaintext[..])
         );
         assert_eq!(
-            open_relay_packet(Some(key), relay, direct, sealed2, &peers).as_deref(),
+            open_relay_packet(Some(key), relay, direct, plaintext.to_vec()).as_deref(),
             Some(&plaintext[..])
         );
-        assert!(open_relay_packet(Some(key), relay, relay, plaintext.to_vec(), &peers).is_none());
+        assert!(open_relay_packet(Some(key), relay, relay, plaintext.to_vec()).is_none());
         assert_eq!(
-            open_relay_packet(None, relay, relay, plaintext.to_vec(), &peers).as_deref(),
+            open_relay_packet(None, relay, relay, plaintext.to_vec()).as_deref(),
             Some(&plaintext[..])
         );
     }
