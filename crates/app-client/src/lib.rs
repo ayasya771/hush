@@ -56,6 +56,8 @@ const LOCAL_SPEAK_HOLD: Duration = Duration::from_millis(260);
 const REMOTE_SPEAK_HOLD: Duration = Duration::from_millis(280);
 const SCREEN_AUDIO_HOLD: Duration = Duration::from_millis(320);
 const CODE_COPIED_HOLD: Duration = Duration::from_millis(1_400);
+#[cfg(not(target_os = "android"))]
+const CLIPBOARD_CLEAR_LIMIT: Duration = Duration::from_secs(1);
 const CAM_KEYFRAME_REQUEST_INTERVAL: Duration = Duration::from_millis(300);
 const SCREEN_KEYFRAME_REQUEST_INTERVAL: Duration = Duration::from_millis(600);
 const JOIN_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(8);
@@ -1075,19 +1077,30 @@ fn set_private_clipboard_text(
     cb.set().exclude_from_history().text(text)
 }
 
+#[cfg(not(target_os = "android"))]
+fn clear_if_copied(mut cb: arboard::Clipboard, codes: &[String]) {
+    if let Ok(current) = cb.get_text()
+        && codes.contains(&current)
+    {
+        let _ = cb.clear();
+    }
+}
+
 fn clear_copied_codes(codes: &[String]) {
     if codes.is_empty() {
         return;
     }
     #[cfg(not(target_os = "android"))]
     {
-        if let Ok(mut held) = CODE_CLIPBOARD.lock()
-            && let Some(mut cb) = held.take()
-            && let Ok(current) = cb.get_text()
-            && codes.contains(&current)
-        {
-            let _ = cb.clear();
-        }
+        let held = CODE_CLIPBOARD.lock().ok().and_then(|mut held| held.take());
+        let Some(cb) = held else { return };
+        let codes = codes.to_vec();
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            clear_if_copied(cb, &codes);
+            let _ = done.send(());
+        });
+        let _ = finished.recv_timeout(CLIPBOARD_CLEAR_LIMIT);
     }
     #[cfg(target_os = "android")]
     if let Some(clearer) = CLIPBOARD_CLEARER.get() {
