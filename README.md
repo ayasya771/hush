@@ -79,6 +79,8 @@ phones can only call people on the same local network.
 2. Type the name other people will see, for example "Ayasya".
 3. Press **New meeting**.
 4. Hush shows you a six-character meeting code. Send that code to the first person you want in.
+   The share button beside the code copies it on a computer, ready to paste into a message,
+   and opens the share menu on a phone.
 
 ### Join a call
 

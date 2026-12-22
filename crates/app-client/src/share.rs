@@ -2,6 +2,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const SHARE_ROTATE_INTERVAL: Duration = Duration::from_secs(300);
+const SHARE_TITLE: &str = "hush meeting";
 
 type Sharer = fn(&str, &str) -> bool;
 static SHARER: OnceLock<Sharer> = OnceLock::new();
@@ -13,6 +14,10 @@ pub fn set_sharer(sharer: Sharer) {
 
 pub fn share(title: &str, text: &str) -> bool {
     SHARER.get().is_some_and(|f| f(title, text))
+}
+
+pub(crate) fn share_code(code: &str) -> bool {
+    share(SHARE_TITLE, code)
 }
 
 pub fn generate_share_url(code: &str) -> String {
@@ -45,66 +50,44 @@ fn percent_encode(s: &str) -> String {
     out
 }
 
-#[cfg(target_os = "windows")]
-fn windows_share(title: &str, text: &str) -> bool {
-    use std::process::Command;
-    let script = format!(
-        "Add-Type -AssemblyName System.Runtime.WindowsRuntime;
-        $as = [Windows.System.DataTransfer.DataTransferManager]::GetForCurrentView();
-        $as.add_DataRequested({{ param($s, $e) {{
-          $dp = $e.Request.Data;
-          $dp.Properties.Title = '{}';
-          $dp.SetText('{}');
-        }}}});
-        [Windows.System.DataTransfer.DataTransferManager]::ShowShareUI()",
-        title.replace("'", "''"),
-        text.replace("'", "''")
-    );
-    Command::new("powershell")
-        .args(["-NoProfile", "-Command", &script])
-        .status()
-        .is_ok_and(|s| s.success())
-}
-
-#[cfg(all(target_os = "linux", not(target_os = "android")))]
-fn linux_share(title: &str, text: &str) -> bool {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-    let Ok(mut child) = Command::new("xclip")
-        .args(["-selection", "clipboard"])
-        .stdin(Stdio::piped())
-        .spawn()
-    else {
-        return false;
-    };
-    let input = format!("{title}\n\n{text}");
-    let written = child
-        .stdin
-        .take()
-        .is_some_and(|mut stdin| stdin.write_all(input.as_bytes()).is_ok());
-    let status = child.wait();
-    written && status.is_ok_and(|status| status.success())
+#[cfg(not(target_os = "android"))]
+fn clipboard_share(_title: &str, text: &str) -> bool {
+    crate::copy_text_to_clipboard(text)
 }
 
 #[cfg(target_os = "android")]
 pub fn install_sharer() {}
 
-#[cfg(target_os = "windows")]
+#[cfg(not(target_os = "android"))]
 pub fn install_sharer() {
-    set_sharer(windows_share);
+    set_sharer(clipboard_share);
 }
-
-#[cfg(all(target_os = "linux", not(target_os = "android")))]
-pub fn install_sharer() {
-    set_sharer(linux_share);
-}
-
-#[cfg(not(any(target_os = "android", target_os = "windows", target_os = "linux")))]
-pub fn install_sharer() {}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    static SHARED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+    fn record_share(title: &str, text: &str) -> bool {
+        SHARED
+            .lock()
+            .unwrap()
+            .push((title.to_owned(), text.to_owned()));
+        true
+    }
+
+    #[test]
+    fn sharing_sends_the_plain_meeting_code() {
+        set_sharer(record_share);
+        let generated = core_crypto::PinCode::generate().unwrap();
+        let codes = ["Ab3!kZ", "xY7@qR", "a%b&c#", generated.as_str()];
+        for code in codes {
+            assert!(share_code(code));
+        }
+        let expected = codes.map(|code| ("hush meeting".to_owned(), code.to_owned()));
+        assert_eq!(*SHARED.lock().unwrap(), expected);
+    }
 
     #[test]
     fn cached_share_urls_do_not_cross_meeting_codes() {

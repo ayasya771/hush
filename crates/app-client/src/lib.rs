@@ -48,12 +48,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use zeroize::{Zeroize, Zeroizing};
 
 const LOCAL_SPEAK_HOLD: Duration = Duration::from_millis(260);
 const REMOTE_SPEAK_HOLD: Duration = Duration::from_millis(280);
 const SCREEN_AUDIO_HOLD: Duration = Duration::from_millis(320);
+const CODE_COPIED_HOLD: Duration = Duration::from_millis(1_400);
 const CAM_KEYFRAME_REQUEST_INTERVAL: Duration = Duration::from_millis(300);
 const SCREEN_KEYFRAME_REQUEST_INTERVAL: Duration = Duration::from_millis(600);
 const JOIN_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(8);
@@ -72,6 +74,8 @@ static MEDIA_PERMISSION_NOTIFY: OnceLock<Box<dyn Fn(bool, bool) + Send + Sync>> 
 static MEDIA_PERMISSION_REQUEST: OnceLock<fn()> = OnceLock::new();
 static CLIPBOARD_WRITER: OnceLock<fn(&str)> = OnceLock::new();
 static CLIPBOARD_CLEARER: OnceLock<fn(&[String])> = OnceLock::new();
+#[cfg(not(target_os = "android"))]
+static CODE_CLIPBOARD: std::sync::Mutex<Option<arboard::Clipboard>> = std::sync::Mutex::new(None);
 static PROFILE_ROOT_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
 
 pub fn set_media_permission_state(camera: bool, microphone: bool) {
@@ -789,6 +793,7 @@ struct ActiveRuntime {
     last_meta_send: Instant,
     last_org_sync_send: Instant,
     code_copied_until: Option<Instant>,
+    share_worker: Option<JoinHandle<bool>>,
     last_ui_sync: Instant,
     ui_dirty: bool,
     copied_codes: Vec<String>,
@@ -922,6 +927,7 @@ impl ActiveRuntime {
             last_meta_send: now,
             last_org_sync_send: now,
             code_copied_until: None,
+            share_worker: None,
             last_ui_sync: now,
             ui_dirty: true,
             copied_codes: Vec::new(),
@@ -946,10 +952,19 @@ impl ActiveRuntime {
             plaintext,
         )
     }
+
+    fn remember_copied_code(&mut self, code: &str) {
+        if !self.copied_codes.iter().any(|known| known == code) {
+            self.copied_codes.push(code.to_owned());
+        }
+    }
 }
 
 impl Drop for ActiveRuntime {
     fn drop(&mut self) {
+        if let Some(worker) = self.share_worker.take() {
+            let _ = worker.join();
+        }
         clear_copied_codes(&self.copied_codes);
     }
 }
@@ -999,16 +1014,34 @@ fn decoded_to_slint_image(frame: DecodedRgbaFrame) -> Image {
     Image::from_rgba8(buffer)
 }
 
-fn copy_text_to_clipboard(text: &str) {
+fn active_code(ui: &AppWindow) -> slint::SharedString {
+    let mutual = ui.get_mutual_pin();
+    if mutual.is_empty() {
+        ui.get_initial_pin()
+    } else {
+        mutual
+    }
+}
+
+fn copy_text_to_clipboard(text: &str) -> bool {
     #[cfg(not(target_os = "android"))]
     {
-        if let Ok(mut cb) = arboard::Clipboard::new() {
-            let _ = set_private_clipboard_text(&mut cb, text);
+        let Ok(mut held) = CODE_CLIPBOARD.lock() else {
+            return false;
+        };
+        if held.is_none() {
+            *held = arboard::Clipboard::new().ok();
         }
+        held.as_mut()
+            .is_some_and(|cb| set_private_clipboard_text(cb, text).is_ok())
     }
     #[cfg(target_os = "android")]
-    if let Some(writer) = CLIPBOARD_WRITER.get() {
+    {
+        let Some(writer) = CLIPBOARD_WRITER.get() else {
+            return false;
+        };
         writer(text);
+        true
     }
 }
 
@@ -1048,7 +1081,8 @@ fn clear_copied_codes(codes: &[String]) {
     }
     #[cfg(not(target_os = "android"))]
     {
-        if let Ok(mut cb) = arboard::Clipboard::new()
+        if let Ok(mut held) = CODE_CLIPBOARD.lock()
+            && let Some(mut cb) = held.take()
             && let Ok(current) = cb.get_text()
             && codes.contains(&current)
         {
@@ -2253,24 +2287,6 @@ pub fn run() -> Result<(), slint::PlatformError> {
         });
     }
 
-    {
-        let ui_weak = ui.as_weak();
-        ui.on_share_active_code(move || {
-            let ui_weak = ui_weak.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = ui_weak.upgrade() {
-                    let code = if ui.get_mutual_pin().is_empty() {
-                        ui.get_initial_pin()
-                    } else {
-                        ui.get_mutual_pin()
-                    };
-                    let url = share::generate_share_url(&code);
-                    let _ = share::share("hush meeting", &format!("Join my hush meeting: {url}"));
-                }
-            });
-        });
-    }
-
     let _ = UPDATE_WINDOW.set(ui.as_weak());
     update::install_platform();
     {
@@ -2630,21 +2646,30 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let runtime_ref = Rc::clone(&runtime);
         ui.on_copy_active_code(move || {
             if let Some(ui) = ui_weak.upgrade() {
-                let mutual = ui.get_mutual_pin();
-                let code = if mutual.is_empty() {
-                    ui.get_initial_pin()
-                } else {
-                    mutual
-                };
-                copy_text_to_clipboard(code.as_str());
+                let code = active_code(&ui);
+                copy_text_to_clipboard(&code);
                 ui.set_code_copied(true);
                 if let Some(rt) = runtime_ref.borrow_mut().as_mut() {
-                    rt.code_copied_until = Some(Instant::now() + Duration::from_millis(1_400));
-                    let copied = code.to_string();
-                    if !rt.copied_codes.contains(&copied) {
-                        rt.copied_codes.push(copied);
-                    }
+                    rt.code_copied_until = Some(Instant::now() + CODE_COPIED_HOLD);
+                    rt.remember_copied_code(&code);
                 }
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let runtime_ref = Rc::clone(&runtime);
+        ui.on_share_active_code(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            if let Some(rt) = runtime_ref.borrow_mut().as_mut()
+                && rt.share_worker.is_none()
+            {
+                let code = active_code(&ui).to_string();
+                if !cfg!(target_os = "android") {
+                    rt.remember_copied_code(&code);
+                }
+                rt.share_worker = Some(std::thread::spawn(move || share::share_code(&code)));
             }
         });
     }
@@ -3023,6 +3048,18 @@ pub fn run() -> Result<(), slint::PlatformError> {
             {
                 rt.code_copied_until = None;
                 ui.set_code_copied(false);
+            }
+
+            if rt
+                .share_worker
+                .as_ref()
+                .is_some_and(JoinHandle::is_finished)
+                && let Some(worker) = rt.share_worker.take()
+                && worker.join().unwrap_or(false)
+                && !cfg!(target_os = "android")
+            {
+                rt.code_copied_until = Some(now + CODE_COPIED_HOLD);
+                ui.set_code_copied(true);
             }
 
             drain_udp_packets(&rt.socket, &mut recv_buf, &mut incoming);

@@ -74,6 +74,8 @@ Protocol version 3.
 - A desktop with `HUSH_RELAY_KEY` set accepts calls from its local network again, including from Android phones, which have no relay key.
 - The Android app no longer closes at launch on Android 14 and later: it now declares the permission the system requires for screenshot notices.
 - Screenshots and screen recordings are now really blocked on Android; the window flag that hides hush was never applied before.
+- The share button in a meeting now works. On Windows and Linux it copies the plain meeting code and shows the same tick as the copy button; on Android it opens the share sheet with the plain code. It used to make a link to a web address that does not exist, and it held up the call while it ran.
+- On Linux under Wayland, hush no longer clears a meeting code from the clipboard the moment it is copied. On desktops built on wlroots, such as Sway, and on some KDE Plasma versions, other apps may still not receive it; point at the code in the meeting to read it.
 - The app lobby claim now reads "No accounts · No history" to match the documented threat model.
 
 ### Removed
