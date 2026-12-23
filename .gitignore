@@ -121,7 +121,6 @@ installer/payload/
 .zed/
 .fleet/
 *.code-workspace
-.claude/
 .cursor/
 .codex/
 
