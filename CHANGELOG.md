@@ -37,6 +37,7 @@ Protocol version 3.
 
 ### Changed
 
+- Sharing a screen or a window starts without its sound. A switch in the share picker turns the sound on.
 - Transport raises the chunk ceiling from 2 to 16 and reassembles with a
   30 second inactivity window.
 - Media is sealed per member with ChaCha20-Poly1305 under epoch keys.
