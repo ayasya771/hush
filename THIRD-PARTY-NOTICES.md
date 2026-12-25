@@ -43,7 +43,7 @@ reproduced in the Slint source tree under `LICENSES`.
 | subtle | 2.6.3 | BSD-3-Clause |
 | zeroize | 1.9.2 | Apache-2.0 or MIT |
 | getrandom | 0.3.4 | MIT or Apache-2.0 |
-| ringbuf | 0.4.8 | MIT or Apache-2.0 |
+| ringbuf | 0.5.3 | MIT or Apache-2.0 |
 | socket2 | 0.5.10 | MIT or Apache-2.0 |
 | thiserror | 2.0.21 | MIT or Apache-2.0 |
 

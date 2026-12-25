@@ -1,10 +1,10 @@
 {
   "name": "hush",
   "short_name": "hush",
-  "description": "Private calls. Nothing kept.",
+  "description": "Encrypted video calls",
   "theme_color": "#1E4A3A",
-  "background_color": "#F4F0E7",
-  "display": "standalone",
+  "background_color": "#DDE7DD",
+  "display": "browser",
   "icons": [
     {
       "src": "assets/favicon/favicon.svg",

@@ -799,8 +799,36 @@ struct ActiveRuntime {
     last_ui_sync: Instant,
     ui_dirty: bool,
     copied_codes: Vec<String>,
-    playout_queue: VecDeque<[f32; VOICE_FRAME_SAMPLES]>,
+    playout: Playout,
     playout_next: Instant,
+}
+
+#[derive(Default)]
+struct Playout {
+    queues: HashMap<(u16, u8), VecDeque<[f32; VOICE_FRAME_SAMPLES]>>,
+}
+
+impl Playout {
+    fn push(&mut self, source: (u16, u8), frame: [f32; VOICE_FRAME_SAMPLES]) {
+        let queue = self.queues.entry(source).or_default();
+        if queue.len() > 3 && frame_rms_f32(&frame) < 0.0035 {
+            return;
+        }
+        if queue.len() >= 12 {
+            queue.pop_front();
+        }
+        queue.push_back(frame);
+    }
+
+    fn next_frame(&mut self) -> [f32; VOICE_FRAME_SAMPLES] {
+        let mut mixed = [0.0f32; VOICE_FRAME_SAMPLES];
+        for frame in self.queues.values_mut().filter_map(VecDeque::pop_front) {
+            for (dst, s) in mixed.iter_mut().zip(frame) {
+                *dst += s;
+            }
+        }
+        mixed.map(|s| s.clamp(-0.98, 0.98))
+    }
 }
 
 fn enqueue_meeting_media(
@@ -933,7 +961,7 @@ impl ActiveRuntime {
             last_ui_sync: now,
             ui_dirty: true,
             copied_codes: Vec::new(),
-            playout_queue: VecDeque::new(),
+            playout: Playout::default(),
             playout_next: now,
         }
     }
@@ -964,10 +992,7 @@ impl ActiveRuntime {
 
 impl Drop for ActiveRuntime {
     fn drop(&mut self) {
-        if let Some(worker) = self.share_worker.take() {
-            let _ = worker.join();
-        }
-        clear_copied_codes(&self.copied_codes);
+        clear_copied_codes(self.share_worker.take(), &self.copied_codes);
     }
 }
 
@@ -1086,25 +1111,36 @@ fn clear_if_copied(mut cb: arboard::Clipboard, codes: &[String]) {
     }
 }
 
-fn clear_copied_codes(codes: &[String]) {
-    if codes.is_empty() {
-        return;
-    }
+fn clear_copied_codes(share_worker: Option<JoinHandle<bool>>, codes: &[String]) {
     #[cfg(not(target_os = "android"))]
     {
-        let held = CODE_CLIPBOARD.lock().ok().and_then(|mut held| held.take());
-        let Some(cb) = held else { return };
+        if codes.is_empty() {
+            return;
+        }
         let codes = codes.to_vec();
         let (done, finished) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            clear_if_copied(cb, &codes);
+            if let Some(worker) = share_worker {
+                let _ = worker.join();
+            }
+            let held = CODE_CLIPBOARD.lock().ok().and_then(|mut held| held.take());
+            if let Some(cb) = held {
+                clear_if_copied(cb, &codes);
+            }
             let _ = done.send(());
         });
         let _ = finished.recv_timeout(CLIPBOARD_CLEAR_LIMIT);
     }
     #[cfg(target_os = "android")]
-    if let Some(clearer) = CLIPBOARD_CLEARER.get() {
-        clearer(codes);
+    {
+        if let Some(worker) = share_worker {
+            let _ = worker.join();
+        }
+        if !codes.is_empty()
+            && let Some(clearer) = CLIPBOARD_CLEARER.get()
+        {
+            clearer(codes);
+        }
     }
 }
 
@@ -2995,7 +3031,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     let scr_flag = Arc::clone(&screen_sharing);
     let mut recv_buf = [0u8; core_net::chunk::MAX_MESSAGE_BYTES];
     let mut incoming: Vec<(Vec<u8>, SocketAddr)> = Vec::new();
-    let mut decoded_audio_frames: Vec<[f32; VOICE_FRAME_SAMPLES]> = Vec::new();
+    let mut decoded_audio_frames: Vec<((u16, u8), [f32; VOICE_FRAME_SAMPLES])> = Vec::new();
 
     timer.start(TimerMode::Repeated, Duration::from_millis(4), move || {
         let Some(ui) = ui_weak.upgrade() else { return };
@@ -3206,7 +3242,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                                         }
                                     }
                                 }
-                                decoded_audio_frames.push(pcm);
+                                decoded_audio_frames.push(((hdr.sender_id, hdr.media_kind), pcm));
                             }
                         }
                     } else if hdr.media_kind == 6 {
@@ -3230,7 +3266,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                                     rt.ui_dirty = true;
                                 }
                             }
-                            decoded_audio_frames.push(pcm);
+                            decoded_audio_frames.push(((hdr.sender_id, hdr.media_kind), pcm));
                         }
                     } else if hdr.media_kind == 1 {
                         if !*rt.remote_cam_on.get(&hdr.sender_id).unwrap_or(&false) {
@@ -3391,22 +3427,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
             }
 
             if abort_message.is_none() && rt.pending_guest_pake.is_none() {
-                if !decoded_audio_frames.is_empty() {
-                    let mut mixed = [0.0f32; VOICE_FRAME_SAMPLES];
-                    let norm = (decoded_audio_frames.len() as f32).sqrt().max(1.0);
-                    for frame in &decoded_audio_frames {
-                        for (dst, &s) in mixed.iter_mut().zip(frame.iter()) {
-                            *dst += s / norm;
-                        }
-                    }
-                    for s in &mut mixed {
-                        *s = s.clamp(-0.98, 0.98);
-                    }
-                    rt.opus_enc.feed_render_20ms(&mixed);
-                    rt.playout_queue.push_back(mixed);
-                    while rt.playout_queue.len() > 12 {
-                        rt.playout_queue.pop_front();
-                    }
+                for (source, pcm) in decoded_audio_frames.drain(..) {
+                    rt.playout.push(source, pcm);
                 }
 
                 for (peer_id, _, frame) in rt.cam_decode_worker.drain_decoded() {
@@ -3625,10 +3647,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 if let Some(ref mut audio) = rt.audio {
                     let mut budget = 12;
                     while rt.playout_next <= now && budget > 0 {
-                        let frame = rt
-                            .playout_queue
-                            .pop_front()
-                            .unwrap_or([0.0f32; VOICE_FRAME_SAMPLES]);
+                        let frame = rt.playout.next_frame();
+                        rt.opus_enc.feed_render_20ms(&frame);
                         audio.push_playback(&frame);
                         rt.playout_next += Duration::from_millis(20);
                         budget -= 1;
@@ -3878,6 +3898,7 @@ fn remove_remote_peer(rt: &mut ActiveRuntime, peer_id: u16) {
     rt.screen_reassemblers.remove(&peer_id);
     rt.opus_decs.remove(&peer_id);
     rt.voice_unpackers.remove(&peer_id);
+    rt.playout.queues.retain(|&(id, _), _| id != peer_id);
     rt.rx_monitor.remove_peer(peer_id);
     rt.opus_screen_decs.remove(&peer_id);
     rt.cam_decode_worker.remove_peer(peer_id);
@@ -4404,6 +4425,48 @@ mod tests {
         bind_public_context(PROTOCOL_VERSION, &SLOT, guest_id, HUSH_BROADCAST)
     }
 
+    fn tone(level: f32) -> [f32; VOICE_FRAME_SAMPLES] {
+        [level; VOICE_FRAME_SAMPLES]
+    }
+
+    #[test]
+    fn everyone_who_talks_at_once_is_heard() {
+        let mut playout = Playout::default();
+        for _ in 0..100 {
+            playout.push((1, 0), tone(0.125));
+            playout.push((2, 0), tone(0.25));
+            playout.push((2, 6), tone(0.5));
+            assert_eq!(playout.next_frame(), tone(0.875));
+        }
+        playout.push((1, 0), tone(0.75));
+        playout.push((2, 0), tone(0.75));
+        assert_eq!(playout.next_frame(), tone(0.98));
+    }
+
+    #[test]
+    fn frames_that_arrive_together_play_one_after_another() {
+        let mut playout = Playout::default();
+        for level in [0.125, 0.25, 0.5] {
+            playout.push((1, 0), tone(level));
+        }
+        for level in [0.125, 0.25, 0.5, 0.0] {
+            assert_eq!(playout.next_frame(), tone(level));
+        }
+    }
+
+    #[test]
+    fn a_pause_in_speech_catches_up_after_a_late_burst() {
+        let mut playout = Playout::default();
+        for _ in 0..10 {
+            playout.push((1, 0), tone(0.25));
+        }
+        for _ in 0..10 {
+            playout.push((1, 0), tone(0.0));
+            playout.next_frame();
+        }
+        assert_eq!(playout.queues[&(1, 0)].len(), 3);
+    }
+
     #[test]
     fn the_two_sides_derive_the_same_public_context() {
         assert_eq!(context_for(22), context_for(22));
@@ -4433,6 +4496,21 @@ mod tests {
         let host_key = host.finish(&seal, &mut rng).expect("confirm");
         assert!(guest_key.constant_time_eq(&host_key));
         assert!(open_key_package(&host_key, &SLOT, 22, &sealed).is_ok());
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn leaving_does_not_wait_for_a_stuck_share() {
+        let (release, stuck) = std::sync::mpsc::channel::<()>();
+        let worker = std::thread::spawn(move || {
+            let _ = stuck.recv_timeout(CLIPBOARD_CLEAR_LIMIT * 5);
+            true
+        });
+        let started = Instant::now();
+        clear_copied_codes(Some(worker), &["As}tuW".to_string()]);
+        let waited = started.elapsed();
+        drop(release);
+        assert!(waited < CLIPBOARD_CLEAR_LIMIT * 3, "waited {waited:?}");
     }
 
     fn scratch_profile() -> PathBuf {
