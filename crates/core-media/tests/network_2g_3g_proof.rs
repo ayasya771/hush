@@ -33,6 +33,28 @@ fn synth_speech_20ms(frame_idx: usize) -> [f32; VOICE_FRAME_SAMPLES] {
     pcm
 }
 
+#[test]
+fn a_changing_connection_never_stops_the_voice_encoder() {
+    let mut enc = OpusVoiceEncoder::new(32_000).expect("encoder");
+    let (mut phase, mut frame) = (0.0f64, [0.0f32; VOICE_FRAME_SAMPLES]);
+    for n in 0..900usize {
+        if n % 25 == 0 {
+            let kbps = [2_400, 150, 60, 300, 30, 110][n / 25 % 6];
+            enc.apply_profile(AudioCodecProfile::select(kbps, 600));
+        }
+        for (i, sample) in frame.iter_mut().enumerate() {
+            let t = (n * VOICE_FRAME_SAMPLES + i) as f64 / SAMPLE_RATE_HZ as f64;
+            phase += (170.0 + 60.0 * (2.0 * PI * 3.1 * t).sin()) / SAMPLE_RATE_HZ as f64;
+            let loud = 0.5 + 0.5 * (2.0 * PI * 1.3 * t).sin();
+            *sample = (1..=12)
+                .map(|h| (2.0 * PI * h as f64 * phase).sin() / h as f64)
+                .sum::<f64>() as f32
+                * (0.15 * loud) as f32;
+        }
+        enc.process_and_encode(&frame).expect("encoded frame");
+    }
+}
+
 fn enqueue_v3_frame(
     net: &mut NetworkImpairment,
     frame: &[u8],

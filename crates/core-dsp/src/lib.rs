@@ -550,7 +550,7 @@ impl AudioCodecProfile {
             bitrate_bps,
             frames_per_packet,
             frame_ms,
-            inband_fec: true,
+            inband_fec: false,
             dtx,
             red_frames,
             label,

@@ -77,6 +77,7 @@ Protocol version 3.
 - The share button in a meeting now works. On Windows and Linux it copies the plain meeting code and shows the same tick as the copy button; on Android it opens the share sheet with the plain code. It used to make a link to a web address that does not exist, and it held up the call while it ran.
 - On Linux under Wayland, a copied meeting code now reaches other apps on GNOME, KDE Plasma, and Sway, and is marked as private for clipboard managers. It used to be cleared the moment it was copied.
 - Everyone is heard in a call with three or more people, and speech is no longer cut up on slow connections. Sound from each person, and from each shared screen, now waits in its own queue. It used to share one queue that dropped or overlapped it.
+- hush no longer closes in the middle of a call when the connection gets slow. The speech encoder was asked for repeat data that hush never used, and stopped the app when the quality changed.
 - The icon on the Leave button is white and can be seen in both themes.
 - The app lobby claim now reads "No accounts · No history" to match the documented threat model.
 

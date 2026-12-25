@@ -741,7 +741,7 @@ struct ActiveRuntime {
     last_tx_kbps: u32,
     screen_audio: Option<SystemAudioCapture>,
     screen_audio_enc: Option<OpusMediaEncoder>,
-    opus_screen_decs: HashMap<u16, OpusVoiceDecoder>,
+    opus_screen_decs: HashMap<u16, (OpusVoiceDecoder, u32)>,
     camera: Option<CameraCapture>,
     screen: Option<ScreenCapture>,
     local_cam_frame: Option<Image>,
@@ -811,10 +811,10 @@ struct Playout {
 impl Playout {
     fn push(&mut self, source: (u16, u8), frame: [f32; VOICE_FRAME_SAMPLES]) {
         let queue = self.queues.entry(source).or_default();
-        if queue.len() > 3 && frame_rms_f32(&frame) < 0.0035 {
+        if queue.len() > 6 && frame_rms_f32(&frame) < 0.0035 {
             return;
         }
-        if queue.len() >= 12 {
+        if queue.len() >= 16 {
             queue.pop_front();
         }
         queue.push_back(frame);
@@ -3250,11 +3250,13 @@ pub fn run() -> Result<(), slint::PlatformError> {
                             rt.opus_screen_decs.entry(hdr.sender_id)
                             && let Ok(dec) = OpusVoiceDecoder::new()
                         {
-                            v.insert(dec);
+                            v.insert((dec, hdr.seq_num.wrapping_sub(1)));
                         }
-                        if let Some(dec) = rt.opus_screen_decs.get_mut(&hdr.sender_id)
+                        if let Some((dec, last_seq)) = rt.opus_screen_decs.get_mut(&hdr.sender_id)
+                            && hdr.seq_num.wrapping_sub(*last_seq) as i32 > 0
                             && let Ok(pcm) = dec.decode_20ms(&plain)
                         {
+                            *last_seq = hdr.seq_num;
                             if frame_rms_f32(&pcm) > 0.004 {
                                 let was_live = rt
                                     .remote_screen_audio_until
@@ -3428,7 +3430,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
 
             if abort_message.is_none() && rt.pending_guest_pake.is_none() {
                 for (source, pcm) in decoded_audio_frames.drain(..) {
-                    rt.playout.push(source, pcm);
+                    if source.1 != 6 || rt.screen_audio.is_none() {
+                        rt.playout.push(source, pcm);
+                    }
                 }
 
                 for (peer_id, _, frame) in rt.cam_decode_worker.drain_decoded() {
@@ -4464,7 +4468,7 @@ mod tests {
             playout.push((1, 0), tone(0.0));
             playout.next_frame();
         }
-        assert_eq!(playout.queues[&(1, 0)].len(), 3);
+        assert_eq!(playout.queues[&(1, 0)].len(), 6);
     }
 
     #[test]

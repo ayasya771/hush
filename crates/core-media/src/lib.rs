@@ -258,7 +258,7 @@ impl OpusVoiceEncoder {
         let mut enc = OpusEncoder::new(SAMPLE_RATE_HZ as i32, 1, Application::Voip)
             .map_err(|_| MediaError::OpusFailure)?;
         enc.bitrate_bps = bitrate_bps;
-        enc.use_inband_fec = true;
+        enc.use_inband_fec = false;
         enc.use_dtx = false;
         enc.packet_loss_perc = 10;
         enc.signal_type = Some(SignalType::Voice);
@@ -319,7 +319,7 @@ impl OpusMediaEncoder {
         let mut enc = OpusEncoder::new(SAMPLE_RATE_HZ as i32, 1, Application::Audio)
             .map_err(|_| MediaError::OpusFailure)?;
         enc.bitrate_bps = bitrate_bps.clamp(24_000, 64_000);
-        enc.use_inband_fec = true;
+        enc.use_inband_fec = false;
         enc.use_dtx = false;
         enc.packet_loss_perc = 8;
         enc.signal_type = None;
