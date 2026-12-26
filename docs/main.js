@@ -37,6 +37,7 @@ const offer = key => {
   const [name, fit] = systems[key];
   document.querySelector('.yours')?.classList.remove('yours');
   row.classList.add('yours');
+  document.querySelector('.system').before(row.closest('.system'));
   get.href = row.href;
   get.download = '';
   get.textContent = `Download for ${system === 'CrOS' ? 'ChromeOS' : name}`;
