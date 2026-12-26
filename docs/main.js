@@ -23,9 +23,9 @@ const system = ['Android', 'Windows', 'Linux', 'CrOS'].find(name => ua.includes(
 
 const systems = {
   'windows-x64': ['Windows', 'for 64-bit PCs'],
-  'windows-arm64': ['Windows', 'for PCs with an ARM processor'],
+  'windows-arm64': ['Windows', 'for ARM PCs'],
   'windows-x86': ['Windows', 'for 32-bit PCs'],
-  'linux-x64': ['Linux', 'for Intel and AMD computers'],
+  'linux-x64': ['Linux', 'for Intel and AMD'],
   'linux-arm64': ['Linux', 'for ARM computers'],
   android: ['Android', 'for 64-bit Android 7 or newer'],
 };
@@ -37,14 +37,16 @@ const offer = key => {
   const [name, fit] = systems[key];
   document.querySelector('.yours')?.classList.remove('yours');
   row.classList.add('yours');
-  document.querySelector('.system').before(row.closest('.system'));
+  const block = row.closest('.system');
+  block.open = true;
+  document.querySelector('.system').before(block);
   get.href = row.href;
   get.download = '';
   get.textContent = `Download for ${system === 'CrOS' ? 'ChromeOS' : name}`;
   document.getElementById('fit').textContent = `, ${row.textContent.match(/\d+ MB/)[0]}, ${fit}`;
   help.href = `#${key.split('-')[0]}`;
-  help.textContent = 'Install help and other files';
-  if (key === 'android') document.getElementById('range').textContent = 'On Android, hush can only call people on the same Wi-Fi for now.';
+  help.textContent = 'Help and other files';
+  if (key === 'android') document.getElementById('range').textContent = 'On Android, calls only work on the same Wi-Fi for now.';
 };
 
 if (system === 'Android') {
@@ -57,5 +59,5 @@ if (system === 'Android') {
     else if (family === 'windows' && bitness === '32' && !wow64) offer('windows-x86');
   });
 } else if (/iPhone|iPad|Macintosh/.test(ua)) {
-  document.getElementById('fit').append('. There is no iPhone, iPad or Mac version');
+  document.getElementById('fit').append('. No iPhone, iPad or Mac version');
 }
