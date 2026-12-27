@@ -37,9 +37,10 @@ and the call happens.
 
 ## Download
 
-Get the latest version from the releases page:
-
-**[Download Hush](https://github.com/ayasya771/hush/releases)**
+The current version is 1.0.0 beta. Get it from
+**[the hush website](https://ayasya771.github.io/hush/#download)**. Tagged releases
+are also listed on the [releases page](https://github.com/ayasya771/hush/releases).
+There is no iPhone, iPad or Mac version.
 
 Every release has its own download. Choose the one that matches the computer
 or phone you want to install on:
@@ -52,19 +53,37 @@ or phone you want to install on:
 | `hush-1.0.0-linux-x86_64.AppImage` | Linux x86_64 (Intel/AMD) and ChromeOS |
 | `hush-1.0.0-linux-aarch64.AppImage` | Linux ARM64 (Chromebooks, Pi 4/5) |
 | `hush_1.0.0-1_amd64.deb` | Debian 12+ and Ubuntu 22.04+ (installed) |
-| `hush-1.0.0-1.x86_64.rpm` | Fedora (installed) |
+| `hush-1.0.0-1.x86_64.rpm` | Fedora (installed), releases page only |
 | `hush-app.apk` | Android 7.0 and later (64-bit) |
 
 The Windows downloads are installers: double-click the file, follow the steps,
-and Hush is ready to use. The Linux packages install hush and hush-relay. The
-AppImage runs without installing: make the file executable, then open it. If it
-says FUSE is missing, run `sudo apt install libfuse2` once. It also works on
-ChromeOS; follow the [ChromeOS guide](installer/chromeos/INSTALL.md). The
-Android file is an app package: open it on your phone and allow it to install.
+and Hush is ready to use. They are not signed, so Windows may warn you: choose
+**More info**, then **Run anyway**. The Linux packages install hush and
+hush-relay. The AppImage runs without installing: make the file executable
+(`chmod +x ~/Downloads/hush-*.AppImage`), then open it. If it says FUSE is
+missing, run `sudo apt install libfuse2` once. It also works on ChromeOS; follow
+the [ChromeOS guide](installer/chromeos/INSTALL.md). The Android file is an app
+package: open it on your phone and allow it to install.
 
 On a phone, Hush asks for permission to use the camera and the microphone.
 Allow both when the phone asks, otherwise your friends will not be able to see
 or hear you.
+
+### Check a download
+
+Its SHA-256 should match the one in
+[SHA256SUMS.txt](https://ayasya771.github.io/hush/downloads/SHA256SUMS.txt).
+In Windows PowerShell:
+
+```powershell
+Get-FileHash ~\Downloads\hush-setup-x64.exe
+```
+
+On Linux:
+
+```sh
+sha256sum ~/Downloads/hush-1.0.0-linux-x86_64.AppImage
+```
 
 ## How to use it
 
@@ -85,7 +104,7 @@ phones can only call people on the same local network.
 ### Join a call
 
 1. Open Hush.
-2. Type the code someone sent you, exactly as shown. The code is case-sensitive.
+2. Type the code someone sent you, exactly as shown. Capitals and symbols count.
 3. Hush joins as soon as the sixth character is entered.
 
 That is it. Once someone has joined, the code changes every time a person joins

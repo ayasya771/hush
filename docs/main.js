@@ -21,32 +21,13 @@ show();
 const ua = navigator.userAgent;
 const system = ['Android', 'Windows', 'Linux', 'CrOS'].find(name => ua.includes(name));
 
-const systems = {
-  'windows-x64': ['Windows', 'for 64-bit PCs'],
-  'windows-arm64': ['Windows', 'for ARM PCs'],
-  'windows-x86': ['Windows', 'for 32-bit PCs'],
-  'linux-x64': ['Linux', 'for Intel and AMD'],
-  'linux-arm64': ['Linux', 'for ARM computers'],
-  android: ['Android', 'for 64-bit Android 7 or newer'],
-};
-
 const offer = key => {
   const row = document.querySelector(`[data-for="${key}"]`);
-  const get = document.getElementById('get');
-  const help = document.getElementById('help');
-  const [name, fit] = systems[key];
   document.querySelector('.yours')?.classList.remove('yours');
   row.classList.add('yours');
   const block = row.closest('.system');
   block.open = true;
   document.querySelector('.system').before(block);
-  get.href = row.href;
-  get.download = '';
-  get.textContent = `Download for ${system === 'CrOS' ? 'ChromeOS' : name}`;
-  document.getElementById('fit').textContent = `, ${row.textContent.match(/\d+ MB/)[0]}, ${fit}`;
-  help.href = `#${key.split('-')[0]}`;
-  help.textContent = 'Help and other files';
-  if (key === 'android') document.getElementById('range').textContent = 'On Android, calls only work on the same Wi-Fi for now.';
 };
 
 if (system === 'Android') {
@@ -58,6 +39,4 @@ if (system === 'Android') {
     if (architecture === 'arm') offer(`${family}-arm64`);
     else if (family === 'windows' && bitness === '32' && !wow64) offer('windows-x86');
   });
-} else if (/iPhone|iPad|Macintosh/.test(ua)) {
-  document.getElementById('fit').append('. No iPhone, iPad or Mac version');
 }

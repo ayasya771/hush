@@ -48,10 +48,8 @@
   <main id="main">
     <div class="hero">
       <h1>Video calls with the door shut.</h1>
-      <p class="lead">Start an encrypted call, send a six-character code, and talk. No account needed.</p>
-      <a class="button" id="get" href="#download">Download hush</a>
-      <p class="note">1.0.0 beta<span id="fit"> for Windows, Linux, ChromeOS and Android</span>. <a id="help" href="#download">All files</a></p>
-      <p class="note" id="range">Works on the same <span class="wifi">Wi-Fi</span>. Between two homes, you need <a href="#reach">a relay</a>.</p>
+      <p class="lead">Start an encrypted call, send a <span class="whole">six-character</span> code, and talk. No account needed.</p>
+      <a class="button" href="#download">Download hush</a>
       <svg class="door" viewBox="0 0 100 140" aria-hidden="true">
         <defs>
           <linearGradient id="glow" x2="0" y2="1"><stop class="near"/><stop class="far" offset="1"/></linearGradient>
@@ -85,7 +83,7 @@
             <span class="app-pill"><small>CODE</small>Xk#•••<svg viewBox="0 0 24 24"><path d="M9 9h10v11H9zM5 15V5h10"/></svg></span>
           </div>
           <h3>Send the code</h3>
-          <p>Copy it into a message. Capitals and symbols count.</p>
+          <p>Copy it into a message.</p>
         </li>
         <li>
           <div class="scene" aria-hidden="true">
@@ -93,7 +91,7 @@
             <span class="app-boxes"><i>X</i><i>k</i><i>#</i><i>•</i><i>•</i><i>•</i></span>
           </div>
           <h3>They join</h3>
-          <p>They open hush and type it in. After that the code changes, so send each new person the current one.</p>
+          <p>They open hush and type it in. Then the code changes.</p>
         </li>
         <li>
           <div class="scene" aria-hidden="true">
@@ -101,7 +99,7 @@
             <span class="app-leave"><svg viewBox="0 0 24 24"><path d="M3 14C6.5 10.2 17.5 10.2 21 14l1 1.2L19 18l-2.8-2.5-.2-2C13.5 12.7 10.5 12.7 8 13.5l-.2 2L5 18l-3-2.8z"/></svg></span>
           </div>
           <h3>Leave</h3>
-          <p>If you started the call, leave last, or nobody new can join. Nothing is recorded.</p>
+          <p>Nothing is recorded.</p>
         </li>
       </ol>
       <div class="verify">
@@ -118,7 +116,7 @@
     </section>
 
     <section id="reach" aria-labelledby="reach-title">
-      <h2 id="reach-title">Same <span class="wifi">Wi-Fi</span>, or a relay</h2>
+      <h2 id="reach-title">Same <span class="whole">Wi-Fi</span>, or a relay</h2>
       <div class="street">
         <div>
           <svg viewBox="0 0 520 176" aria-hidden="true">
@@ -130,7 +128,7 @@
             <path class="wire" d="M233 117h56"/>
           </svg>
           <h3>In the same place</h3>
-          <p>Nothing to set up. In a group, the call breaks up if whoever started it leaves.</p>
+          <p>Nothing to set up.</p>
         </div>
         <div>
           <svg viewBox="0 0 520 176" aria-hidden="true">
@@ -144,7 +142,7 @@
             <text x="260" y="114">relay</text>
           </svg>
           <h3>Between two homes</h3>
-          <p>One of you runs hush-relay on a computer with a public IP address. It comes with the Windows and Linux downloads. Android can’t use a relay yet. <a href="https://github.com/ayasya771/hush/blob/main/DEPLOYMENT.md">Relay guide</a></p>
+          <p>One of you runs hush-relay. Android can’t use a relay yet. <a href="https://github.com/ayasya771/hush/blob/main/DEPLOYMENT.md">Relay guide</a></p>
         </div>
       </div>
     </section>
@@ -154,29 +152,18 @@
       <div class="wall">
         <div class="room">
           <h3>Private</h3>
-          <p>Your voice, video, screen and name are encrypted. Only the devices in the call can open them.</p>
+          <p>Your voice, video, screen and name are encrypted. Only the devices in the call can open them. On Android and current Windows, the hush window is also hidden from screenshots.</p>
         </div>
         <div class="hall">
           <h3>Visible</h3>
           <p>A relay or anyone watching the network can see which addresses talk, when and how much.</p>
         </div>
       </div>
-      <details>
-        <summary>More on privacy</summary>
-        <dl>
-          <dt>On your device</dt>
-          <dd>hush saves your name, theme, device key and license agreement in one file. Anyone who can open your files can read it.</dd>
-          <dt>At GitHub</dt>
-          <dd>On Windows and Android, hush checks GitHub for a new version each time it starts, so GitHub sees your IP address.</dd>
-          <dt>Screenshots</dt>
-          <dd>The hush window is hidden from screenshots and recordings on Android and on Windows 10 (2004 or later). Not on Linux, and nothing stops a camera.</dd>
-        </dl>
-      </details>
     </section>
 
     <section id="download" aria-labelledby="download-title">
       <h2 id="download-title">Download</h2>
-      <p class="lead">For personal, non-commercial use. No iPhone, iPad or Mac version.</p>
+      <p class="lead">1.0.0 beta, for personal, non-commercial use. No iPhone, iPad or Mac version.</p>
 
       <details class="system" id="windows">
         <summary><h3>Windows</h3></summary>
@@ -196,11 +183,9 @@
           <ul>
             <li><a href="downloads/hush-1.0.0-linux-x86_64.AppImage" download data-for="linux-x64"><b>Intel or AMD, no install</b> <span><span class="file">hush-1.0.0-linux-x86_64.AppImage, </span>9 MB</span></a></li>
             <li><a href="downloads/hush-1.0.0-linux-aarch64.AppImage" download data-for="linux-arm64"><b>ARM (Raspberry Pi 4 or 5)</b> <span><span class="file">hush-1.0.0-linux-aarch64.AppImage, </span>9 MB</span></a></li>
-            <li><a href="downloads/hush_1.0.0-1_amd64.deb" download><b>Debian or Ubuntu (.deb)</b> <span><span class="file">hush_1.0.0-1_amd64.deb, </span>7 MB</span></a></li>
+            <li><a href="downloads/hush_1.0.0-1_amd64.deb" download><b>Debian/Ubuntu, Intel/AMD</b> <span><span class="file">hush_1.0.0-1_amd64.deb, </span>7 MB</span></a></li>
           </ul>
-          <p>Make the AppImage executable, then open it:</p>
-          <pre><code>chmod +x ~/Downloads/hush-1.0.0-linux-x86_64.AppImage</code></pre>
-          <p>If FUSE is missing, run <code>sudo apt install libfuse2</code>. The .deb is for Intel or AMD, on Debian 12 or Ubuntu 22.04 and newer. On a Chromebook, turn on Linux first (<a href="https://github.com/ayasya771/hush/blob/main/installer/chromeos/INSTALL.md">guide</a>).</p>
+          <p>Make the AppImage executable first: <code>chmod +x ~/Downloads/hush-*.AppImage</code>. On a Chromebook, <a href="https://github.com/ayasya771/hush/blob/main/installer/chromeos/INSTALL.md">turn on Linux</a> too.</p>
         </div>
       </details>
 
@@ -210,16 +195,8 @@
           <ul>
             <li><a href="downloads/hush-app.apk" download data-for="android"><b>Android 7 or newer, 64-bit</b> <span><span class="file">hush-app.apk, </span>38 MB</span></a></li>
           </ul>
-          <p>Allow the install when Android asks, then the camera and microphone.</p>
+          <p>Allow the install when Android asks.</p>
         </div>
-      </details>
-
-      <details>
-        <summary>Check a download</summary>
-        <p>Its SHA-256 should match the one in <a href="downloads/SHA256SUMS.txt">this list</a>. In Windows PowerShell:</p>
-        <pre><code>Get-FileHash ~\Downloads\hush-setup-x64.exe</code></pre>
-        <p>On Linux:</p>
-        <pre><code>sha256sum ~/Downloads/hush-1.0.0-linux-x86_64.AppImage</code></pre>
       </details>
     </section>
   </main>
@@ -227,12 +204,12 @@
   <footer>
     <svg class="logo" viewBox="0 0 522 128" aria-hidden="true"><use href="#logo"/></svg>
     <nav aria-label="Documents">
+      <a href="https://github.com/ayasya771/hush/blob/main/README.md#download">Help</a>
       <a href="https://github.com/ayasya771/hush/blob/main/DEPLOYMENT.md">Relay guide</a>
       <a href="https://github.com/ayasya771/hush/blob/main/LICENSE">License</a>
       <a href="https://github.com/ayasya771/hush/blob/main/SECURITY.md">Security</a>
     </nav>
     <a class="slint" href="https://slint.dev"><img src="assets/made-with-slint.svg" alt="Made with Slint" width="105" height="48" loading="lazy"></a>
-    <p>No cookies, nothing loaded from other sites. GitHub hosts this page and can see your visit.</p>
     <p>© 2026 Ayasya Kumar Batta</p>
   </footer>
 </body>
