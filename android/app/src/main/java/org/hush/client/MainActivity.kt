@@ -31,6 +31,7 @@ class MainActivity : NativeActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         System.loadLibrary("hush_android")
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         super.onCreate(savedInstanceState)
         applyImmersive()
         registerCaptureWarning()

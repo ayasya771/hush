@@ -23,6 +23,7 @@ const system = ['Android', 'Windows', 'Linux', 'CrOS'].find(name => ua.includes(
 
 const offer = key => {
   const row = document.querySelector(`[data-for="${key}"]`);
+  if (!row) return;
   document.querySelector('.yours')?.classList.remove('yours');
   row.classList.add('yours');
   const block = row.closest('.system');

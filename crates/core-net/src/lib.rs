@@ -1502,6 +1502,8 @@ pub fn bind_relay_udp(bind_addr: &str) -> Result<UdpSocket, NetError> {
 pub fn bind_lan_discovery_udp() -> Result<UdpSocket, NetError> {
     let sock = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
     sock.set_reuse_address(true)?;
+    #[cfg(target_os = "macos")]
+    sock.set_reuse_port(true)?;
     let _ = sock.set_recv_buffer_size(UDP_SOCKET_BUF_BYTES);
     sock.set_nonblocking(true)?;
     let addr: SocketAddr = ([0, 0, 0, 0], LAN_DISCOVERY_PORT).into();

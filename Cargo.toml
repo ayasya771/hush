@@ -35,7 +35,7 @@ rusty_h264 = "0.17"
 sha2 = "0.10"
 slint = { version = "1.9", default-features = false, features = ["compat-1-2", "std"] }
 slint-build = "1.9"
-socket2 = "0.5"
+socket2 = { version = "0.5", features = ["all"] }
 subtle = "2.6"
 thiserror = "2"
 xcap = "0.9"
