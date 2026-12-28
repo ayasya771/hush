@@ -41,7 +41,6 @@ The current version is 1.0.0 beta. Get it from
 **[the hush website](https://ayasya771.github.io/hush/#download)**. Tagged releases
 are also listed on the [releases page](https://github.com/ayasya771/hush/releases).
 There is no iPhone, iPad or Mac version.
-The Linux files are being updated and will be back soon.
 
 Every release has its own download. Choose the one that matches the computer
 or phone you want to install on:

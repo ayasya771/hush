@@ -76,13 +76,13 @@ is disabled under `prefers-reduced-motion`).
 
 | File | Size | Notes |
 | --- | --- | --- |
-| `hush-setup-x64.exe` | 6.7 MB | Most Windows PCs, 64-bit |
+| `hush-setup-x64.exe` | 6.8 MB | Most Windows PCs, 64-bit |
 | `hush-setup-arm64.exe` | 6.4 MB | Windows on ARM |
-| `hush-setup-x86.exe` | 6.4 MB | Older 32-bit Windows |
+| `hush-setup-x86.exe` | 6.5 MB | Older 32-bit Windows |
 | `hush-app.apk` | 36.3 MB | Android 7.0+, arm64-v8a and x86_64; 64-bit only |
-| `hush-1.0.0-linux-x86_64.AppImage` | 9.0 MB | Linux x86_64 (Intel/AMD), ChromeOS |
-| `hush-1.0.0-linux-aarch64.AppImage` | 8.6 MB | Linux ARM64 (Chromebooks, Pi 4/5) |
-| `hush_1.0.0-1_amd64.deb` | 7.0 MB | Debian/Ubuntu/Fedora (installed) |
+| `hush-1.0.0-linux-x86_64.AppImage` | 9.1 MB | Linux x86_64 (Intel/AMD), ChromeOS |
+| `hush-1.0.0-linux-aarch64.AppImage` | 8.7 MB | Linux ARM64 (Chromebooks, Pi 4/5) |
+| `hush_1.0.0-1_amd64.deb` | 7.1 MB | Debian/Ubuntu/Fedora (installed) |
 
 All links are relative, so the page and `downloads/` must be deployed together (or the hrefs updated).
 `SHA256SUMS.txt` is recomputed from the files present and matches all seven artifacts: the three
