@@ -220,8 +220,6 @@ header a { padding-block: .65rem; font-size: .9375rem; text-decoration: none; wh
   stroke-linejoin: round;
 }
 .button, .button::before, .button path { transition: box-shadow .15s, transform .15s; }
-.button:active { box-shadow: -.125rem -.125rem .5rem var(--face), .125rem .125rem .5rem rgba(8, 28, 20, .3); }
-.button:active::before { box-shadow: 0 0 0 transparent, inset 0 0 0 1px transparent, inset 0 .25rem .5rem rgba(0, 0, 0, .45); }
 
 .door { grid-area: door; align-self: end; display: block; width: 100%; }
 .swing { transform-origin: 20px 0; animation: shut .9s .3s cubic-bezier(.5, 0, .2, 1) backwards; }
@@ -370,6 +368,9 @@ footer p { font-size: 1rem; }
   .system a[download]:hover { background: var(--floor); }
   .system a.yours:hover { background: var(--lamp); }
 }
+
+.button:active { box-shadow: -.125rem -.125rem .5rem var(--face), .125rem .125rem .5rem rgba(8, 28, 20, .3); }
+.button:active::before { box-shadow: 0 0 0 transparent, inset 0 0 0 1px transparent, inset 0 .25rem .5rem rgba(0, 0, 0, .45); }
 
 @media (prefers-reduced-motion: reduce) {
   .swing { animation: none; }
