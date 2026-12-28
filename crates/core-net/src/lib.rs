@@ -1512,7 +1512,16 @@ pub fn bind_lan_discovery_udp() -> Result<UdpSocket, NetError> {
     let _ = udp.set_broadcast(true);
     let _ = udp.set_multicast_loop_v4(true);
     let _ = udp.join_multicast_v4(&LAN_MULTICAST_ADDR, &Ipv4Addr::UNSPECIFIED);
+    #[cfg(target_os = "macos")]
+    ask_for_local_network_access();
     Ok(udp)
+}
+
+#[cfg(target_os = "macos")]
+fn ask_for_local_network_access() {
+    if let Ok(probe) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)) {
+        let _ = probe.connect((LAN_MULTICAST_ADDR, LAN_DISCOVERY_PORT));
+    }
 }
 
 #[cfg(test)]

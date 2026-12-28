@@ -2247,6 +2247,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
     ui.set_app_version(APP_VERSION.into());
     ui.set_license_text(agreement_text().into());
     ui.set_license_gate_open(!profile.borrow().license_accepted);
+    #[cfg(target_os = "macos")]
+    if profile.borrow().license_accepted {
+        let _ = bind_lan_discovery_udp();
+    }
     {
         let ui_weak = ui.as_weak();
         let _ = MEDIA_PERMISSION_NOTIFY.set(Box::new(move |camera, microphone| {
@@ -2332,6 +2336,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 p.license_accepted = true;
                 let _ = save_profile(&path, &p);
             }
+            #[cfg(target_os = "macos")]
+            let _ = bind_lan_discovery_udp();
             ui.set_license_gate_open(false);
         });
     }
@@ -2961,7 +2967,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 ));
                 rt.screen_audio = None;
                 rt.screen_audio_enc = None;
-                if share_audio {
+                let can_record_screen_sound = !cfg!(target_os = "macos");
+                if share_audio && can_record_screen_sound {
                     let cap = SystemAudioCapture::start();
                     if cap.is_active()
                         && let Ok(enc) = OpusMediaEncoder::new(48_000)

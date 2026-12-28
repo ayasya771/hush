@@ -1132,7 +1132,10 @@ impl CameraCapture {
 impl Drop for CameraCapture {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(h) = self.handle.take() {
+        let may_wait_for_permission = cfg!(target_os = "macos") && !self.is_hardware_active();
+        if let Some(h) = self.handle.take()
+            && !may_wait_for_permission
+        {
             let _ = h.join();
         }
     }
@@ -1340,7 +1343,10 @@ impl ScreenCapture {
 impl Drop for ScreenCapture {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(h) = self.handle.take() {
+        let capture_may_hang = cfg!(target_os = "macos");
+        if let Some(h) = self.handle.take()
+            && !capture_may_hang
+        {
             let _ = h.join();
         }
     }
