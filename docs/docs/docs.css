@@ -21,7 +21,7 @@ article ul { list-style: disc; }
 article ol { list-style: decimal; }
 article li + li { margin-top: .5rem; }
 code { overflow-wrap: anywhere; }
-pre { max-width: 46rem; overflow-x: auto; padding: .875rem 1.125rem; border-radius: .25rem; background: var(--floor); }
+pre { max-width: 46rem; overflow-x: auto; padding: .875rem 1.125rem; border-radius: .375rem; background: var(--floor); }
 pre code { overflow-wrap: normal; }
 blockquote { max-width: 62ch; margin-inline: 0; padding-left: 1.125rem; border-left: .375rem solid var(--frame); }
 blockquote p { margin: 0; }
