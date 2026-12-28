@@ -37,7 +37,7 @@ Protocol version 3.
 
 ### Changed
 
-- Sharing a screen or a window starts without its sound. A switch in the share picker turns the sound on.
+- Sharing a screen or a window starts without its sound. On Windows, a switch in the share picker turns the sound on.
 - Transport raises the chunk ceiling from 2 to 16 and reassembles with a
   30 second inactivity window.
 - Media is sealed per member with ChaCha20-Poly1305 under epoch keys.
@@ -79,6 +79,7 @@ Protocol version 3.
 - On Linux under Wayland, a copied meeting code now reaches other apps on GNOME, KDE Plasma, and Sway, and is marked as private for clipboard managers. It used to be cleared the moment it was copied.
 - Everyone is heard in a call with three or more people, and speech is no longer cut up on slow connections. Sound from each person, and from each shared screen, now waits in its own queue. It used to share one queue that dropped or overlapped it.
 - hush no longer closes in the middle of a call when the connection gets slow. The speech encoder was asked for repeat data that hush never used, and stopped the app when the quality changed.
+- On Linux, sharing a screen no longer sends the microphone. The switch for the screen's sound recorded the microphone there, even while it was muted. hush can share that sound on Windows only, so the switch is now shown only there.
 - The icon on the Leave button is white and can be seen in both themes.
 - The app lobby claim now reads "No accounts · No history" to match the documented threat model.
 

@@ -2197,7 +2197,9 @@ export component AppWindow inherits Window {
                             }
 
                             Text {
-                                text: "Pick a source. Audio shares separately and stops the moment you end the share.";
+                                text: Platform.os == OperatingSystemType.windows
+                                    ? "Pick a source. Audio shares separately and stops the moment you end the share."
+                                    : "Pick a source. Its sound is not shared.";
                                 color: Theme.text-secondary;
                                 font-size: 12px;
                                 wrap: word-wrap;
@@ -2309,7 +2311,7 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    HorizontalLayout {
+                    if Platform.os == OperatingSystemType.windows : HorizontalLayout {
                         height: 30px;
                         spacing: 10px;
                         alignment: start;

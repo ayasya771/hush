@@ -2967,7 +2967,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 ));
                 rt.screen_audio = None;
                 rt.screen_audio_enc = None;
-                let can_record_screen_sound = !cfg!(target_os = "macos");
+                let can_record_screen_sound = cfg!(target_os = "windows");
                 if share_audio && can_record_screen_sound {
                     let cap = SystemAudioCapture::start();
                     if cap.is_active()
