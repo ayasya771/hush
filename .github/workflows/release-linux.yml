@@ -14,15 +14,17 @@ env:
 jobs:
   linux-packages:
     name: linux packages (${{ matrix.arch }})
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: x86_64
+            runner: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             artifact_name: hush-linux-x86_64
           - arch: aarch64
+            runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             artifact_name: hush-linux-arm64
 
@@ -52,52 +54,20 @@ jobs:
           set -euo pipefail
           export DEBIAN_FRONTEND=noninteractive
           base="build-essential pkg-config curl ca-certificates wget file xz-utils libclang-dev clang"
-          if [ "$TARGET" = "x86_64-unknown-linux-gnu" ]; then
-            apt-get update -qq
-            apt-get install -y -qq --no-install-recommends $base \
-              libglib2.0-dev libgtk-3-dev libx11-dev libxcb1-dev libxcb-render0-dev \
-              libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libwayland-dev \
-              libasound2-dev libpulse-dev libdbus-1-dev libv4l-dev libudev-dev \
-              libfontconfig-dev libfreetype-dev libssl-dev rpm libpipewire-0.3-dev \
-              libgbm-dev libfuse2
-          else
-            dpkg --add-architecture arm64
-            sed -i "s/^Types: deb$/Types: deb\nArchitectures: amd64/" /etc/apt/sources.list.d/ubuntu.sources
-            cat > /etc/apt/sources.list.d/ubuntu-ports.sources <<"EOF"
-          Types: deb
-          URIs: http://ports.ubuntu.com/ubuntu-ports
-          Suites: noble noble-updates noble-security
-          Components: main universe restricted multiverse
-          Architectures: arm64
-          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
-          EOF
-            apt-get update -qq
-            apt-get install -y -qq --no-install-recommends $base \
-              gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu \
-              libc6:arm64 \
-              libasound2-dev:arm64 libfontconfig-dev:arm64 libgbm-dev:arm64 \
-              libwayland-dev:arm64 libx11-dev:arm64 libx11-xcb-dev:arm64 libxcursor-dev:arm64 \
-              libxi-dev:arm64 libxrender-dev:arm64 libxcb1-dev:arm64 libxkbcommon-dev:arm64 \
-              libxkbcommon-x11-dev:arm64 libegl-dev:arm64 libgl-dev:arm64 libglx-dev:arm64 \
-              libglib2.0-dev:arm64 libgtk-3-dev:arm64 libdbus-1-dev:arm64 libv4l-dev:arm64 \
-              libudev-dev:arm64 libpulse-dev:arm64 libpipewire-0.3-dev:arm64 \
-              dpkg rpm libfuse2
-          fi
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends $base \
+            libglib2.0-dev libgtk-3-dev libx11-dev libxcb1-dev libxcb-render0-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libwayland-dev \
+            libasound2-dev libpulse-dev libdbus-1-dev libv4l-dev libudev-dev \
+            libfontconfig-dev libfreetype-dev libssl-dev rpm libpipewire-0.3-dev \
+            libgbm-dev libfuse2
           curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.100.1
           . /root/.cargo/env
           rustup target add "$TARGET"
           export CARGO_TARGET_DIR=/src/target
-          case "$TARGET" in
-            aarch64*)
-              export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
-              export CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
-              export CXX_aarch64_unknown_linux_gnu=aarch64-linux-gnu-g++
-              export AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar
-              export PKG_CONFIG_ALLOW_CROSS=1
-              export PKG_CONFIG_LIBDIR=/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig
-              export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=lld -C link-arg=-B$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/gcc-ld"
-              ;;
-          esac
+          if [ "$ARCH" = "aarch64" ]; then
+            export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=lld -C link-arg=-B$(rustc --print sysroot)/lib/rustlib/aarch64-unknown-linux-gnu/bin/gcc-ld"
+          fi
           export APPIMAGE_EXTRACT_AND_RUN=1
           bash scripts/build-linux-package.sh "$TARGET"
           mv dist/linux/SHA256SUMS "dist/linux/SHA256SUMS-${ARCH}"

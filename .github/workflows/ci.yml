@@ -59,7 +59,7 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check advisories bans licenses sources
-          args: --locked
+          arguments: --all-features --locked
 
   secrets:
     name: secret scan
