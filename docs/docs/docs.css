@@ -1,4 +1,4 @@
-:root { scroll-padding-top: 4.5rem; }
+:root { scroll-padding-top: 4.5rem; scroll-behavior: auto; }
 
 main { padding: 1rem var(--side) 0; }
 h1 { font-size: clamp(2.25rem, 5 * var(--x), 3.5rem); }

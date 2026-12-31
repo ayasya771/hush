@@ -219,11 +219,12 @@ header a { padding-block: .65rem; font-size: .9375rem; text-decoration: none; wh
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.button, .button::before, .button path { transition: box-shadow .15s, transform .15s; }
 
-.door { grid-area: door; align-self: end; display: block; width: 100%; }
-.swing { transform-origin: 20px 0; animation: shut .9s .3s cubic-bezier(.5, 0, .2, 1) backwards; }
-@keyframes shut { from { transform: scaleX(.3); } }
+.door { grid-area: door; align-self: end; display: grid; width: 100%; perspective: 60rem; perspective-origin: 50% 90%; }
+.door > div { grid-area: 1 / 1; transform-origin: 50% 90%; }
+.door svg { display: block; width: 100%; }
+.swing { transform-origin: 20px 0; }
+.button, #lights, summary, a[download] { -webkit-tap-highlight-color: transparent; }
 
 section { padding: clamp(3.5rem, 7.5 * var(--x), 7rem) var(--side) 0; overflow-x: hidden; overflow-x: clip; }
 section > .lead { margin-top: 1rem; }
@@ -250,6 +251,7 @@ section > .lead { margin-top: 1rem; }
 .app-card b { color: inherit; }
 .app-numbers { padding: .875rem 0; border: 1px solid var(--app-border); border-radius: .625rem; background: var(--app-box); font: 500 .9375rem/1.5 var(--mono); text-align: center; }
 .app-match { display: flex; align-items: center; justify-content: center; gap: .5rem; height: 2.375rem; border: 1px solid var(--app-sage-border); border-radius: .5625rem; background: var(--app-sage); color: var(--app-sage-ink); font-size: .875rem; font-weight: 600; }
+.scene > span, .app-card { box-shadow: 0 .875rem 1.25rem -.625rem rgba(8, 28, 20, .5); }
 
 .verify { display: grid; align-items: center; gap: 1.75rem 0; margin-top: 2.5rem; }
 
@@ -364,19 +366,75 @@ footer p { font-size: 1rem; }
   header a:hover { text-decoration: underline; }
   #lights:hover { border-color: var(--ink); }
   .button:hover { box-shadow: -.375rem -.5rem 1.25rem var(--face), .375rem .875rem 1.5rem rgba(8, 28, 20, .4); }
-  .button:hover path:first-child { transform: translateY(1.5px); }
   .system a[download]:hover { background: var(--floor); }
   .system a.yours:hover { background: var(--lamp); }
 }
 
-.button:active { box-shadow: -.125rem -.125rem .5rem var(--face), .125rem .125rem .5rem rgba(8, 28, 20, .3); }
-.button:active::before { box-shadow: 0 0 0 transparent, inset 0 0 0 1px transparent, inset 0 .25rem .5rem rgba(0, 0, 0, .45); }
+@property --open { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
+@property --tx { syntax: "<angle>"; inherits: true; initial-value: 0deg; }
 
-@media (prefers-reduced-motion: reduce) {
-  .swing { animation: none; }
-  .button, .button::before, .button path { transition: none; }
-  .button:hover path:first-child { transform: none; }
+@media screen and (prefers-reduced-motion: no-preference) {
+  @view-transition { navigation: auto; }
+  :root { scroll-behavior: smooth; interpolate-size: allow-keywords; }
+  ::view-transition-old(root) { animation: .3s ease both recede; }
+  ::view-transition-new(root) { animation: .45s ease both approach; }
+  :root.switching::view-transition-old(root) { animation: none; mix-blend-mode: normal; }
+  :root.switching::view-transition-new(root) { animation: .7s ease-in both spread; mix-blend-mode: normal; }
+
+  a { transition: text-decoration-thickness .25s ease .05s; }
+  #lights, summary, .system a[download] { transition: transform .4s cubic-bezier(.3, 1.6, .5, 1), box-shadow .35s ease, background-color .35s ease, border-color .35s ease; }
+  .button, .button::before, .button path { transition: box-shadow .4s ease, transform .4s cubic-bezier(.3, 1.6, .5, 1); }
+  .button { animation: rise 1s .6s ease backwards; }
+
+  details::details-content { block-size: 0; overflow-y: clip; transition: block-size .5s ease, content-visibility .5s allow-discrete; }
+  details[open]::details-content { block-size: auto; }
+
+  .door { --tx: calc(var(--mx, 0) * 16deg); transition: --tx .5s ease-out; }
+  .door > div { transform: rotateY(var(--tx)); }
+  .door > .back { transform: rotateY(var(--tx)) translateZ(-2.5rem) scale(1.08); }
+  .door > .hinge { transform: rotateY(var(--tx)) translateZ(-1rem) scale(1.0167) translateX(-30%) rotateY(var(--open)) translateX(30%); transition: --open .7s cubic-bezier(.4, 0, .2, 1); animation: swung 1.3s .3s cubic-bezier(.5, 0, .2, 1) backwards; }
+
+  .corridor li:nth-child(1) { --from: 1.9; }
+  .corridor li:nth-child(2) { --wait: .2s; --from: .45; }
+  .corridor li:nth-child(3) { --wait: .4s; }
+  .corridor li:nth-child(4) { --wait: .6s; }
+  .swing { animation: shut 1.1s var(--wait, 0s) cubic-bezier(.5, 0, .2, 1) backwards; }
+  .scene > svg { transform-origin: 50% 100%; animation: near 1s var(--wait, 0s) ease backwards; }
+  .scene > span { animation: float .9s calc(var(--wait, 0s) + .4s) ease backwards; }
+  .gone { animation: trace 1.6s var(--wait, 0s) ease backwards; }
+  .app-card { animation: tip 1.1s .25s ease backwards; }
+  .street .lamp { animation: kindle 1s .35s ease backwards; }
+  .street .wire { animation: send 1.6s .6s ease backwards; }
+  .js :is(.corridor li, .verify, .street > div):not(.seen) * { animation-play-state: paused; }
+
+  @media (hover: hover) and (pointer: fine) {
+    .button:hover, #lights:hover, .system a[download]:hover { transform: translateY(-.1875rem); }
+    .button:hover path:first-child { transform: translateY(1.5px); }
+    .button:hover ~ .door > .hinge { --open: 32deg; }
+    .system a[download]:hover { box-shadow: 0 .75rem 1rem -.75rem rgba(8, 28, 20, .55); }
+  }
+
+  .button:active, .button.pressed, #lights:active, #lights.pressed, summary:active, summary.pressed, .system a[download]:active, .system a[download].pressed { transform: scale(.965); transition-duration: .09s; }
+  .button:active::before, .button.pressed::before { transition-duration: .09s; }
+  .button:active ~ .door > .hinge, .button.pressed ~ .door > .hinge { --open: 58deg; }
 }
+
+@keyframes rise { from { box-shadow: 0 0 0 transparent, 0 0 0 transparent; } }
+@keyframes swung { from { --open: 72deg; } }
+@keyframes shut { from { transform: scaleX(var(--from, .3)); } }
+@keyframes near { from { transform: scale(.8); } }
+@keyframes float { from { translate: 0 1.25rem; box-shadow: 0 0 0 0 transparent; } }
+@keyframes trace { from { stroke-dashoffset: 36; opacity: .15; } }
+@keyframes tip { from { transform: perspective(50rem) rotateX(22deg) translateY(1.5rem); box-shadow: 0 0 0 0 transparent; } }
+@keyframes kindle { from { opacity: .08; } }
+@keyframes send { from { stroke-dashoffset: 48; } }
+@keyframes recede { to { opacity: 0; transform: scale(.96); } }
+@keyframes approach { from { opacity: 0; transform: scale(1.04); } }
+@keyframes spread { from { clip-path: circle(0 at var(--px) var(--py)); } to { clip-path: circle(150vmax at var(--px) var(--py)); } }
+
+.button:active, .button.pressed { box-shadow: -.125rem -.125rem .5rem var(--face), .125rem .125rem .5rem rgba(8, 28, 20, .3); }
+.button:active::before, .button.pressed::before { box-shadow: 0 0 0 transparent, inset 0 0 0 1px transparent, inset 0 .25rem .5rem rgba(0, 0, 0, .45); }
+#lights:active, #lights.pressed, .system a[download]:active, .system a[download].pressed { box-shadow: inset 0 .1875rem .5rem rgba(0, 0, 0, .35); }
 
 @media print {
   .hall { --ink: #15261F; --soft: #3A4F45; color: var(--ink); }

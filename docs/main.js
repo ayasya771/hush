@@ -9,11 +9,22 @@ const show = () => {
   for (const meta of document.querySelectorAll('meta[name="theme-color"]')) meta.content = isOff() ? '#13261E' : '#DDE7DD';
 };
 
-lights.addEventListener('click', () => {
+const flip = () => {
   const off = !isOff();
   root.dataset.lights = off ? 'off' : 'on';
   try { localStorage.setItem('hush-theme', off ? 'dark' : 'light'); } catch {}
   show();
+};
+
+const still = matchMedia('(prefers-reduced-motion: reduce)');
+
+lights.addEventListener('click', () => {
+  if (still.matches || !document.startViewTransition) return flip();
+  const box = lights.getBoundingClientRect();
+  root.style.setProperty('--px', `${box.x + box.width / 2}px`);
+  root.style.setProperty('--py', `${box.y + box.height / 2}px`);
+  root.classList.add('switching');
+  document.startViewTransition(flip).finished.finally(() => root.classList.remove('switching'));
 });
 dark.addEventListener('change', show);
 show();
@@ -41,3 +52,31 @@ if (system === 'Android') {
     else if (family === 'windows' && bitness === '32' && !wow64) offer('windows-x86');
   });
 }
+
+addEventListener('click', event => {
+  const control = event.target.closest('.button, #lights, summary, a[download]');
+  if (!control || !event.isTrusted || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || still.matches) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (control.classList.contains('pressed')) return;
+  control.classList.add('pressed');
+  setTimeout(() => {
+    control.classList.remove('pressed');
+    control.click();
+  }, 250);
+}, true);
+
+const seen = new IntersectionObserver(entries => {
+  for (const { isIntersecting, target } of entries) {
+    if (!isIntersecting) continue;
+    target.classList.add('seen');
+    seen.unobserve(target);
+  }
+}, { threshold: .35 });
+for (const part of document.querySelectorAll('.corridor li, .verify, .street > div')) seen.observe(part);
+
+const hero = document.querySelector('.hero');
+hero?.addEventListener('pointermove', ({ pointerType, clientX }) => {
+  if (pointerType === 'mouse') hero.style.setProperty('--mx', (clientX / innerWidth - .5).toFixed(3));
+});
+hero?.addEventListener('pointerleave', () => hero.style.removeProperty('--mx'));
