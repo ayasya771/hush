@@ -501,7 +501,7 @@ fn film(
     stop: &AtomicBool,
 ) {
     let mut last_news = Instant::now();
-    let mut last_shown: Option<Instant> = None;
+    let mut pacer = crate::PicturePacer::new();
     let mut turn = screen_turn();
     let mut turn_read = Instant::now();
     while !stop.load(Ordering::Relaxed) && last_news.elapsed() < SILENCE_LIMIT {
@@ -522,15 +522,13 @@ fn film(
             continue;
         };
         let (long_side, short_side, fps) = wanted.lock().map(|g| *g).unwrap_or((640, 360, 30));
-        let pause = Duration::from_millis((1_000 / u64::from(fps.max(15))).saturating_sub(10));
-        if last_shown.is_some_and(|shown| now.duration_since(shown) < pause) {
+        if !pacer.accept(now, fps.max(15), false) {
             continue;
         }
         if let Some(frame) = camera.upright(&image, turn, long_side, short_side) {
             if let Ok(mut slot) = latest.lock() {
                 *slot = Some(frame);
             }
-            last_shown = Some(now);
             active.store(true, Ordering::Relaxed);
         }
     }

@@ -86,6 +86,9 @@ Protocol version 3.
 - The camera works in the Android app. The camera library hush uses has no Android support, so a phone never sent a picture. hush now opens the phone's front camera itself, turns the picture upright however the phone is held, and starts again when Android takes the camera away for a moment.
 - Someone who was muted with the camera off could not send video any more. The others reported everything as lost because nothing had arrived, and hush lowered the quality until it switched video off. Silence no longer counts as loss.
 - Video no longer breaks up when a device is busy. Finished frames used to be thrown away before they were sent, and the receiver skipped frames without asking for a full picture.
+- A busy phone no longer sends only half of its camera pictures. Before sending a picture, hush compared two different clocks, so when the work ran on a slower part of the processor it threw away every second picture.
+- After a lost picture, hush asks for a full one until it arrives. Before, a lost answer left the picture damaged for up to a few seconds.
+- Phones send each camera picture before they draw your own preview, and leave the sharpening to the camera.
 - Sound has less delay. It waited in up to three queues, together as long as 700 milliseconds. Now each voice has one short queue that grows only on a shaky connection, bridges small gaps, and catches up while the person is still talking.
 - Android plays and records with low delay, keeps Wi-Fi awake during a call, keeps the screen on, and carries on when headphones are plugged in or out.
 - Joining is fast and survives lost packets. Every step is repeated within a fraction of a second; before, a lost packet cost five seconds or the whole attempt. With a relay, a request could also go to a guest, who ignored it.

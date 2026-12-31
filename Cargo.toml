@@ -48,6 +48,9 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
+[profile.release.package.app-client-android]
+opt-level = 3
+
 [profile.release.package.core-dsp]
 opt-level = 3
 

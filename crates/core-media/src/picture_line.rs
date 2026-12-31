@@ -20,8 +20,7 @@ pub struct PictureLine {
     pieces: FrameReassembler,
     next: Option<u32>,
     newest: u32,
-    held: BTreeMap<u32, Vec<u8>>,
-    waiting_since: Option<Instant>,
+    held: BTreeMap<u32, (Instant, Vec<u8>)>,
     ready: Vec<(u32, Vec<u8>)>,
     requests: HashMap<(u32, u16), Request>,
 }
@@ -51,7 +50,6 @@ impl PictureLine {
             self.newest = 0;
             self.held.clear();
             self.requests.clear();
-            self.waiting_since = None;
         }
         self.newest = self.newest.max(frame_id);
     }
@@ -59,15 +57,11 @@ impl PictureLine {
     fn finish(&mut self, frame_id: u32, picture: Vec<u8>, now: Instant) {
         self.requests.retain(|&(id, _), _| id != frame_id);
         match self.next {
-            Some(next) if frame_id < next => return,
+            Some(next) if frame_id < next => {}
             Some(next) if frame_id > next && !is_h264_keyframe(&picture) => {
-                self.held.insert(frame_id, picture);
-                self.waiting_since.get_or_insert(now);
+                self.held.insert(frame_id, (now, picture));
             }
             _ => self.let_through(frame_id, picture),
-        }
-        if self.held.is_empty() {
-            self.waiting_since = None;
         }
     }
 
@@ -75,7 +69,7 @@ impl PictureLine {
         self.held.retain(|&id, _| id > frame_id);
         self.ready.push((frame_id, picture));
         let mut next = frame_id.wrapping_add(1);
-        while let Some(picture) = self.held.remove(&next) {
+        while let Some((_, picture)) = self.held.remove(&next) {
             self.ready.push((next, picture));
             next = next.wrapping_add(1);
         }
@@ -88,14 +82,18 @@ impl PictureLine {
             Some(time) if time <= NEAR => time + REORDER_ROOM,
             _ => REORDER_ROOM,
         };
-        let tired = self
-            .waiting_since
-            .is_some_and(|since| now.duration_since(since) >= patience);
-        if (tired || self.held.len() > MOST_HELD)
-            && let Some((frame_id, picture)) = self.held.pop_first()
+        while self.held.len() > MOST_HELD
+            || self
+                .held
+                .values()
+                .map(|&(since, _)| since)
+                .min()
+                .is_some_and(|since| now.duration_since(since) >= patience)
         {
+            let Some((frame_id, (_, picture))) = self.held.pop_first() else {
+                break;
+            };
             self.let_through(frame_id, picture);
-            self.waiting_since = (!self.held.is_empty()).then_some(now);
         }
         std::mem::take(&mut self.ready)
     }

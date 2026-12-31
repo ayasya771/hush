@@ -67,6 +67,7 @@ const LONGEST_DECODE_BACKLOG_MS: f32 = 160.0;
 const SHORTEST_PICTURE_GAP: Duration = Duration::from_millis(30);
 const MOST_REPEATED_FRAMES: usize = 5;
 const PICTURES_IN_FLIGHT: u32 = 12;
+const PACER_SLACK: Duration = Duration::from_millis(12);
 
 #[derive(Debug, Error)]
 pub enum MediaError {
@@ -1996,16 +1997,21 @@ impl H264VideoDecoder {
     }
 
     pub fn decode_au(&mut self, access_unit: &[u8]) -> Option<YuvI420Frame> {
-        match self.dec.decode(access_unit) {
-            Ok(Some(f)) => Some(YuvI420Frame {
-                width: f.width,
-                height: f.height,
-                y: f.y,
-                u: f.u,
-                v: f.v,
-            }),
-            _ => None,
-        }
+        self.try_decode(access_unit).ok().flatten()
+    }
+
+    fn try_decode(&mut self, access_unit: &[u8]) -> Result<Option<YuvI420Frame>, MediaError> {
+        let picture = self
+            .dec
+            .decode(access_unit)
+            .map_err(|_| MediaError::H264Failure)?;
+        Ok(picture.map(|f| YuvI420Frame {
+            width: f.width,
+            height: f.height,
+            y: f.y,
+            u: f.u,
+            v: f.v,
+        }))
     }
 }
 
@@ -2040,6 +2046,36 @@ pub fn yuv_i420_to_rgba(frame: &YuvI420Frame) -> Vec<u8> {
     let mut rgba = vec![255u8; frame.width * frame.height * 4];
     yuv_i420_to_rgba_into(frame, &mut rgba);
     rgba
+}
+
+pub(crate) struct PicturePacer {
+    due: Option<Instant>,
+}
+
+impl PicturePacer {
+    pub(crate) const fn new() -> Self {
+        Self { due: None }
+    }
+
+    pub(crate) fn accept(&mut self, now: Instant, fps: u8, forced: bool) -> bool {
+        let period = Duration::from_micros(100_000_000 / (u64::from(fps.max(1)) * 105));
+        let slack = (period / 3).min(PACER_SLACK);
+        if !forced && self.due.is_some_and(|due| now + slack < due) {
+            return false;
+        }
+        self.due = Some(match self.due {
+            Some(due) if !forced && due + period >= now => due + period,
+            _ => now + period,
+        });
+        true
+    }
+}
+
+const fn picture_effort(thermal: ThermalTier) -> ThermalTier {
+    match thermal {
+        ThermalTier::Nominal if cfg!(target_os = "android") => ThermalTier::WarmOrLowBattery,
+        other => other,
+    }
 }
 
 type DecodedFramesMap = HashMap<u16, (u32, bool, DecodedRgbaFrame)>;
@@ -2094,7 +2130,7 @@ impl VideoEncodeWorker {
             let mut enhancer = LocalCameraEnhancer::new();
             let mut frame_id = 0u32;
             let mut ema_ms = 6.0f32;
-            let mut last_encoded = Instant::now() - Duration::from_secs(1);
+            let mut pacer = PicturePacer::new();
 
             loop {
                 let job = {
@@ -2119,40 +2155,20 @@ impl VideoEncodeWorker {
 
                 let started = Instant::now();
                 if job.enhance {
-                    let _ = enhancer.process_in_place(&mut job.frame, 100, job.thermal);
+                    let effort = picture_effort(job.thermal);
+                    let _ = enhancer.process_in_place(&mut job.frame, 100, effort);
                 }
 
                 if gen_bg.load(Ordering::Acquire) != job.gen_id {
                     continue;
                 }
 
-                let rgba = yuv_i420_to_rgba(&job.frame);
-                if gen_bg.load(Ordering::Acquire) == job.gen_id
-                    && let Ok(mut prev) = preview_bg.lock()
-                {
-                    *prev = Some((
-                        job.gen_id,
-                        DecodedRgbaFrame {
-                            width: job.frame.width,
-                            height: job.frame.height,
-                            rgba,
-                        },
-                    ));
-                }
-
                 let unsent = out_bg.lock().map_or(0, |q| q.len());
-                if job.should_encode
+                let encode_now = job.should_encode
                     && unsent < MOST_UNSENT_FRAMES
-                    && gen_bg.load(Ordering::Acquire) == job.gen_id
-                {
-                    let encode_interval = Duration::from_millis(
-                        (1000 / job.profile.fps.max(1) as u64).saturating_sub(6),
-                    );
-                    let need_kf = kf_bg.load(Ordering::Acquire);
-                    if !need_kf && started.duration_since(last_encoded) < encode_interval {
-                        continue;
-                    }
-
+                    && pacer.accept(started, job.profile.fps, kf_bg.load(Ordering::Acquire));
+                let shown = if encode_now {
+                    let shown = job.frame.clone();
                     let mut effective_profile = job.profile;
                     effective_profile.width = job.frame.width;
                     effective_profile.height = job.frame.height;
@@ -2162,7 +2178,6 @@ impl VideoEncodeWorker {
                     }
                     let enc_start = Instant::now();
                     let au = encoder.encode_frame(job.frame);
-                    last_encoded = enc_start;
                     if !au.is_empty() && gen_bg.load(Ordering::Acquire) == job.gen_id {
                         frame_id = frame_id.wrapping_add(1);
                         let chunks = chunk_compressed_frame(frame_id, &au);
@@ -2181,6 +2196,22 @@ impl VideoEncodeWorker {
                     let elapsed_ms = enc_start.elapsed().as_secs_f32() * 1000.0;
                     ema_ms = ema_ms * 0.85 + elapsed_ms * 0.15;
                     ema_bg.store((ema_ms * 10.0) as u32, Ordering::Relaxed);
+                    shown
+                } else {
+                    job.frame
+                };
+                let rgba = yuv_i420_to_rgba(&shown);
+                if gen_bg.load(Ordering::Acquire) == job.gen_id
+                    && let Ok(mut prev) = preview_bg.lock()
+                {
+                    *prev = Some((
+                        job.gen_id,
+                        DecodedRgbaFrame {
+                            width: shown.width,
+                            height: shown.height,
+                            rgba,
+                        },
+                    ));
                 }
             }
         });
@@ -2308,6 +2339,7 @@ struct DecodeQueue {
     pending: VecDeque<PendingDecode>,
     peer_gens: HashMap<u16, u32>,
     last_frame: HashMap<u16, u32>,
+    broken: HashSet<u16>,
     remove_peers: Vec<u16>,
     stop: bool,
 }
@@ -2331,6 +2363,7 @@ impl VideoDecodeWorker {
                 pending: VecDeque::with_capacity(8),
                 peer_gens: HashMap::new(),
                 last_frame: HashMap::new(),
+                broken: HashSet::new(),
                 remove_peers: Vec::new(),
                 stop: false,
             }),
@@ -2392,7 +2425,17 @@ impl VideoDecodeWorker {
                     let started = Instant::now();
                     let decoded = decoders
                         .get_mut(&peer_id)
-                        .and_then(|(_, dec)| dec.decode_au(&au));
+                        .map_or(Ok(None), |(_, dec)| dec.try_decode(&au));
+                    if decoded.is_err()
+                        && let Ok(mut guard) = q_bg.0.lock()
+                        && !guard
+                            .pending
+                            .iter()
+                            .any(|p| p.peer_id == peer_id && p.is_keyframe)
+                    {
+                        guard.broken.insert(peer_id);
+                    }
+                    let decoded = decoded.ok().flatten();
                     decode_ms = decode_ms * 0.9 + started.elapsed().as_secs_f32() * 1000.0 * 0.1;
                     decode_ms_bg.store((decode_ms * 10.0) as u32, Ordering::Relaxed);
                     let newer_waits = q_bg
@@ -2441,7 +2484,7 @@ impl VideoDecodeWorker {
     pub fn submit(&self, peer_id: u16, stream_tier: u8, frame_id: u32, au: Vec<u8>) -> bool {
         let is_kf = is_h264_keyframe(&au);
         let (lock, cvar) = &*self.queue;
-        let mut gap = false;
+        let mut broken = false;
         if let Ok(mut guard) = lock.lock() {
             let gen_id = *guard.peer_gens.entry(peer_id).or_insert(0);
             if !is_kf {
@@ -2451,7 +2494,7 @@ impl VideoDecodeWorker {
                 if frame_id <= last && last - frame_id <= 8 {
                     return false;
                 } else if frame_id > last.saturating_add(1) {
-                    gap = true;
+                    guard.broken.insert(peer_id);
                 }
             }
             let backlog = guard
@@ -2464,12 +2507,14 @@ impl VideoDecodeWorker {
                 || backlog as f32 * decode_ms > LONGEST_DECODE_BACKLOG_MS;
             if is_kf {
                 guard.pending.retain(|p| p.peer_id != peer_id);
+                guard.broken.remove(&peer_id);
             } else if too_far_behind {
                 guard
                     .pending
                     .retain(|p| p.peer_id != peer_id || p.is_keyframe);
-                gap = true;
+                guard.broken.insert(peer_id);
             }
+            broken = guard.broken.contains(&peer_id);
             guard.pending.push_back(PendingDecode {
                 peer_id,
                 gen_id,
@@ -2480,7 +2525,7 @@ impl VideoDecodeWorker {
             guard.last_frame.insert(peer_id, frame_id);
             cvar.notify_one();
         }
-        gap
+        broken
     }
 
     pub fn remove_peer(&self, peer_id: u16) {
@@ -2494,6 +2539,7 @@ impl VideoDecodeWorker {
                 .wrapping_add(1);
             guard.peer_gens.insert(peer_id, next);
             guard.last_frame.remove(&peer_id);
+            guard.broken.remove(&peer_id);
             guard.pending.retain(|p| p.peer_id != peer_id);
             guard.remove_peers.push(peer_id);
             cvar.notify_one();
@@ -2817,6 +2863,31 @@ mod tests {
     }
 
     #[test]
+    fn the_pacer_keeps_every_picture_it_should() {
+        let begin = Instant::now();
+        let shake = [0, 4, 1, 5, 2, 0, 3];
+        let kept = |fps: u8| {
+            let mut pacer = PicturePacer::new();
+            (0..300u64)
+                .filter(|&n| {
+                    let at = n * 33_333 + shake[n as usize % shake.len()] * 1_000;
+                    pacer.accept(begin + Duration::from_micros(at), fps, false)
+                })
+                .count()
+        };
+        assert_eq!(kept(30), 300);
+        assert!((195..=212).contains(&kept(20)), "{}", kept(20));
+        assert!((148..=160).contains(&kept(15)), "{}", kept(15));
+
+        let mut pacer = PicturePacer::new();
+        assert!(pacer.accept(begin, 15, false));
+        assert!(!pacer.accept(begin + Duration::from_millis(33), 15, false));
+        assert!(pacer.accept(begin + Duration::from_millis(34), 15, true));
+        assert!(pacer.accept(begin + Duration::from_secs(2), 15, false));
+        assert!(!pacer.accept(begin + Duration::from_millis(2_020), 15, false));
+    }
+
+    #[test]
     fn a_missing_frame_and_an_overload_ask_for_a_full_picture() {
         let mut encoder = H264VideoEncoder::new(small_profile()).unwrap();
         let coded: Vec<Vec<u8>> = (0..60)
@@ -2828,6 +2899,9 @@ mod tests {
         assert!(!worker.submit(5, 1, 1, coded[0].clone()));
         assert!(!worker.submit(5, 1, 2, coded[1].clone()));
         assert!(worker.submit(5, 1, 4, coded[3].clone()));
+        assert!(worker.submit(5, 1, 5, coded[4].clone()));
+        assert!(!worker.submit(5, 1, 6, coded[0].clone()));
+        assert!(!worker.submit(5, 1, 7, coded[1].clone()));
 
         worker.decode_ms_x10.store(1_000, Ordering::Relaxed);
         let mut asked = false;
