@@ -108,18 +108,21 @@ phones can only call people on the same local network.
 3. Hush joins as soon as the sixth character is entered.
 
 That is it. Once someone has joined, the code changes every time a person joins
-or leaves, and every ten minutes, and the old code stops working. To bring in
-the next person, send them the code hush shows at that moment. New people can
-join only while the person who started the call is still in it.
+or leaves, and every ten minutes. To bring in the next person, send them the code
+hush shows at that moment.
 
 ### Leave a call
 
 Press **Leave**. The call closes for you and the people stay connected. When
 everyone leaves, the call is gone.
 
-The person who started the call should be the last to leave. Without a relay,
-they also pass the others' sound and picture along, so a group call breaks up
-when they go.
+To come back while the call is still going, type its code again. On the device
+you left with, any code you saw in that call works until you close hush. On
+another device, the code that was showing when you left works for five minutes.
+
+If the person who started the call leaves, someone who stays takes over letting
+people in. Without a relay, that first person also passes the others' sound and
+picture along, so a call with three or more people breaks up when they go.
 
 ### Window size
 

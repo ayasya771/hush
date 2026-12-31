@@ -34,6 +34,8 @@ Protocol version 3.
 - Screenshots and screen recordings of the hush window are blocked on Windows 10 (2004 or later) and Android. The lobby carries no capture notice; a screenshot or screen-recording attempt during a meeting shows a separate short warning for that action while the call stays connected.
 - A mobile permission request that asks the operating system for camera and
   microphone access while the application is in use.
+- You can come back to a call you left by typing its code again. On the same device every code you saw in that call works until hush is closed; on another device the code that was showing when you left works for five minutes, with three wrong tries at most.
+- When the person who started a call leaves, someone who stays takes over letting people in. Until now nobody could join any more, not even the person who had started it.
 
 ### Changed
 
@@ -81,6 +83,19 @@ Protocol version 3.
 - hush no longer closes in the middle of a call when the connection gets slow. The speech encoder was asked for repeat data that hush never used, and stopped the app when the quality changed.
 - On Linux, sharing a screen no longer sends the microphone. The switch for the screen's sound recorded the microphone there, even while it was muted. hush can share that sound on Windows only, so the switch is now shown only there.
 - The icon on the Leave button is white and can be seen in both themes.
+- The camera works in the Android app. The camera library hush uses has no Android support, so a phone never sent a picture. hush now opens the phone's front camera itself, turns the picture upright however the phone is held, and starts again when Android takes the camera away for a moment.
+- Someone who was muted with the camera off could not send video any more. The others reported everything as lost because nothing had arrived, and hush lowered the quality until it switched video off. Silence no longer counts as loss.
+- Video no longer breaks up when a device is busy. Finished frames used to be thrown away before they were sent, and the receiver skipped frames without asking for a full picture.
+- Sound has less delay. It waited in up to three queues, together as long as 700 milliseconds. Now each voice has one short queue that grows only on a shaky connection, bridges small gaps, and catches up while the person is still talking.
+- Android plays and records with low delay, keeps Wi-Fi awake during a call, keeps the screen on, and carries on when headphones are plugged in or out.
+- Joining is fast and survives lost packets. Every step is repeated within a fraction of a second; before, a lost packet cost five seconds or the whole attempt. With a relay, a request could also go to a guest, who ignored it.
+- Closing the window or going back on a phone says goodbye like the Leave button does. The others kept a frozen picture for ten seconds.
+- Joining, leaving, and switching the camera no longer freeze the window while the camera and sound devices open or close.
+- Lost packets are repaired instead of heard and seen. Every voice packet repeats the moment before it, up to five on a bad line, and every picture brings spare pieces from which missing ones are rebuilt; on short distances a missing piece is also sent again. Pictures leave evenly instead of in one burst. On a line that loses 5 percent, speech that is missing falls from 3 percent to 0.3 and broken pictures from 15 percent to 0.1.
+- A line that always loses a little no longer pushes the quality down until only sound is left.
+- Sharing a screen takes about a quarter less time per picture at 1280 by 720 and less than half the time at smaller sizes, and it no longer jumps between two sizes.
+- In a call of three or more without a relay, every device sent each packet once per person to the one who passes it along, who then passed on every copy. Each packet now goes out once.
+- A person in a call of three or more who missed one key update could not hear or see anything any more. The update is now sent again.
 - The app lobby claim now reads "No accounts · No history" to match the documented threat model.
 
 ### Removed

@@ -532,6 +532,11 @@ pub struct AudioCodecProfile {
 impl AudioCodecProfile {
     pub fn select(available_kbps: u32, loss_bps: u16) -> Self {
         let red = |threshold: u16, frames: u8| u8::from(loss_bps >= threshold) * frames;
+        let repeats = |always: u8, some: u8, many: u8| match loss_bps {
+            0..30 => always,
+            30..300 => some,
+            _ => many,
+        };
         let (bitrate_bps, frames_per_packet, frame_ms, dtx, red_frames, label): (
             u32,
             u8,
@@ -541,10 +546,11 @@ impl AudioCodecProfile {
             &'static str,
         ) = match available_kbps {
             0..40 => (6_000, 4, 80, true, red(500, 1), "2G GPRS"),
-            40..95 => (9_500, 3, 60, true, red(500, 3).max(red(150, 2)), "2G EDGE"),
-            95..180 => (14_000, 2, 40, true, red(500, 2).max(red(200, 1)), "Weak 3G"),
-            180..420 => (20_000, 2, 40, true, red(400, 1), "3G"),
-            _ => (32_000, 1, 20, false, red(500, 1), "HD"),
+            40..95 => (9_500, 3, 60, true, red(100, 3), "2G EDGE"),
+            95..180 => (14_000, 2, 40, true, repeats(0, 2, 4), "Weak 3G"),
+            180..420 => (20_000, 2, 40, true, repeats(2, 4, 4), "3G"),
+            420..900 => (32_000, 1, 20, false, repeats(1, 3, 5), "HD"),
+            _ => (32_000, 1, 20, false, repeats(1, 5, 5), "HD"),
         };
         Self {
             bitrate_bps,

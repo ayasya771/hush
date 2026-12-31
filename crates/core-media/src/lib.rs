@@ -1,3 +1,15 @@
+#[cfg(target_os = "android")]
+mod phone_camera;
+#[cfg(target_os = "android")]
+mod phone_sound;
+pub mod picture_line;
+mod playout;
+pub mod repair;
+#[cfg(any(target_os = "android", test))]
+mod upright;
+
+pub use playout::VoicePlayout;
+
 use core_dsp::{
     AudioCodecProfile, FRAME_20MS_SAMPLES, LocalCameraEnhancer, SAMPLE_RATE_HZ, ThermalTier,
     VoiceEnhancer, YuvI420Frame,
@@ -10,16 +22,51 @@ use rusty_h264::{Decoder as H264Decoder, Encoder as H264Encoder, EncoderConfig, 
 use rusty_opus::{Application, OpusDecoder, OpusEncoder, SignalType};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use xcap::{Monitor, Window};
 
 pub const VOICE_FRAME_SAMPLES: usize = FRAME_20MS_SAMPLES;
-pub const MAX_UDP_CHUNK_PAYLOAD: usize = 1_320;
+pub const MAX_UDP_CHUNK_PAYLOAD: usize = 1_120;
 pub const VIDEO_CHUNK_HEADER_LEN: usize = 8;
 pub const VOICE_BUNDLE_TIER: u8 = 10;
+
+static CLOSING_CAMERA: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+static CLOSING_SOUND: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+static SCREEN_TURN: OnceLock<fn() -> u16> = OnceLock::new();
+
+pub fn set_screen_turn_source(source: fn() -> u16) {
+    let _ = SCREEN_TURN.set(source);
+}
+
+#[cfg(target_os = "android")]
+fn screen_turn() -> u16 {
+    SCREEN_TURN.get().map_or(0, |source| source())
+}
+
+fn wait_until_closed(closing: &Mutex<Option<JoinHandle<()>>>) -> impl FnOnce() + Send + 'static {
+    let previous = closing.lock().ok().and_then(|mut last| last.take());
+    move || {
+        if let Some(previous) = previous {
+            let _ = previous.join();
+        }
+    }
+}
+
+fn close_in_background(closing: &Mutex<Option<JoinHandle<()>>>, handle: Option<JoinHandle<()>>) {
+    if let Ok(mut last) = closing.lock() {
+        *last = handle;
+    }
+}
+
+const MOST_UNSENT_FRAMES: usize = 2;
+const MOST_PENDING_DECODES: usize = 24;
+const LONGEST_DECODE_BACKLOG_MS: f32 = 160.0;
+const SHORTEST_PICTURE_GAP: Duration = Duration::from_millis(30);
+const MOST_REPEATED_FRAMES: usize = 5;
+const PICTURES_IN_FLIGHT: u32 = 12;
 
 #[derive(Debug, Error)]
 pub enum MediaError {
@@ -173,11 +220,11 @@ impl VideoProfile {
     }
 
     pub fn screen_high() -> Self {
-        Self::preset(5, 1280, 720, 12, 2_400_000, false)
+        Self::preset(5, 1280, 720, 12, 2_400_000, true)
     }
 
     pub fn screen_compact() -> Self {
-        Self::preset(4, 960, 544, 10, 1_400_000, false)
+        Self::preset(4, 960, 544, 10, 1_400_000, true)
     }
 
     pub fn select(participant_count: usize, available_kbps: u32, ema_encode_ms: f32) -> Self {
@@ -233,6 +280,21 @@ impl VideoProfile {
             Self::screen_compact()
         } else {
             Self::screen_high()
+        }
+    }
+
+    pub fn select_screen_with_hysteresis(
+        current: Self,
+        participant_count: usize,
+        available_kbps: u32,
+        ema_encode_ms: f32,
+    ) -> Self {
+        let next = Self::select_screen(participant_count, available_kbps, ema_encode_ms);
+        let growing = next.tier > current.tier;
+        if growing && (available_kbps < 1_200 || ema_encode_ms > 22.0) {
+            current
+        } else {
+            next
         }
     }
 }
@@ -452,9 +514,9 @@ impl VoicePacketBundler {
         let base_idx = self.pending[0].0;
         let primary_count = self.pending.len().min(5) as u8;
 
-        let mut red_to_send: [&[u8]; 3] = [&[]; 3];
+        let mut red_to_send: [&[u8]; MOST_REPEATED_FRAMES] = [&[]; MOST_REPEATED_FRAMES];
         let mut red_count = 0usize;
-        let want_red = self.profile.red_frames.min(3) as u32;
+        let want_red = u32::from(self.profile.red_frames).min(MOST_REPEATED_FRAMES as u32);
         if want_red > 0 {
             for offset in (1..=want_red).rev() {
                 let target_idx = base_idx.wrapping_sub(offset);
@@ -562,8 +624,13 @@ impl VoicePacketUnpacker {
 
         if primary_count == 0 {
             self.stats.dtx_keepalives += 1;
-            self.next_play_idx = Some(base_idx.wrapping_add(1));
-            self.pending.retain(|&k, _| k > base_idx);
+            let overtaken = self
+                .next_play_idx
+                .is_some_and(|next| base_idx < next && next - base_idx <= 18);
+            if !overtaken {
+                self.next_play_idx = Some(base_idx.wrapping_add(1));
+                self.pending.retain(|&k, _| k > base_idx);
+            }
             return;
         }
 
@@ -610,6 +677,12 @@ impl VoicePacketUnpacker {
             if let Some((oldest, _)) = self.pending.pop_first() {
                 self.next_play_idx = Some(oldest.wrapping_add(1));
             }
+        }
+    }
+
+    pub fn skip_missing(&mut self, most: u32) {
+        if let (Some(next), Some(&first)) = (self.next_play_idx, self.pending.keys().next()) {
+            self.next_play_idx = Some(next + first.saturating_sub(next).min(most));
         }
     }
 
@@ -690,29 +763,31 @@ struct OutputResampler {
     curr: f32,
     next: f32,
     primed: bool,
-    prime_frames: Arc<AtomicUsize>,
+    ran_empty: Arc<AtomicUsize>,
 }
 
 impl OutputResampler {
-    fn new(in_rate: u32, out_rate: u32, prime_frames: Arc<AtomicUsize>) -> Self {
+    fn new(in_rate: u32, out_rate: u32, ran_empty: Arc<AtomicUsize>) -> Self {
         Self {
             ratio: in_rate as f64 / out_rate.max(1) as f64,
             phase: 0.0,
             curr: 0.0,
             next: 0.0,
             primed: false,
-            prime_frames,
+            ran_empty,
         }
     }
 
+    fn run_empty(&mut self) {
+        self.primed = false;
+        self.curr = 0.0;
+        self.next = 0.0;
+        self.ran_empty.fetch_add(1, Ordering::Relaxed);
+    }
+
     fn next_sample(&mut self, rx: &mut ringbuf::HeapCons<f32>) -> f32 {
-        let prime = self.prime_frames.load(Ordering::Relaxed).clamp(1, 7);
-        let max_frames = (prime * 3).clamp(4, 18);
-        while rx.occupied_len() > VOICE_FRAME_SAMPLES * max_frames {
-            rx.skip(VOICE_FRAME_SAMPLES);
-        }
         if !self.primed {
-            if rx.occupied_len() < VOICE_FRAME_SAMPLES * prime {
+            if rx.occupied_len() < VOICE_FRAME_SAMPLES {
                 return 0.0;
             }
             self.primed = true;
@@ -727,8 +802,7 @@ impl OutputResampler {
                     return s;
                 }
                 None => {
-                    self.primed = false;
-                    self.curr = 0.0;
+                    self.run_empty();
                     return 0.0;
                 }
             }
@@ -742,9 +816,7 @@ impl OutputResampler {
             match rx.try_pop() {
                 Some(s) => self.next = s,
                 None => {
-                    self.primed = false;
-                    self.curr = 0.0;
-                    self.next = 0.0;
+                    self.run_empty();
                     break;
                 }
             }
@@ -794,6 +866,23 @@ where
     .ok()
 }
 
+#[cfg(target_os = "linux")]
+fn shortest_buffer(
+    cfg: &cpal::SupportedStreamConfig,
+    opens: impl Fn(&StreamConfig) -> bool,
+) -> cpal::BufferSize {
+    let fifty_ms = cfg.sample_rate().0 / 20;
+    [fifty_ms, 2_048]
+        .map(cpal::BufferSize::Fixed)
+        .into_iter()
+        .find(|&buffer_size| {
+            let mut trial: StreamConfig = cfg.clone().into();
+            trial.buffer_size = buffer_size;
+            opens(&trial)
+        })
+        .unwrap_or(cpal::BufferSize::Default)
+}
+
 fn open_input(
     dev: &cpal::Device,
     cfg: cpal::SupportedStreamConfig,
@@ -804,7 +893,17 @@ fn open_input(
     let channels = cfg.channels().max(1) as usize;
     let resampler = InputResampler::new(cfg.sample_rate().0, SAMPLE_RATE_HZ);
     let format = cfg.sample_format();
-    let stream_cfg: StreamConfig = cfg.into();
+    #[cfg(target_os = "linux")]
+    let buffer_size = shortest_buffer(&cfg, |trial| {
+        dev.build_input_stream_raw(trial, format, |_, _| {}, |_| {}, None)
+            .is_ok()
+    });
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut stream_cfg: StreamConfig = cfg.into();
+    #[cfg(target_os = "linux")]
+    {
+        stream_cfg.buffer_size = buffer_size;
+    }
     let state = InputState {
         muted,
         gain,
@@ -826,11 +925,13 @@ fn open_input(
     }
 }
 
+#[cfg(not(target_os = "android"))]
 struct OutputState {
     resampler: OutputResampler,
     rx: ringbuf::HeapCons<f32>,
 }
 
+#[cfg(not(target_os = "android"))]
 fn output_stream<T, F>(
     dev: &cpal::Device,
     cfg: &StreamConfig,
@@ -860,16 +961,27 @@ where
     .ok()
 }
 
+#[cfg(not(target_os = "android"))]
 fn open_output(
     dev: &cpal::Device,
     cfg: cpal::SupportedStreamConfig,
-    prime_frames: Arc<AtomicUsize>,
+    ran_empty: Arc<AtomicUsize>,
     rx: ringbuf::HeapCons<f32>,
 ) -> Option<Stream> {
     let channels = cfg.channels().max(1) as usize;
-    let resampler = OutputResampler::new(SAMPLE_RATE_HZ, cfg.sample_rate().0, prime_frames);
+    let resampler = OutputResampler::new(SAMPLE_RATE_HZ, cfg.sample_rate().0, ran_empty);
     let format = cfg.sample_format();
-    let stream_cfg: StreamConfig = cfg.into();
+    #[cfg(target_os = "linux")]
+    let buffer_size = shortest_buffer(&cfg, |trial| {
+        dev.build_output_stream_raw(trial, format, |_, _| {}, |_| {}, None)
+            .is_ok()
+    });
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut stream_cfg: StreamConfig = cfg.into();
+    #[cfg(target_os = "linux")]
+    {
+        stream_cfg.buffer_size = buffer_size;
+    }
     let state = OutputState { resampler, rx };
     match format {
         SampleFormat::F32 => output_stream(dev, &stream_cfg, channels, state, |s: f32| s),
@@ -895,59 +1007,121 @@ fn pop_voice_frame(rx: &mut ringbuf::HeapCons<f32>) -> Option<[f32; VOICE_FRAME_
     Some(frame)
 }
 
+struct SpeakerLead {
+    frames: usize,
+    seen_empty: usize,
+    calm_since: Instant,
+}
+
+impl SpeakerLead {
+    const SMALLEST: usize = 2;
+    const LARGEST: usize = 6;
+    const CALM: Duration = Duration::from_secs(20);
+
+    fn new(now: Instant) -> Self {
+        Self {
+            frames: Self::SMALLEST,
+            seen_empty: 0,
+            calm_since: now,
+        }
+    }
+
+    fn update(&mut self, ran_empty: usize, now: Instant) -> usize {
+        if ran_empty != self.seen_empty {
+            self.seen_empty = ran_empty;
+            self.calm_since = now;
+            self.frames = (self.frames + 1).min(Self::LARGEST);
+        } else if now.duration_since(self.calm_since) >= Self::CALM {
+            self.calm_since = now;
+            self.frames = (self.frames - 1).max(Self::SMALLEST);
+        }
+        self.frames
+    }
+}
+
+#[cfg(target_os = "android")]
+use phone_sound::run as run_sound_devices;
+
+#[cfg(not(target_os = "android"))]
+fn run_sound_devices(
+    muted: Arc<AtomicBool>,
+    ran_empty: Arc<AtomicUsize>,
+    mic_tx: ringbuf::HeapProd<f32>,
+    spk_rx: ringbuf::HeapCons<f32>,
+    until_dropped: &mpsc::Receiver<()>,
+) {
+    let host = cpal::default_host();
+    let out_stream = host.default_output_device().and_then(|dev| {
+        let cfg = dev.default_output_config().ok()?;
+        open_output(&dev, cfg, ran_empty, spk_rx)
+    });
+    if let Some(ref s) = out_stream {
+        let _ = s.play();
+    }
+    let in_stream = host.default_input_device().and_then(|dev| {
+        let cfg = dev.default_input_config().ok()?;
+        open_input(&dev, cfg, Some(muted), 1.0, mic_tx)
+    });
+    if let Some(ref s) = in_stream {
+        let _ = s.play();
+    }
+    let _ = until_dropped.recv();
+}
+
 pub struct LockFreeAudioEngine {
-    _in_stream: Option<Stream>,
-    _out_stream: Option<Stream>,
     mic_rx: Option<ringbuf::HeapCons<f32>>,
     spk_tx: Option<ringbuf::HeapProd<f32>>,
-    prime_frames: Arc<AtomicUsize>,
+    ran_empty: Arc<AtomicUsize>,
+    lead: SpeakerLead,
+    shaky_network: AtomicBool,
+    keep_open: Option<mpsc::Sender<()>>,
+    handle: Option<JoinHandle<()>>,
     pub muted: Arc<AtomicBool>,
 }
 
 impl LockFreeAudioEngine {
     pub fn start(muted: Arc<AtomicBool>) -> Self {
-        let host = cpal::default_host();
         let (mic_tx, mic_rx) = HeapRb::<f32>::new(VOICE_FRAME_SAMPLES * 24).split();
         let (spk_tx, spk_rx) = HeapRb::<f32>::new(VOICE_FRAME_SAMPLES * 24).split();
-        let prime_frames = Arc::new(AtomicUsize::new(1));
+        let ran_empty = Arc::new(AtomicUsize::new(0));
+        let (keep_open, until_dropped) = mpsc::channel();
 
-        let in_stream = host.default_input_device().and_then(|dev| {
-            let cfg = dev.default_input_config().ok()?;
-            open_input(&dev, cfg, Some(Arc::clone(&muted)), 1.0, mic_tx)
+        let previous_closed = wait_until_closed(&CLOSING_SOUND);
+        let muted_bg = Arc::clone(&muted);
+        let empty_bg = Arc::clone(&ran_empty);
+        let handle = thread::spawn(move || {
+            previous_closed();
+            run_sound_devices(muted_bg, empty_bg, mic_tx, spk_rx, &until_dropped);
         });
-        if let Some(ref s) = in_stream {
-            let _ = s.play();
-        }
-
-        let out_stream = host.default_output_device().and_then(|dev| {
-            let cfg = dev.default_output_config().ok()?;
-            open_output(&dev, cfg, Arc::clone(&prime_frames), spk_rx)
-        });
-        if let Some(ref s) = out_stream {
-            let _ = s.play();
-        }
 
         Self {
-            _in_stream: in_stream,
-            _out_stream: out_stream,
             mic_rx: Some(mic_rx),
             spk_tx: Some(spk_tx),
-            prime_frames,
+            ran_empty,
+            lead: SpeakerLead::new(Instant::now()),
+            shaky_network: AtomicBool::new(false),
+            keep_open: Some(keep_open),
+            handle: Some(handle),
             muted,
         }
     }
 
     pub fn set_network_jitter_ms(&self, jitter_ms: u16) {
-        let target = if jitter_ms < 25 {
-            1
-        } else if jitter_ms < 70 {
-            3
-        } else if jitter_ms < 140 {
-            5
-        } else {
-            7
+        self.shaky_network.store(jitter_ms >= 70, Ordering::Relaxed);
+    }
+
+    pub fn wanted_playback_frames(&mut self, now: Instant) -> usize {
+        let Some(tx) = self.spk_tx.as_ref() else {
+            return 0;
         };
-        self.prime_frames.store(target, Ordering::Relaxed);
+        let extra = usize::from(self.shaky_network.load(Ordering::Relaxed));
+        let lead = self
+            .lead
+            .update(self.ran_empty.load(Ordering::Relaxed), now)
+            + extra;
+        (lead * VOICE_FRAME_SAMPLES)
+            .saturating_sub(tx.occupied_len())
+            .div_ceil(VOICE_FRAME_SAMPLES)
     }
 
     pub fn pop_20ms_capture(&mut self) -> Option<[f32; VOICE_FRAME_SAMPLES]> {
@@ -964,6 +1138,13 @@ impl LockFreeAudioEngine {
                 let _ = tx.try_push(s.clamp(-1.0, 1.0));
             }
         }
+    }
+}
+
+impl Drop for LockFreeAudioEngine {
+    fn drop(&mut self) {
+        self.keep_open = None;
+        close_in_background(&CLOSING_SOUND, self.handle.take());
     }
 }
 
@@ -1005,6 +1186,111 @@ impl SystemAudioCapture {
     }
 }
 
+#[cfg(not(target_os = "android"))]
+fn run_camera(
+    latest: &Mutex<Option<YuvI420Frame>>,
+    wanted: &Mutex<(usize, usize, u8)>,
+    active: &AtomicBool,
+    stop: &AtomicBool,
+) {
+    while !stop.load(Ordering::Relaxed) {
+        film_until_lost(latest, wanted, active, stop);
+        active.store(false, Ordering::Relaxed);
+        sleep_interruptible(Duration::from_secs(2), stop);
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn film_until_lost(
+    latest: &Mutex<Option<YuvI420Frame>>,
+    wanted: &Mutex<(usize, usize, u8)>,
+    active: &AtomicBool,
+    stop: &AtomicBool,
+) {
+    let Ok(devices) = cameras::devices() else {
+        return;
+    };
+    let Some(device) = devices.first() else {
+        return;
+    };
+
+    let candidates = [
+        (640u32, 480u32, 30u32),
+        (640, 360, 30),
+        (1280, 720, 30),
+        (640, 480, 15),
+        (640, 360, 15),
+        (1280, 720, 15),
+    ];
+
+    let mut opened = None;
+    for (w, h, fps) in candidates {
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let cfg = cameras::StreamConfig {
+            resolution: cameras::Resolution {
+                width: w,
+                height: h,
+            },
+            framerate: fps,
+            pixel_format: cameras::PixelFormat::Bgra8,
+        };
+        if let Ok(cam) = cameras::open(device, cfg) {
+            opened = Some(cam);
+            break;
+        }
+    }
+
+    let Some(camera) = opened else {
+        return;
+    };
+
+    active.store(true, Ordering::Relaxed);
+    let mut row_scratch = Vec::new();
+    let mut x_lut = Vec::new();
+    let mut last_converted = Instant::now() - Duration::from_secs(1);
+
+    while !stop.load(Ordering::Relaxed) {
+        let mut frame = match cameras::next_frame(&camera, Duration::from_millis(40)) {
+            Ok(frame) => frame,
+            Err(cameras::Error::Timeout) => continue,
+            Err(_) => return,
+        };
+        while let Some(Ok(newer)) = cameras::try_next_frame(&camera) {
+            frame = newer;
+        }
+        let (dst_w, dst_h, fps) = wanted.lock().map(|g| *g).unwrap_or((640, 360, 30));
+        let capture_fps = fps.max(30);
+        let min_interval = Duration::from_millis((1000 / capture_fps as u64).saturating_sub(6));
+        let now = Instant::now();
+        if now.duration_since(last_converted) < min_interval {
+            continue;
+        }
+        let Ok(rgb) = cameras::to_rgb8(&frame) else {
+            continue;
+        };
+        let src_w = frame.width as usize;
+        let src_h = frame.height as usize;
+        if src_w < 2 || src_h < 2 || rgb.len() < src_w * src_h * 3 {
+            continue;
+        }
+        let yuv = rgb8_crop_bilinear_to_yuv_i420_scratch(
+            &rgb,
+            src_w,
+            src_h,
+            dst_w,
+            dst_h,
+            &mut row_scratch,
+            &mut x_lut,
+        );
+        if let Ok(mut slot) = latest.lock() {
+            *slot = Some(yuv);
+        }
+        last_converted = now;
+    }
+}
+
 pub struct CameraCapture {
     latest: Arc<Mutex<Option<YuvI420Frame>>>,
     target_cfg: Arc<Mutex<(usize, usize, u8)>>,
@@ -1025,84 +1311,13 @@ impl CameraCapture {
         let active_bg = Arc::clone(&hardware_active);
         let stop_bg = Arc::clone(&stop);
 
+        let previous_closed = wait_until_closed(&CLOSING_CAMERA);
         let handle = thread::spawn(move || {
-            let Ok(devices) = cameras::devices() else {
-                return;
-            };
-            let Some(device) = devices.first() else {
-                return;
-            };
-
-            let candidates = [
-                (640u32, 480u32, 30u32),
-                (640, 360, 30),
-                (1280, 720, 30),
-                (640, 480, 15),
-                (640, 360, 15),
-                (1280, 720, 15),
-            ];
-
-            let mut opened = None;
-            for (w, h, fps) in candidates {
-                if stop_bg.load(Ordering::Relaxed) {
-                    return;
-                }
-                let cfg = cameras::StreamConfig {
-                    resolution: cameras::Resolution {
-                        width: w,
-                        height: h,
-                    },
-                    framerate: fps,
-                    pixel_format: cameras::PixelFormat::Bgra8,
-                };
-                if let Ok(cam) = cameras::open(device, cfg) {
-                    opened = Some(cam);
-                    break;
-                }
-            }
-
-            let Some(camera) = opened else {
-                return;
-            };
-
-            active_bg.store(true, Ordering::Relaxed);
-            let mut row_scratch = Vec::new();
-            let mut x_lut = Vec::new();
-            let mut last_converted = Instant::now() - Duration::from_secs(1);
-
-            while !stop_bg.load(Ordering::Relaxed) {
-                if let Ok(frame) = cameras::next_frame(&camera, Duration::from_millis(12)) {
-                    let (dst_w, dst_h, fps) =
-                        target_bg.lock().map(|g| *g).unwrap_or((640, 360, 30));
-                    let capture_fps = fps.max(30);
-                    let min_interval =
-                        Duration::from_millis((1000 / capture_fps as u64).saturating_sub(6));
-                    let now = Instant::now();
-                    if now.duration_since(last_converted) < min_interval {
-                        continue;
-                    }
-                    if let Ok(rgb) = cameras::to_rgb8(&frame) {
-                        let src_w = frame.width as usize;
-                        let src_h = frame.height as usize;
-                        if src_w >= 2 && src_h >= 2 && rgb.len() >= src_w * src_h * 3 {
-                            let yuv = rgb8_crop_bilinear_to_yuv_i420_scratch(
-                                &rgb,
-                                src_w,
-                                src_h,
-                                dst_w,
-                                dst_h,
-                                &mut row_scratch,
-                                &mut x_lut,
-                            );
-                            if let Ok(mut slot) = latest_bg.lock() {
-                                *slot = Some(yuv);
-                            }
-                            last_converted = now;
-                        }
-                    }
-                }
-            }
-            active_bg.store(false, Ordering::Relaxed);
+            previous_closed();
+            #[cfg(target_os = "android")]
+            phone_camera::run(&latest_bg, &target_bg, &active_bg, &stop_bg);
+            #[cfg(not(target_os = "android"))]
+            run_camera(&latest_bg, &target_bg, &active_bg, &stop_bg);
         });
 
         Self {
@@ -1132,12 +1347,7 @@ impl CameraCapture {
 impl Drop for CameraCapture {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        let may_wait_for_permission = cfg!(target_os = "macos") && !self.is_hardware_active();
-        if let Some(h) = self.handle.take()
-            && !may_wait_for_permission
-        {
-            let _ = h.join();
-        }
+        close_in_background(&CLOSING_CAMERA, self.handle.take());
     }
 }
 
@@ -1182,7 +1392,6 @@ pub struct ScreenCapture {
     ended: Arc<AtomicBool>,
     force_next: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
-    handle: Option<JoinHandle<()>>,
 }
 
 impl ScreenCapture {
@@ -1206,7 +1415,7 @@ impl ScreenCapture {
         let force_bg = Arc::clone(&force_next);
         let stop_bg = Arc::clone(&stop);
 
-        let handle = thread::spawn(move || {
+        thread::spawn(move || {
             let mut source = match target {
                 CaptureTarget::Monitor(mon_id) => match find_monitor(mon_id) {
                     Some(m) => ActiveSource::Monitor(m),
@@ -1310,7 +1519,6 @@ impl ScreenCapture {
             ended,
             force_next,
             stop,
-            handle: Some(handle),
         }
     }
 
@@ -1343,12 +1551,6 @@ impl ScreenCapture {
 impl Drop for ScreenCapture {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        let capture_may_hang = cfg!(target_os = "macos");
-        if let Some(h) = self.handle.take()
-            && !capture_may_hang
-        {
-            let _ = h.join();
-        }
     }
 }
 
@@ -1863,7 +2065,6 @@ pub struct VideoEncodeWorker {
     ema_ms_x10: Arc<AtomicU32>,
     local_preview: Arc<Mutex<Option<(u32, DecodedRgbaFrame)>>>,
     encoded_out: Arc<Mutex<VecDeque<(u32, EncodedVideoPacket)>>>,
-    handle: Option<JoinHandle<()>>,
 }
 
 impl VideoEncodeWorker {
@@ -1889,7 +2090,7 @@ impl VideoEncodeWorker {
         let preview_bg = Arc::clone(&local_preview);
         let out_bg = Arc::clone(&encoded_out);
 
-        let handle = thread::spawn(move || {
+        thread::spawn(move || {
             let mut enhancer = LocalCameraEnhancer::new();
             let mut frame_id = 0u32;
             let mut ema_ms = 6.0f32;
@@ -1939,7 +2140,11 @@ impl VideoEncodeWorker {
                     ));
                 }
 
-                if job.should_encode && gen_bg.load(Ordering::Acquire) == job.gen_id {
+                let unsent = out_bg.lock().map_or(0, |q| q.len());
+                if job.should_encode
+                    && unsent < MOST_UNSENT_FRAMES
+                    && gen_bg.load(Ordering::Acquire) == job.gen_id
+                {
                     let encode_interval = Duration::from_millis(
                         (1000 / job.profile.fps.max(1) as u64).saturating_sub(6),
                     );
@@ -1964,7 +2169,6 @@ impl VideoEncodeWorker {
                         if !chunks.is_empty()
                             && let Ok(mut q) = out_bg.lock()
                         {
-                            q.clear();
                             q.push_back((
                                 job.gen_id,
                                 EncodedVideoPacket {
@@ -1988,7 +2192,6 @@ impl VideoEncodeWorker {
             ema_ms_x10,
             local_preview,
             encoded_out,
-            handle: Some(handle),
         })
     }
 
@@ -2065,9 +2268,6 @@ impl Drop for VideoEncodeWorker {
             guard.stop = true;
             cvar.notify_one();
         }
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
     }
 }
 
@@ -2115,7 +2315,7 @@ struct DecodeQueue {
 pub struct VideoDecodeWorker {
     queue: Arc<(Mutex<DecodeQueue>, Condvar)>,
     decoded_out: Arc<Mutex<DecodedFramesMap>>,
-    handle: Option<JoinHandle<()>>,
+    decode_ms_x10: Arc<AtomicU32>,
 }
 
 impl Default for VideoDecodeWorker {
@@ -2138,11 +2338,16 @@ impl VideoDecodeWorker {
         ));
         let decoded_out = Arc::new(Mutex::new(HashMap::new()));
 
+        let decode_ms_x10 = Arc::new(AtomicU32::new(50));
+
         let q_bg = Arc::clone(&queue);
         let out_bg = Arc::clone(&decoded_out);
+        let decode_ms_bg = Arc::clone(&decode_ms_x10);
 
-        let handle = thread::spawn(move || {
+        thread::spawn(move || {
             let mut decoders: HashMap<u16, (u8, H264VideoDecoder)> = HashMap::new();
+            let mut last_shown: HashMap<u16, Instant> = HashMap::new();
+            let mut decode_ms = 5.0f32;
 
             loop {
                 let (item, to_remove) = {
@@ -2164,6 +2369,7 @@ impl VideoDecodeWorker {
 
                 for peer_id in to_remove {
                     decoders.remove(&peer_id);
+                    last_shown.remove(&peer_id);
                     if let Ok(mut out) = out_bg.lock() {
                         out.remove(&peer_id);
                     }
@@ -2183,9 +2389,23 @@ impl VideoDecodeWorker {
                     if reset_needed {
                         decoders.insert(peer_id, (tier, H264VideoDecoder::new()));
                     }
-                    if let Some((_, dec)) = decoders.get_mut(&peer_id)
-                        && let Some(yuv) = dec.decode_au(&au)
+                    let started = Instant::now();
+                    let decoded = decoders
+                        .get_mut(&peer_id)
+                        .and_then(|(_, dec)| dec.decode_au(&au));
+                    decode_ms = decode_ms * 0.9 + started.elapsed().as_secs_f32() * 1000.0 * 0.1;
+                    decode_ms_bg.store((decode_ms * 10.0) as u32, Ordering::Relaxed);
+                    let newer_waits = q_bg
+                        .0
+                        .lock()
+                        .is_ok_and(|g| g.pending.iter().any(|p| p.peer_id == peer_id));
+                    let just_shown = last_shown
+                        .get(&peer_id)
+                        .is_some_and(|at| at.elapsed() < SHORTEST_PICTURE_GAP);
+                    if !(newer_waits && just_shown)
+                        && let Some(yuv) = decoded
                     {
+                        last_shown.insert(peer_id, Instant::now());
                         let rgba = yuv_i420_to_rgba(&yuv);
                         let still_valid = q_bg
                             .0
@@ -2214,7 +2434,7 @@ impl VideoDecodeWorker {
         Self {
             queue,
             decoded_out,
-            handle: Some(handle),
+            decode_ms_x10,
         }
     }
 
@@ -2224,33 +2444,31 @@ impl VideoDecodeWorker {
         let mut gap = false;
         if let Ok(mut guard) = lock.lock() {
             let gen_id = *guard.peer_gens.entry(peer_id).or_insert(0);
-            if !is_kf && let Some(last) = guard.last_frame.get(&peer_id).copied() {
+            if !is_kf {
+                let Some(last) = guard.last_frame.get(&peer_id).copied() else {
+                    return true;
+                };
                 if frame_id <= last && last - frame_id <= 8 {
                     return false;
                 } else if frame_id > last.saturating_add(1) {
                     gap = true;
                 }
             }
+            let backlog = guard
+                .pending
+                .iter()
+                .filter(|p| p.peer_id == peer_id)
+                .count();
+            let decode_ms = self.decode_ms_x10.load(Ordering::Relaxed) as f32 * 0.1;
+            let too_far_behind = backlog >= MOST_PENDING_DECODES
+                || backlog as f32 * decode_ms > LONGEST_DECODE_BACKLOG_MS;
             if is_kf {
                 guard.pending.retain(|p| p.peer_id != peer_id);
-            } else {
-                let mut per_peer = guard
+            } else if too_far_behind {
+                guard
                     .pending
-                    .iter()
-                    .filter(|p| p.peer_id == peer_id)
-                    .count();
-                while per_peer >= 2 {
-                    if let Some(pos) = guard
-                        .pending
-                        .iter()
-                        .position(|p| p.peer_id == peer_id && !p.is_keyframe)
-                    {
-                        guard.pending.remove(pos);
-                        per_peer -= 1;
-                    } else {
-                        break;
-                    }
-                }
+                    .retain(|p| p.peer_id != peer_id || p.is_keyframe);
+                gap = true;
             }
             guard.pending.push_back(PendingDecode {
                 peer_id,
@@ -2309,9 +2527,6 @@ impl Drop for VideoDecodeWorker {
             guard.stop = true;
             cvar.notify_one();
         }
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
     }
 }
 
@@ -2336,6 +2551,7 @@ pub fn chunk_compressed_frame(frame_id: u32, payload: &[u8]) -> Vec<Vec<u8>> {
 struct PartialFrame {
     received: usize,
     chunks: Vec<Option<Vec<u8>>>,
+    spares: Vec<repair::Spare>,
     updated_at: Instant,
     started_at: Instant,
 }
@@ -2343,6 +2559,7 @@ struct PartialFrame {
 pub struct FrameReassembler {
     latest_frame_id: u32,
     pending: HashMap<u32, PartialFrame>,
+    completed: VecDeque<u32>,
 }
 
 impl Default for FrameReassembler {
@@ -2356,6 +2573,7 @@ impl FrameReassembler {
         Self {
             latest_frame_id: 0,
             pending: HashMap::new(),
+            completed: VecDeque::new(),
         }
     }
 
@@ -2374,46 +2592,98 @@ impl FrameReassembler {
         if frame_id <= 2 && self.latest_frame_id > 10 {
             self.latest_frame_id = 0;
             self.pending.clear();
+            self.completed.clear();
         }
-        let in_flight = self.pending.contains_key(&frame_id);
-        let too_old = !in_flight && frame_id < self.latest_frame_id.saturating_sub(1);
-        if too_old || total_chunks == 0 || chunk_idx >= total_chunks {
+        if chunk_idx >= total_chunks {
             return Ok(None);
         }
+        let Some(entry) = self.partial(frame_id, total_chunks, now) else {
+            return Ok(None);
+        };
+        if entry.chunks[chunk_idx].is_none() {
+            entry.chunks[chunk_idx] = Some(pkt[VIDEO_CHUNK_HEADER_LEN..].to_vec());
+            entry.received += 1;
+            entry.updated_at = now;
+        }
+        Ok(self.complete(frame_id))
+    }
 
+    pub fn push_spare(&mut self, pkt: &[u8], now: Instant) -> Option<(u32, Vec<u8>)> {
+        let spare = repair::Spare::read(pkt)?;
+        let frame_id = spare.frame_id;
+        let entry = self.partial(frame_id, spare.pieces, now)?;
+        if entry
+            .spares
+            .iter()
+            .all(|known| known.number != spare.number)
+        {
+            entry.spares.push(spare);
+            entry.updated_at = now;
+        }
+        self.complete(frame_id)
+    }
+
+    fn partial(
+        &mut self,
+        frame_id: u32,
+        total_chunks: usize,
+        now: Instant,
+    ) -> Option<&mut PartialFrame> {
+        let in_flight = self.pending.contains_key(&frame_id);
+        let too_old = frame_id + PICTURES_IN_FLIGHT < self.latest_frame_id;
+        if !in_flight && (too_old || self.completed.contains(&frame_id)) || total_chunks == 0 {
+            return None;
+        }
         self.pending.retain(|&id, entry| {
-            id >= frame_id.saturating_sub(3)
+            id + PICTURES_IN_FLIGHT >= frame_id
                 && now.duration_since(entry.updated_at) < Duration::from_millis(350)
         });
-
         let entry = self
             .pending
             .entry(frame_id)
             .or_insert_with(|| PartialFrame {
                 received: 0,
                 chunks: vec![None; total_chunks],
+                spares: Vec::new(),
                 updated_at: now,
                 started_at: now,
             });
+        (entry.chunks.len() == total_chunks).then_some(entry)
+    }
 
-        if entry.chunks[chunk_idx].is_none() {
-            entry.chunks[chunk_idx] = Some(pkt[VIDEO_CHUNK_HEADER_LEN..].to_vec());
-            entry.received += 1;
-            entry.updated_at = now;
+    fn complete(&mut self, frame_id: u32) -> Option<(u32, Vec<u8>)> {
+        let entry = self.pending.get_mut(&frame_id)?;
+        let missing = entry.chunks.len() - entry.received;
+        if missing > entry.spares.len() || !repair::rebuild(&mut entry.chunks, &entry.spares) {
+            return None;
         }
-
-        if entry.received == entry.chunks.len() {
-            let completed = self.pending.remove(&frame_id).unwrap();
-            self.latest_frame_id = self.latest_frame_id.max(frame_id);
-            let total_len: usize = completed.chunks.iter().flatten().map(Vec::len).sum();
-            let mut full = Vec::with_capacity(total_len);
-            for chunk in completed.chunks.into_iter().flatten() {
-                full.extend_from_slice(&chunk);
-            }
-            return Ok(Some((frame_id, full)));
+        let whole = self.pending.remove(&frame_id)?;
+        self.latest_frame_id = self.latest_frame_id.max(frame_id);
+        self.completed.push_back(frame_id);
+        while self.completed.len() > PICTURES_IN_FLIGHT as usize * 2 {
+            self.completed.pop_front();
         }
+        Some((
+            frame_id,
+            whole.chunks.into_iter().flatten().flatten().collect(),
+        ))
+    }
 
-        Ok(None)
+    pub fn has_begun(&self, frame_id: u32) -> bool {
+        self.pending.contains_key(&frame_id) || self.completed.contains(&frame_id)
+    }
+
+    pub fn missing_since(&self, quiet: Duration, now: Instant) -> Vec<(u32, u16)> {
+        self.pending
+            .iter()
+            .filter(|(_, entry)| now.duration_since(entry.updated_at) >= quiet)
+            .flat_map(|(&id, entry)| {
+                let missing = entry.chunks.iter().enumerate();
+                missing
+                    .filter(|(_, chunk)| chunk.is_none())
+                    .map(move |(index, _)| (id, index as u16))
+            })
+            .collect()
     }
 
     pub fn missing_chunks(&self, now: Instant) -> Vec<(u32, u16, u16)> {
@@ -2435,6 +2705,139 @@ impl FrameReassembler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn small_profile() -> VideoProfile {
+        let mut profile = VideoProfile::low_restricted();
+        (profile.width, profile.height) = (160, 96);
+        profile
+    }
+
+    fn moving_picture(step: usize) -> YuvI420Frame {
+        let (width, height) = (160, 96);
+        let y = (0..width * height)
+            .map(|i| {
+                if i % width / 8 == step % 20 {
+                    220
+                } else {
+                    60 + (i / width) as u8
+                }
+            })
+            .collect();
+        YuvI420Frame {
+            width,
+            height,
+            y,
+            u: vec![110; width * height / 4],
+            v: vec![140; width * height / 4],
+        }
+    }
+
+    fn wait_for(mut done: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            if done() {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        false
+    }
+
+    #[test]
+    fn frames_that_wait_to_be_sent_are_never_thrown_away() {
+        let worker = VideoEncodeWorker::start(small_profile()).unwrap();
+        let mut sent = Vec::new();
+        for round in 0..3 {
+            for step in 0..6 {
+                worker.request_keyframe();
+                worker.submit(
+                    moving_picture(round * 6 + step),
+                    small_profile(),
+                    ThermalTier::Nominal,
+                    false,
+                    true,
+                );
+                assert!(wait_for(|| worker.take_local_preview().is_some()));
+            }
+            let mut waiting = Vec::new();
+            assert!(wait_for(|| {
+                waiting.extend(worker.drain_encoded());
+                !waiting.is_empty()
+            }));
+            assert!(waiting.len() <= MOST_UNSENT_FRAMES + 1);
+            sent.extend(waiting);
+        }
+        let ids: Vec<u32> = sent
+            .iter()
+            .map(|packet| u32::from_be_bytes(packet.chunks[0][..4].try_into().unwrap()))
+            .collect();
+        assert!(ids.windows(2).all(|pair| pair[1] == pair[0] + 1), "{ids:?}");
+    }
+
+    #[test]
+    fn a_burst_of_frames_is_decoded_completely_and_in_order() {
+        let mut encoder = H264VideoEncoder::new(small_profile()).unwrap();
+        let worker = VideoDecodeWorker::start();
+        let mut last = Vec::new();
+        for step in 0..12 {
+            let picture = moving_picture(step);
+            last.clone_from(&picture.y);
+            let coded = encoder.encode_frame(picture);
+            assert!(!worker.submit(5, 1, step as u32 + 1, coded), "step {step}");
+        }
+        let mut shown = None;
+        assert!(wait_for(|| {
+            shown = worker.drain_decoded().pop().or(shown.take());
+            thread::sleep(Duration::from_millis(60));
+            shown.is_some() && worker.queue.0.lock().unwrap().pending.is_empty()
+        }));
+        shown = worker.drain_decoded().pop().or(shown);
+        let (_, _, frame) = shown.unwrap();
+        let bright = frame.rgba[(48 * 160 + 11 * 8 + 4) * 4 + 1];
+        let dark = frame.rgba[(48 * 160 + 4) * 4 + 1];
+        assert!(bright > dark + 60, "{bright} {dark}");
+    }
+
+    #[test]
+    fn a_picture_is_still_shown_when_frames_come_faster_than_they_are_decoded() {
+        let mut encoder = H264VideoEncoder::new(small_profile()).unwrap();
+        let coded: Vec<Vec<u8>> = (0..120)
+            .map(|step| encoder.encode_frame(moving_picture(step)))
+            .collect();
+        let worker = VideoDecodeWorker::start();
+        let mut shown = 0;
+        for (step, coded) in coded.into_iter().enumerate() {
+            assert!(!worker.submit(5, 1, step as u32 + 1, coded), "step {step}");
+            while worker.queue.0.lock().unwrap().pending.len() > 3 {
+                thread::sleep(Duration::from_micros(100));
+            }
+            shown += worker.drain_decoded().len();
+        }
+        assert!(shown > 0);
+    }
+
+    #[test]
+    fn a_missing_frame_and_an_overload_ask_for_a_full_picture() {
+        let mut encoder = H264VideoEncoder::new(small_profile()).unwrap();
+        let coded: Vec<Vec<u8>> = (0..60)
+            .map(|step| encoder.encode_frame(moving_picture(step)))
+            .collect();
+        let worker = VideoDecodeWorker::start();
+        assert!(worker.submit(5, 1, 2, coded[1].clone()));
+        assert!(worker.queue.0.lock().unwrap().pending.is_empty());
+        assert!(!worker.submit(5, 1, 1, coded[0].clone()));
+        assert!(!worker.submit(5, 1, 2, coded[1].clone()));
+        assert!(worker.submit(5, 1, 4, coded[3].clone()));
+
+        worker.decode_ms_x10.store(1_000, Ordering::Relaxed);
+        let mut asked = false;
+        for (step, coded) in coded.iter().enumerate().skip(4).take(20) {
+            asked |= worker.submit(5, 1, step as u32 + 1, coded.clone());
+            worker.decode_ms_x10.store(1_000, Ordering::Relaxed);
+        }
+        assert!(asked);
+        assert!(worker.queue.0.lock().unwrap().pending.len() <= 3);
+    }
 
     #[test]
     fn h264_keyframe_detection_accepts_headers_at_the_access_unit_boundary() {

@@ -57,14 +57,59 @@ opt-level = 3
 [profile.release.package.rusty_h264-accel]
 opt-level = 3
 
+[profile.release.package.rusty_h264-common]
+opt-level = 3
+
 [profile.release.package.rusty_h264-encoder]
-opt-level = 2
+opt-level = 3
 
 [profile.release.package.rusty_h264-decoder]
-opt-level = 2
+opt-level = 3
 
 [profile.release.package.rusty-opus]
 opt-level = 2
 
 [profile.release.package.nnnoiseless]
 opt-level = 2
+
+[profile.release.package.core-crypto]
+opt-level = 3
+
+[profile.release.package.core-group]
+opt-level = 3
+
+[profile.release.package.core-net]
+opt-level = 3
+
+[profile.release.package.chacha20]
+opt-level = 3
+
+[profile.release.package.chacha20poly1305]
+opt-level = 3
+
+[profile.release.package.crypto-bigint]
+opt-level = 3
+
+[profile.release.package.elliptic-curve]
+opt-level = 3
+
+[profile.release.package.mls-rs]
+opt-level = 3
+
+[profile.release.package.mls-rs-crypto-rustcrypto]
+opt-level = 3
+
+[profile.release.package.p384]
+opt-level = 3
+
+[profile.release.package.poly1305]
+opt-level = 3
+
+[profile.release.package.primefield]
+opt-level = 3
+
+[profile.release.package.primeorder]
+opt-level = 3
+
+[profile.release.package.sha2]
+opt-level = 3

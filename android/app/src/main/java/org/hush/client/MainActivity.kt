@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -28,6 +29,8 @@ class MainActivity : NativeActivity() {
     private external fun nativePermissions(camera: Boolean, microphone: Boolean)
     private var captureCallback: ScreenCaptureCallback? = null
     private var recordingCallback: Any? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         System.loadLibrary("hush_android")
@@ -87,6 +90,7 @@ class MainActivity : NativeActivity() {
     }
 
     override fun onDestroy() {
+        releaseNetworkLocks()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             captureCallback?.let { unregisterScreenCaptureCallback(it) }
         }
@@ -133,6 +137,43 @@ class MainActivity : NativeActivity() {
 
     fun requestMediaPermissions() {
         requestPermissions(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO), REQUEST_CODE)
+    }
+
+    fun setInCall(inCall: Boolean) {
+        applyImmersive()
+        if (inCall) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            holdNetworkLocks()
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            releaseNetworkLocks()
+        }
+    }
+
+    private fun holdNetworkLocks() {
+        if (wifiLock != null) return
+        val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+        @Suppress("DEPRECATION")
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+        } else {
+            WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        }
+        wifiLock = wifi.createWifiLock(mode, "hush:call").apply {
+            setReferenceCounted(false)
+            acquire()
+        }
+        multicastLock = wifi.createMulticastLock("hush:call").apply {
+            setReferenceCounted(false)
+            acquire()
+        }
+    }
+
+    private fun releaseNetworkLocks() {
+        wifiLock?.release()
+        wifiLock = null
+        multicastLock?.release()
+        multicastLock = null
     }
 
     fun clearClipboardIfMatches(values: String) {

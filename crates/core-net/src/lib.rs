@@ -43,6 +43,20 @@ pub const LEGACY_PROTOCOL_VERSION: u8 = 0;
 pub const LAN_DISCOVERY_PORT: u16 = 3479;
 pub const LAN_MULTICAST_ADDR: Ipv4Addr = Ipv4Addr::new(239, 255, 77, 88);
 const UDP_SOCKET_BUF_BYTES: usize = 2 * 1024 * 1024;
+const STARTING_JITTER_MS: f32 = 8.0;
+const VOICE_JITTER_MEMORY: Duration = Duration::from_secs(2);
+const LOST_IN_A_ROW_MEMORY: Duration = Duration::from_secs(15);
+const MOST_LOST_IN_A_ROW: u32 = 5;
+const LOSS_MEMORY_REPORTS: u16 = 60;
+const QUIET_RECOVERY_KBPS: u32 = 600;
+const LOSS_WORTH_REPAIRING_BPS: f32 = 50.0;
+const REDUCTIONS_BEFORE_ACCEPTING: u8 = 3;
+const USUAL_LOSS_MEMORY: Duration = Duration::from_secs(60);
+const MOST_USUAL_LOSS_BPS: f32 = 3_000.0;
+const VIDEO_HURRY: f64 = 2.5;
+const VIDEO_SPREAD: Duration = Duration::from_millis(25);
+const VIDEO_STEP: Duration = Duration::from_millis(6);
+const VIDEO_PIECE: f64 = 1_200.0;
 
 #[derive(Debug, Error)]
 pub enum NetError {
@@ -227,14 +241,76 @@ impl StreamSeqTracker {
     }
 }
 
+struct VoiceArrivals {
+    last_seq: u32,
+    lost_in_a_row: u16,
+    lost_at: Instant,
+    last_arrival: Instant,
+    last_measured: Instant,
+    last_gap_ms: Option<f32>,
+    jitter_ms: f32,
+}
+
+impl VoiceArrivals {
+    fn new(seq_num: u32, now: Instant) -> Self {
+        Self {
+            last_seq: seq_num,
+            lost_in_a_row: 0,
+            lost_at: now,
+            last_arrival: now,
+            last_measured: now,
+            last_gap_ms: None,
+            jitter_ms: STARTING_JITTER_MS,
+        }
+    }
+
+    fn observe(&mut self, seq_num: u32, now: Instant) {
+        let ahead = seq_num.wrapping_sub(self.last_seq);
+        if (1..1_000).contains(&ahead) {
+            let lost = (ahead - 1).min(MOST_LOST_IN_A_ROW) as u16;
+            if lost >= self.lost_in_a_row.max(1) {
+                (self.lost_in_a_row, self.lost_at) = (lost, now);
+            }
+            self.last_seq = seq_num;
+        }
+        let gap = now.duration_since(self.last_arrival).as_secs_f32() * 1000.0;
+        if (2.0..220.0).contains(&gap) {
+            if let Some(prev_gap) = self.last_gap_ms {
+                let d = (gap - prev_gap).abs();
+                self.jitter_ms += (d - self.jitter_ms) / 16.0;
+                self.last_measured = now;
+            }
+            self.last_gap_ms = Some(gap);
+        } else if gap >= 220.0 {
+            self.last_gap_ms = None;
+        }
+        self.last_arrival = now;
+    }
+
+    fn forget_when_quiet(&mut self, now: Instant) {
+        if now.duration_since(self.last_measured) > VOICE_JITTER_MEMORY {
+            self.jitter_ms = self.jitter_ms.min(STARTING_JITTER_MS);
+        }
+        if now.duration_since(self.lost_at) > LOST_IN_A_ROW_MEMORY {
+            (self.lost_in_a_row, self.lost_at) = (self.lost_in_a_row / 2, now);
+        }
+    }
+
+    fn wait_ms(&self) -> u16 {
+        self.jitter_ms().min(60).max(self.lost_in_a_row * 20)
+    }
+
+    fn jitter_ms(&self) -> u16 {
+        self.jitter_ms.round().clamp(0.0, 2000.0) as u16
+    }
+}
+
 pub struct RxLinkMonitor {
     streams: HashMap<(u16, u8), StreamSeqTracker>,
+    voices: HashMap<u16, VoiceArrivals>,
     window_start: Instant,
     rx_wire_bytes: u64,
     highest_seq: u32,
-    last_arrival: Option<Instant>,
-    last_gap_ms: Option<f32>,
-    jitter_ms: f32,
     video_observed: bool,
 }
 
@@ -242,12 +318,10 @@ impl RxLinkMonitor {
     pub fn new(now: Instant) -> Self {
         Self {
             streams: HashMap::new(),
+            voices: HashMap::new(),
             window_start: now,
             rx_wire_bytes: 0,
             highest_seq: 0,
-            last_arrival: None,
-            last_gap_ms: None,
-            jitter_ms: 8.0,
             video_observed: false,
         }
     }
@@ -267,35 +341,37 @@ impl RxLinkMonitor {
         if matches!(media_kind, 1 | 7) {
             self.video_observed = true;
         }
-        if matches!(media_kind, 0 | 1 | 6 | 7) {
+        if matches!(media_kind, 0 | 1 | 6 | 7 | 9 | 10) {
             self.streams
                 .entry((sender_id, media_kind))
                 .or_default()
                 .observe(seq_num);
         }
         if media_kind == 0 {
-            if let Some(prev) = self.last_arrival {
-                let gap = now.duration_since(prev).as_secs_f32() * 1000.0;
-                if (2.0..220.0).contains(&gap) {
-                    if let Some(prev_gap) = self.last_gap_ms {
-                        let d = (gap - prev_gap).abs();
-                        self.jitter_ms += (d - self.jitter_ms) / 16.0;
-                    }
-                    self.last_gap_ms = Some(gap);
-                } else if gap >= 220.0 {
-                    self.last_gap_ms = None;
-                }
-            }
-            self.last_arrival = Some(now);
+            self.voices
+                .entry(sender_id)
+                .and_modify(|voice| voice.observe(seq_num, now))
+                .or_insert_with(|| VoiceArrivals::new(seq_num, now));
         }
     }
 
     pub fn remove_peer(&mut self, sender_id: u16) {
         self.streams.retain(|&(id, _), _| id != sender_id);
+        self.voices.remove(&sender_id);
     }
 
     pub fn jitter_ms(&self) -> u16 {
-        self.jitter_ms.round().clamp(0.0, 2000.0) as u16
+        self.voices
+            .values()
+            .map(VoiceArrivals::jitter_ms)
+            .max()
+            .unwrap_or(STARTING_JITTER_MS as u16)
+    }
+
+    pub fn voice_wait_ms(&self) -> impl Iterator<Item = (u16, u16)> + '_ {
+        self.voices
+            .iter()
+            .map(|(&sender_id, voice)| (sender_id, voice.wait_ms()))
     }
 
     pub fn snapshot_and_reset(&mut self, now: Instant) -> ReceiverTelemetry {
@@ -315,8 +391,11 @@ impl RxLinkMonitor {
         let lost = total_exp.saturating_sub(total_rx);
         let loss_bps = (lost * 10_000)
             .checked_div(total_exp)
-            .map_or(10_000, |v| v.min(10_000)) as u16;
+            .map_or(0, |v| v.min(10_000)) as u16;
         let flags = u16::from(self.video_observed);
+        for voice in self.voices.values_mut() {
+            voice.forget_when_quiet(now);
+        }
 
         self.window_start = now;
         self.rx_wire_bytes = 0;
@@ -336,6 +415,10 @@ pub struct GccRateController {
     target_video_kbps: u32,
     baseline_jitter_ms: u16,
     last_loss_bps: u16,
+    line_loss_bps: f32,
+    reports_since_loss: u16,
+    loss_when_reducing: Option<(f32, u8)>,
+    usual_loss: Option<(u16, Instant)>,
     last_jitter_ms: u16,
     bad_streak: u8,
     clean_since: Option<Instant>,
@@ -347,6 +430,10 @@ impl GccRateController {
             target_video_kbps: initial_kbps.clamp(20, 2_800),
             baseline_jitter_ms: 15,
             last_loss_bps: 0,
+            line_loss_bps: 0.0,
+            reports_since_loss: LOSS_MEMORY_REPORTS,
+            loss_when_reducing: None,
+            usual_loss: None,
             last_jitter_ms: 8,
             bad_streak: 0,
             clean_since: None,
@@ -365,6 +452,26 @@ impl GccRateController {
         self.last_jitter_ms
     }
 
+    pub fn line_loss_bps(&self) -> u16 {
+        let floor = if self.reports_since_loss < LOSS_MEMORY_REPORTS {
+            LOSS_WORTH_REPAIRING_BPS
+        } else {
+            0.0
+        };
+        self.line_loss_bps.max(floor).round() as u16
+    }
+
+    fn note_loss(&mut self, loss_bps: u16) {
+        let loss = f32::from(loss_bps);
+        let weight = if loss > self.line_loss_bps { 0.2 } else { 0.04 };
+        self.line_loss_bps += (loss - self.line_loss_bps) * weight;
+        self.reports_since_loss = if loss_bps > 0 {
+            0
+        } else {
+            self.reports_since_loss.saturating_add(1)
+        };
+    }
+
     pub fn on_telemetry(&mut self, now: Instant, report: ReceiverTelemetry) -> QualityTier {
         self.on_telemetry_with_tx(now, report, 0)
     }
@@ -377,28 +484,36 @@ impl GccRateController {
     ) -> QualityTier {
         self.last_loss_bps = report.packet_loss_bps;
         self.last_jitter_ms = report.jitter_ms;
+        self.note_loss(report.packet_loss_bps);
 
         if report.jitter_ms < self.baseline_jitter_ms {
             self.baseline_jitter_ms = report.jitter_ms;
         }
         let jitter_spike = report.jitter_ms.saturating_sub(self.baseline_jitter_ms);
-        let severe_loss = report.packet_loss_bps >= 450;
+        let usual_loss = self
+            .usual_loss
+            .filter(|&(_, since)| now.duration_since(since) < USUAL_LOSS_MEMORY)
+            .map_or(0, |(loss, _)| loss);
+        let severe_loss = report.packet_loss_bps >= usual_loss.max(450);
         let heavy_jitter = jitter_spike >= 80 || report.jitter_ms >= 130;
         let throughput_capped = report.packet_loss_bps >= 200
             && tx_kbps >= 100
             && report.estimated_goodput_kbps > 0
             && report.estimated_goodput_kbps * 100 < tx_kbps * 72;
+        let nothing_arrives = tx_kbps >= 100 && report.estimated_goodput_kbps * 100 < tx_kbps * 15;
 
-        if severe_loss || heavy_jitter || throughput_capped {
+        if severe_loss || heavy_jitter || throughput_capped || nothing_arrives {
             self.bad_streak = self.bad_streak.saturating_add(1);
             self.clean_since = None;
         } else {
             self.bad_streak = 0;
         }
 
+        let only_loss = !(heavy_jitter || throughput_capped || nothing_arrives);
         let should_backoff = (severe_loss && self.bad_streak >= 2) || self.bad_streak >= 3;
 
         if should_backoff {
+            self.learn_usual_loss(only_loss, now);
             let mut next = ((self.target_video_kbps * 70) / 100).max(20);
             if self.bad_streak >= 3
                 && report.packet_loss_bps >= 600
@@ -409,7 +524,10 @@ impl GccRateController {
                 next = next.min(cap);
             }
             self.target_video_kbps = next;
-        } else if report.packet_loss_bps < 150 && jitter_spike < 45 && report.jitter_ms < 90 {
+        } else if report.packet_loss_bps < usual_loss.max(150)
+            && jitter_spike < 45
+            && report.jitter_ms < 90
+        {
             match self.clean_since {
                 None => self.clean_since = Some(now),
                 Some(since) if now.duration_since(since) >= Duration::from_millis(1_500) => {
@@ -430,6 +548,42 @@ impl GccRateController {
             self.clean_since = None;
         }
 
+        QualityTier::from_available_kbps(self.target_video_kbps)
+    }
+
+    fn learn_usual_loss(&mut self, only_loss: bool, now: Instant) {
+        if !only_loss {
+            self.loss_when_reducing = None;
+            return;
+        }
+        let (first, times) = self
+            .loss_when_reducing
+            .get_or_insert((self.line_loss_bps, 0));
+        *times += 1;
+        if *times >= REDUCTIONS_BEFORE_ACCEPTING {
+            if self.line_loss_bps >= *first * 0.6 {
+                let loss = (self.line_loss_bps * 2.0 + 300.0).min(MOST_USUAL_LOSS_BPS);
+                self.usual_loss = Some((loss as u16, now));
+            }
+            self.loss_when_reducing = None;
+        }
+    }
+
+    pub fn on_quiet_telemetry(&mut self, now: Instant, report: ReceiverTelemetry) -> QualityTier {
+        self.last_loss_bps = 0;
+        self.last_jitter_ms = report.jitter_ms;
+        self.bad_streak = 0;
+        match self.clean_since {
+            None => self.clean_since = Some(now),
+            Some(since) if now.duration_since(since) >= Duration::from_millis(1_500) => {
+                if self.target_video_kbps < QUIET_RECOVERY_KBPS {
+                    self.target_video_kbps =
+                        (self.target_video_kbps * 2).clamp(60, QUIET_RECOVERY_KBPS);
+                }
+                self.clean_since = Some(now);
+            }
+            _ => {}
+        }
         QualityTier::from_available_kbps(self.target_video_kbps)
     }
 }
@@ -600,6 +754,10 @@ pub struct TwoLanePriorityQueue {
     audio_lane: VecDeque<Vec<u8>>,
     video_lane: VecDeque<Vec<u8>>,
     max_video_packets: usize,
+    video_bytes: usize,
+    video_peak: usize,
+    video_credit: f64,
+    video_sent_at: Option<Instant>,
 }
 
 impl TwoLanePriorityQueue {
@@ -609,6 +767,10 @@ impl TwoLanePriorityQueue {
             audio_lane: VecDeque::with_capacity(32),
             video_lane: VecDeque::with_capacity(max_video_packets),
             max_video_packets,
+            video_bytes: 0,
+            video_peak: 0,
+            video_credit: 0.0,
+            video_sent_at: None,
         }
     }
 
@@ -618,19 +780,55 @@ impl TwoLanePriorityQueue {
 
     pub fn push_video(&mut self, packet: Vec<u8>) {
         if self.video_lane.len() >= self.max_video_packets {
-            self.video_lane.pop_front();
+            self.pop_video();
         }
+        self.video_bytes += packet.len();
         self.video_lane.push_back(packet);
+    }
+
+    pub fn push_video_first(&mut self, packet: Vec<u8>) {
+        self.video_bytes += packet.len();
+        self.video_lane.push_front(packet);
     }
 
     pub fn clear_video(&mut self) {
         self.video_lane.clear();
+        self.video_bytes = 0;
+    }
+
+    fn pop_video(&mut self) -> Option<Vec<u8>> {
+        let packet = self.video_lane.pop_front()?;
+        self.video_bytes -= packet.len();
+        Some(packet)
     }
 
     pub fn pop_next(&mut self) -> Option<Vec<u8>> {
-        self.audio_lane
-            .pop_front()
-            .or_else(|| self.video_lane.pop_front())
+        self.audio_lane.pop_front().or_else(|| self.pop_video())
+    }
+
+    pub fn pop_due(&mut self, usual_kbps: u32, now: Instant) -> Option<Vec<u8>> {
+        if let Some(packet) = self.audio_lane.pop_front() {
+            return Some(packet);
+        }
+        self.video_peak = match self.video_bytes {
+            0 => 0,
+            bytes => self.video_peak.max(bytes),
+        };
+        let since = self
+            .video_sent_at
+            .replace(now)
+            .map_or(Duration::ZERO, |at| now.saturating_duration_since(at));
+        let usual = f64::from(usual_kbps.max(200)) * 125.0 * VIDEO_HURRY;
+        let rate = usual.max(self.video_peak as f64 / VIDEO_SPREAD.as_secs_f64());
+        let most = rate * VIDEO_STEP.as_secs_f64() + VIDEO_PIECE;
+        let earned = rate * since.as_secs_f64();
+        self.video_credit = (self.video_credit + earned).min(most);
+        if self.video_lane.is_empty() || self.video_credit <= 0.0 {
+            return None;
+        }
+        let packet = self.pop_video()?;
+        self.video_credit -= packet.len() as f64;
+        Some(packet)
     }
 }
 
@@ -1123,6 +1321,8 @@ impl ControlSignal {
 }
 
 pub const MAX_UNSCHEDULED_CODE_CHANGES: u8 = 8;
+pub const RETURN_WINDOW: Duration = Duration::from_secs(300);
+pub const MAX_RETURN_CODES: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WrongCode {
@@ -1130,6 +1330,12 @@ pub enum WrongCode {
     Counted,
     ReplaceCode,
     Retired,
+}
+
+struct ReturnCode {
+    pin: PinCode,
+    slot_id: [u8; 8],
+    expires_at: Instant,
 }
 
 pub struct MeetingSession {
@@ -1151,6 +1357,7 @@ pub struct MeetingSession {
     wrong_codes: HashMap<[u8; 8], u8>,
     unscheduled_code_changes: u8,
     seen_sender_ids: HashSet<u16>,
+    return_codes: VecDeque<ReturnCode>,
 }
 
 impl Drop for MeetingSession {
@@ -1197,7 +1404,66 @@ impl MeetingSession {
             wrong_codes: HashMap::new(),
             unscheduled_code_changes: 0,
             seen_sender_ids: HashSet::new(),
+            return_codes: VecDeque::new(),
         }
+    }
+
+    pub fn keep_code_for_return(&mut self, now: Instant) -> Vec<[u8; 8]> {
+        let mut dropped = Vec::new();
+        let Some(pin) = self.second_pin().and_then(|pin| PinCode::parse(pin).ok()) else {
+            return dropped;
+        };
+        let slot_id = compute_slot_id(&pin);
+        if !self.answers_code_slot(&slot_id) {
+            return dropped;
+        }
+        self.return_codes.retain(|code| code.slot_id != slot_id);
+        self.return_codes.push_back(ReturnCode {
+            pin,
+            slot_id,
+            expires_at: now + RETURN_WINDOW,
+        });
+        while self.return_codes.len() > MAX_RETURN_CODES {
+            if let Some(oldest) = self.return_codes.pop_front() {
+                self.wrong_codes.remove(&oldest.slot_id);
+                dropped.push(oldest.slot_id);
+            }
+        }
+        dropped
+    }
+
+    pub fn return_pin(&self, slot_id: &[u8; 8]) -> Option<&str> {
+        self.return_codes
+            .iter()
+            .find(|code| code.slot_id == *slot_id)
+            .map(|code| code.pin.as_str())
+    }
+
+    pub fn return_slot_ids(&self) -> Vec<[u8; 8]> {
+        self.return_codes
+            .iter()
+            .map(|code| code.slot_id)
+            .filter(|slot_id| {
+                self.answers_code_slot(slot_id) && self.second_slot_id() != Some(*slot_id)
+            })
+            .collect()
+    }
+
+    pub fn take_expired_return_slots(&mut self, now: Instant) -> Vec<[u8; 8]> {
+        let mut expired = Vec::new();
+        self.return_codes.retain(|code| {
+            let keep = now < code.expires_at;
+            if !keep {
+                expired.push(code.slot_id);
+            }
+            keep
+        });
+        let current = self.second_slot_id();
+        expired.retain(|slot_id| Some(*slot_id) != current);
+        for slot_id in &expired {
+            self.wrong_codes.remove(slot_id);
+        }
+        expired
     }
 
     pub fn set_organizer_rejoin(&mut self, slot: [u8; 8], secret: [u8; ORG_REJOIN_SECRET_LEN]) {
@@ -1236,7 +1502,8 @@ impl MeetingSession {
     pub fn accepts_code_attempt(&self, slot_id: &[u8; 8]) -> bool {
         let current = self.initial_slot_id() == Some(*slot_id)
             || self.second_slot_id() == Some(*slot_id)
-            || self.organizer_rejoin_slot_id() == Some(*slot_id);
+            || self.organizer_rejoin_slot_id() == Some(*slot_id)
+            || self.return_pin(slot_id).is_some();
         current && self.answers_code_slot(slot_id)
     }
 
@@ -1248,7 +1515,10 @@ impl MeetingSession {
 
     pub fn record_wrong_code(&mut self, slot_id: [u8; 8]) -> WrongCode {
         let is_initial = self.initial_slot_id() == Some(slot_id);
-        if !is_initial && self.second_slot_id() != Some(slot_id) {
+        if !is_initial
+            && self.second_slot_id() != Some(slot_id)
+            && self.return_pin(&slot_id).is_none()
+        {
             return WrongCode::NotACode;
         }
         let tries = self.wrong_codes.entry(slot_id).or_insert(0);
@@ -1295,13 +1565,17 @@ impl MeetingSession {
     }
 
     fn reset_code_tries(&mut self, old_slot: Option<[u8; 8]>) {
-        if let Some(old) = old_slot {
+        let returning: Vec<[u8; 8]> = self.return_codes.iter().map(|code| code.slot_id).collect();
+        if let Some(old) = old_slot
+            && !returning.contains(&old)
+        {
             self.wrong_codes.remove(&old);
         }
         let initial = self.initial_slot_id();
         let mutual = self.second_slot_id();
-        self.wrong_codes
-            .retain(|slot, _| Some(*slot) == initial || Some(*slot) == mutual);
+        self.wrong_codes.retain(|slot, _| {
+            Some(*slot) == initial || Some(*slot) == mutual || returning.contains(slot)
+        });
     }
 
     pub fn live_key(&self) -> Option<&SessionKey> {
@@ -1458,6 +1732,27 @@ impl MeetingSession {
     }
 }
 
+pub fn lan_announce_targets() -> Vec<SocketAddr> {
+    let mut targets = vec![
+        SocketAddr::from((LAN_MULTICAST_ADDR, LAN_DISCOVERY_PORT)),
+        SocketAddr::from((Ipv4Addr::BROADCAST, LAN_DISCOVERY_PORT)),
+    ];
+    if let Some(local) = main_local_address() {
+        let [a, b, c, _] = local.octets();
+        targets.push(SocketAddr::from(([a, b, c, 255], LAN_DISCOVERY_PORT)));
+    }
+    targets
+}
+
+fn main_local_address() -> Option<Ipv4Addr> {
+    let probe = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    probe.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+    match probe.local_addr().ok()?.ip() {
+        std::net::IpAddr::V4(local) if local.is_private() || local.is_link_local() => Some(local),
+        _ => None,
+    }
+}
+
 fn udp_socket(domain: Domain) -> Result<Socket, NetError> {
     let sock = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
     let _ = sock.set_send_buffer_size(UDP_SOCKET_BUF_BYTES);
@@ -1512,6 +1807,9 @@ pub fn bind_lan_discovery_udp() -> Result<UdpSocket, NetError> {
     let _ = udp.set_broadcast(true);
     let _ = udp.set_multicast_loop_v4(true);
     let _ = udp.join_multicast_v4(&LAN_MULTICAST_ADDR, &Ipv4Addr::UNSPECIFIED);
+    if let Some(local) = main_local_address() {
+        let _ = udp.join_multicast_v4(&LAN_MULTICAST_ADDR, &local);
+    }
     #[cfg(target_os = "macos")]
     ask_for_local_network_access();
     Ok(udp)
@@ -1605,6 +1903,269 @@ mod tests {
         let b = bind_lan_discovery_udp().unwrap();
         drop(a);
         drop(b);
+    }
+
+    fn live_session(now: Instant) -> MeetingSession {
+        let mut host = MeetingSession::new_waiting(7, 1, now).unwrap();
+        host.open_live_session(SessionKey::from_bytes([1; 32]), now)
+            .unwrap();
+        host
+    }
+
+    #[test]
+    fn the_code_showing_when_someone_leaves_lets_them_return_for_a_while() {
+        let start = Instant::now();
+        let mut host = live_session(start);
+        let shown = host.second_pin().unwrap().to_owned();
+        let slot = host.second_slot_id().unwrap();
+        host.keep_code_for_return(start);
+        host.adopt_group_key(SessionKey::from_bytes([2; 32]))
+            .unwrap();
+        assert_ne!(host.second_pin().unwrap(), shown);
+        assert!(host.accepts_code_attempt(&slot));
+        assert_eq!(host.return_pin(&slot), Some(shown.as_str()));
+        assert_eq!(host.return_slot_ids(), vec![slot]);
+
+        let almost = start + RETURN_WINDOW - Duration::from_secs(1);
+        assert!(host.take_expired_return_slots(almost).is_empty());
+        assert_eq!(
+            host.take_expired_return_slots(start + RETURN_WINDOW),
+            vec![slot]
+        );
+        assert!(!host.accepts_code_attempt(&slot));
+        assert_eq!(host.return_pin(&slot), None);
+    }
+
+    #[test]
+    fn a_code_that_changed_for_another_reason_stops_working_at_once() {
+        let now = Instant::now();
+        let mut host = live_session(now);
+        let slot = host.second_slot_id().unwrap();
+        host.adopt_group_key(SessionKey::from_bytes([3; 32]))
+            .unwrap();
+        assert!(!host.accepts_code_attempt(&slot));
+        assert!(host.return_slot_ids().is_empty());
+    }
+
+    #[test]
+    fn a_returning_code_allows_three_wrong_tries_and_keeps_the_count() {
+        let now = Instant::now();
+        let mut host = live_session(now);
+        let slot = host.second_slot_id().unwrap();
+        assert_eq!(host.record_wrong_code(slot), WrongCode::Counted);
+        host.keep_code_for_return(now);
+        host.adopt_group_key(SessionKey::from_bytes([4; 32]))
+            .unwrap();
+        assert_eq!(host.record_wrong_code(slot), WrongCode::Counted);
+        assert!(host.accepts_code_attempt(&slot));
+        assert_eq!(host.record_wrong_code(slot), WrongCode::Retired);
+        assert!(!host.accepts_code_attempt(&slot));
+        assert!(host.return_slot_ids().is_empty());
+    }
+
+    #[test]
+    fn only_the_latest_few_returning_codes_are_kept() {
+        let now = Instant::now();
+        let mut host = live_session(now);
+        let mut slots = Vec::new();
+        let mut dropped = Vec::new();
+        for key in 10..20u8 {
+            slots.push(host.second_slot_id().unwrap());
+            dropped.extend(host.keep_code_for_return(now));
+            host.adopt_group_key(SessionKey::from_bytes([key; 32]))
+                .unwrap();
+        }
+        let kept = host.return_slot_ids();
+        assert!(kept.len() <= MAX_RETURN_CODES);
+        assert!(kept.iter().all(|slot| slots[5..].contains(slot)));
+        assert!(dropped.contains(&slots[0]) || kept.contains(&slots[0]));
+        assert!(dropped.len() + kept.len() >= slots.len() - 1);
+    }
+
+    #[test]
+    fn a_line_that_always_loses_keeps_its_quality_and_a_full_one_does_not() {
+        let mut dice = 0x2545_f491_4f6c_dd1du64;
+        for (lost, capacity, least, most) in [
+            (0.05, 9_000.0, 900, 2_800),
+            (0.15, 9_000.0, 700, 2_800),
+            (0.0, 500.0, 100, 560),
+        ] {
+            let mut rate = GccRateController::new(1_500);
+            let begin = Instant::now();
+            let mut sum = 0;
+            for step in 0..480u32 {
+                let sent = f64::from(rate.target_video_kbps()) + 60.0;
+                let packets = (sent * 250.0 / 8.0 / 1_100.0).ceil().max(12.0) as u32;
+                let gone = (0..packets)
+                    .filter(|_| {
+                        dice ^= dice << 13;
+                        dice ^= dice >> 7;
+                        dice ^= dice << 17;
+                        (dice % 10_000) as f64 / 10_000.0 < lost
+                    })
+                    .count() as f64;
+                let through = (sent * (1.0 - gone / f64::from(packets))).min(capacity);
+                let loss = 1.0 - through / sent;
+                let report = ReceiverTelemetry {
+                    highest_seq: step,
+                    packet_loss_bps: (loss * 10_000.0) as u16,
+                    jitter_ms: if sent > capacity { 60 } else { 10 },
+                    estimated_goodput_kbps: through as u32,
+                    flags: 1,
+                };
+                let now = begin + Duration::from_millis(250) * step;
+                rate.on_telemetry_with_tx(now, report, sent as u32);
+                if step >= 240 {
+                    sum += rate.target_video_kbps() / 240;
+                }
+            }
+            println!("{lost} lost, room for {capacity}: {sum} kbit/s");
+            assert!((least..=most).contains(&sum), "{lost} {capacity}: {sum}");
+        }
+    }
+
+    #[test]
+    fn a_big_picture_leaves_evenly_and_voice_goes_first() {
+        let mut queue = TwoLanePriorityQueue::new(512);
+        let begin = Instant::now();
+        for _ in 0..40 {
+            queue.push_video(vec![1; 1_160]);
+        }
+        let mut left = 0;
+        let mut most_at_once = 0;
+        let mut finished = None;
+        for step in 0..40u32 {
+            let now = begin + Duration::from_millis(3) * step;
+            queue.push_audio(vec![0; 100]);
+            let mut at_once = 0;
+            let mut voice_first = true;
+            while let Some(packet) = queue.pop_due(1_000, now) {
+                assert_eq!(packet[0] == 0, voice_first);
+                voice_first = false;
+                at_once += usize::from(packet[0] == 1);
+            }
+            left += at_once;
+            most_at_once = most_at_once.max(at_once);
+            if left == 40 {
+                finished.get_or_insert(step * 3);
+            }
+        }
+        println!("40 pieces: {most_at_once} at once, done after {finished:?} ms");
+        assert!(most_at_once <= 12);
+        assert!(finished.unwrap() <= 60);
+        queue.push_video(vec![1; 500]);
+        let later = begin + Duration::from_secs(1);
+        assert!(queue.pop_due(1_000, later).is_some());
+    }
+
+    #[test]
+    fn a_silent_muted_person_is_not_reported_as_lost() {
+        let start = Instant::now();
+        let mut monitor = RxLinkMonitor::new(start);
+        let mut now = start;
+        for seq in 1..40 {
+            now += Duration::from_millis(250);
+            monitor.on_packet(2, 4, seq, 60, now);
+            monitor.on_packet(2, 2, seq, 60, now);
+            assert_eq!(monitor.snapshot_and_reset(now).packet_loss_bps, 0);
+        }
+        monitor.on_packet(2, 0, 1, 100, now);
+        monitor.on_packet(2, 0, 11, 100, now);
+        assert!(monitor.snapshot_and_reset(now).packet_loss_bps > 7_000);
+    }
+
+    #[test]
+    fn the_shaky_connection_of_someone_who_went_quiet_is_forgotten() {
+        for keepalives in [false, true] {
+            let start = Instant::now();
+            let mut monitor = RxLinkMonitor::new(start);
+            let mut now = start;
+            for seq in 1..200 {
+                now += Duration::from_millis(if seq % 2 == 0 { 5 } else { 205 });
+                monitor.on_packet(2, 0, seq, 100, now);
+                monitor.on_packet(3, 0, seq, 100, start + Duration::from_millis(20) * seq);
+            }
+            assert!(monitor.snapshot_and_reset(now).jitter_ms > 150);
+            for seq in 200..400 {
+                now += Duration::from_millis(20);
+                monitor.on_packet(3, 0, seq, 100, now);
+                if keepalives && seq % 30 == 0 {
+                    monitor.on_packet(2, 0, seq, 100, now);
+                }
+                monitor.snapshot_and_reset(now);
+            }
+            assert!(monitor.snapshot_and_reset(now).jitter_ms < 20);
+        }
+    }
+
+    #[test]
+    fn quality_survives_silence_and_recovers_from_a_bad_spell() {
+        let lost = ReceiverTelemetry {
+            highest_seq: 1,
+            packet_loss_bps: 10_000,
+            jitter_ms: 8,
+            estimated_goodput_kbps: 4,
+            flags: 0,
+        };
+        let mut now = Instant::now();
+        let mut rate = GccRateController::new(2_400);
+        for _ in 0..80 {
+            now += Duration::from_millis(250);
+            rate.on_quiet_telemetry(now, lost);
+        }
+        assert_eq!(rate.target_video_kbps(), 2_400);
+        assert_eq!(rate.last_loss_bps(), 0);
+
+        for _ in 0..80 {
+            now += Duration::from_millis(250);
+            rate.on_telemetry_with_tx(now, lost, 700);
+        }
+        assert_eq!(
+            QualityTier::from_available_kbps(rate.target_video_kbps()),
+            QualityTier::Tier0AudioOnly
+        );
+        for _ in 0..60 {
+            now += Duration::from_millis(250);
+            rate.on_quiet_telemetry(now, lost);
+        }
+        assert_eq!(rate.target_video_kbps(), QUIET_RECOVERY_KBPS);
+    }
+
+    #[test]
+    fn a_link_that_delivers_nothing_lowers_the_quality() {
+        let mut now = Instant::now();
+        let mut rate = GccRateController::new(2_400);
+        for _ in 0..40 {
+            now += Duration::from_millis(250);
+            rate.on_telemetry_with_tx(
+                now,
+                ReceiverTelemetry {
+                    highest_seq: 1,
+                    packet_loss_bps: 0,
+                    jitter_ms: 8,
+                    estimated_goodput_kbps: 4,
+                    flags: 0,
+                },
+                700,
+            );
+        }
+        assert_eq!(
+            QualityTier::from_available_kbps(rate.target_video_kbps()),
+            QualityTier::Tier0AudioOnly
+        );
+    }
+
+    #[test]
+    fn several_people_talking_do_not_look_like_a_shaky_connection() {
+        let start = Instant::now();
+        let mut monitor = RxLinkMonitor::new(start);
+        for step in 0..400u32 {
+            let base = start + Duration::from_millis(20 * u64::from(step));
+            monitor.on_packet(2, 0, step, 100, base);
+            monitor.on_packet(3, 0, step, 100, base + Duration::from_millis(3));
+            monitor.on_packet(4, 0, step, 100, base + Duration::from_millis(11));
+        }
+        assert!(monitor.jitter_ms() <= 1, "{}", monitor.jitter_ms());
     }
 
     #[test]

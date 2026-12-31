@@ -2,8 +2,11 @@ slint::include_modules!();
 
 mod cleanup;
 pub mod protection;
+mod screen;
 pub mod share;
 mod update;
+
+pub use core_media::set_screen_turn_source;
 
 use core_crypto::cpace_oquake::{
     CpaceOquakeAnswer, CpaceOquakeOffer, cpace_oquake_answer, cpace_oquake_confirm,
@@ -12,42 +15,44 @@ use core_crypto::cpace_oquake::{
 use core_crypto::oquake::DST_CPACEOQUAKE_P384_1024;
 use core_crypto::pq_mlkem1024::OsEntropy;
 use core_crypto::{
-    ORG_REJOIN_SECRET_LEN, PIN_ALPHABET, PIN_LEN, PinCode, SessionKey, compute_slot_id,
-    derive_organizer_rejoin, derive_room_peer_tag,
+    MediaV3Header, ORG_REJOIN_SECRET_LEN, PIN_ALPHABET, PIN_LEN, PinCode, SessionKey,
+    compute_slot_id, derive_organizer_rejoin, derive_room_peer_tag,
 };
 use core_dsp::{AudioCodecProfile, ThermalTier};
 use core_group::v3::{
     HushMeeting, bind_public_context, open_key_package, open_welcome, seal_key_package,
     seal_welcome,
 };
+use core_media::picture_line::{NEAR, PictureLine, WHOLE_PICTURE};
+use core_media::repair::{spares_for, spares_needed};
 use core_media::{
-    CameraCapture, CaptureTarget, DecodedRgbaFrame, FrameReassembler, LockFreeAudioEngine,
-    OpusMediaEncoder, OpusVoiceDecoder, OpusVoiceEncoder, ScreenCapture, ScreenSourceKind,
-    SystemAudioCapture, VOICE_BUNDLE_TIER, VOICE_FRAME_SAMPLES, VideoDecodeWorker,
-    VideoEncodeWorker, VideoProfile, VoicePacketBundler, VoicePacketUnpacker, frame_rms_f32,
-    list_screen_sources,
+    CameraCapture, CaptureTarget, EncodedVideoPacket, LockFreeAudioEngine, OpusMediaEncoder,
+    OpusVoiceDecoder, OpusVoiceEncoder, ScreenCapture, ScreenSourceKind, SystemAudioCapture,
+    VOICE_BUNDLE_TIER, VOICE_FRAME_SAMPLES, VideoDecodeWorker, VideoEncodeWorker, VideoProfile,
+    VoicePacketBundler, VoicePacketUnpacker, VoicePlayout, frame_rms_f32, list_screen_sources,
 };
 use core_net::chunk::{CHUNK_FRAME_TYPE, Chunk, Reassembler, Route, split_message};
 use core_net::cookie::COOKIE_CHALLENGE_TYPE;
 use core_net::hushv3::HUSH_BROADCAST;
 use core_net::relay_link::{RelayLink, relay_open_in_place, relay_seal, route_slot};
 use core_net::{
-    CONTROL_MAGIC, ControlSignal, LAN_DISCOVERY_PORT, LAN_MULTICAST_ADDR, MeetingSession,
-    NetProfile, NetworkImpairment, PROTOCOL_VERSION, QualityTier, ReceiverTelemetry, RxLinkMonitor,
-    TELEMETRY_INTERVAL, WrongCode, bind_lan_discovery_udp, bind_udp_for_target,
+    CONTROL_MAGIC, ControlSignal, MeetingSession, NetProfile, NetworkImpairment, PROTOCOL_VERSION,
+    QualityTier, ReceiverTelemetry, RxLinkMonitor, TELEMETRY_INTERVAL, WrongCode,
+    bind_lan_discovery_udp, bind_udp_for_target, lan_announce_targets,
 };
-use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
+use screen::{CallUi, CallView, PersonView, Picture};
+use slint::{ModelRc, Timer, TimerMode, VecModel};
 use std::borrow::Cow;
-use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::ErrorKind;
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use zeroize::{Zeroize, Zeroizing};
@@ -60,30 +65,59 @@ const CODE_COPIED_HOLD: Duration = Duration::from_millis(1_400);
 const CLIPBOARD_CLEAR_LIMIT: Duration = Duration::from_secs(1);
 const CAM_KEYFRAME_REQUEST_INTERVAL: Duration = Duration::from_millis(300);
 const SCREEN_KEYFRAME_REQUEST_INTERVAL: Duration = Duration::from_millis(600);
-const JOIN_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(8);
-const MAX_CALLBACK_ATTEMPTS: u32 = 3;
-const CALLBACK_RETRY_AFTER: Duration = Duration::from_secs(5);
+const LAN_ROUTE_PATIENCE: Duration = Duration::from_millis(600);
+const LAN_ROUNDS: u32 = 4;
+const RELAY_ROUTE_PATIENCE: Duration = Duration::from_millis(3_000);
+const RELAY_ROUNDS: u32 = 2;
+const JOIN_CONFIRM_LIMIT: Duration = Duration::from_secs(12);
+const LAN_JOIN_RETRIES_MS: [u64; 5] = [120, 200, 300, 400, 600];
+const RELAY_JOIN_RETRIES_MS: [u64; 4] = [400, 700, 1_200, 2_000];
+const FASTEST_CONFIRM_RETRY: Duration = Duration::from_millis(200);
+const WELCOME_KEPT_FOR: Duration = Duration::from_secs(15);
+const WELCOME_REPEAT_AFTER: Duration = Duration::from_millis(150);
+const RETIRED_SLOT_GRACE: Duration = Duration::from_secs(5);
+const MOST_COMMITS_KEPT: usize = 8;
+const PIECES_KEPT_FOR: Duration = Duration::from_millis(600);
+const MOST_PIECES_KEPT: usize = 600;
+const MOST_WANTED: usize = 60;
+const ECHO_EVERY: Duration = Duration::from_secs(1);
+const STILL_CONNECTED: Duration = Duration::from_secs(4);
+const COMMIT_REPEAT_AFTER: Duration = Duration::from_millis(400);
+const MOST_VOICE_FRAMES_HELD: u32 = 8;
+const LEAST_PACKETS_TO_JUDGE_LOSS: u32 = 4;
+const GOODBYE_COPIES: usize = 3;
 const RELAY_EXPIRED_LAN_GRACE: Duration = Duration::from_millis(450);
-const SCREEN_TILE_PEER_ID: i32 = -1;
-const GRID_GAP: f32 = 8.0;
+const QUALITY_HOLD: Duration = Duration::from_secs(8);
+const CALL_STEP: Duration = Duration::from_millis(3);
+const VIEW_STEP: Duration = Duration::from_millis(15);
+const ENDING_LIMIT: Duration = Duration::from_millis(400);
 const DEFAULT_RELAY_ADDR: &str = "127.0.0.1:3478";
 const LICENSE_VERSION: &str = "2026-12-14";
 const LICENSE_TEXT: &str = include_str!("../../../LICENSE");
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 static DIRECT_CONTROL_MESSAGE_ID: AtomicU32 = AtomicU32::new(1);
 static MEDIA_PERMISSIONS: AtomicU32 = AtomicU32::new(0);
-static MEDIA_PERMISSION_NOTIFY: OnceLock<Box<dyn Fn(bool, bool) + Send + Sync>> = OnceLock::new();
+static MEDIA_PERMISSION_NOTIFY: std::sync::Mutex<Option<PermissionNotice>> =
+    std::sync::Mutex::new(None);
 static MEDIA_PERMISSION_REQUEST: OnceLock<fn()> = OnceLock::new();
 static CLIPBOARD_WRITER: OnceLock<fn(&str)> = OnceLock::new();
 static CLIPBOARD_CLEARER: OnceLock<fn(&[String])> = OnceLock::new();
 #[cfg(not(target_os = "android"))]
 static CODE_CLIPBOARD: std::sync::Mutex<Option<arboard::Clipboard>> = std::sync::Mutex::new(None);
+#[cfg(not(target_os = "android"))]
+static CODE_CLEARING: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>> =
+    std::sync::Mutex::new(None);
 static PROFILE_ROOT_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
+static CALL_LISTENER: OnceLock<fn(bool)> = OnceLock::new();
+static OPEN_CALLS: std::sync::Mutex<u32> = std::sync::Mutex::new(0);
+static LAST_MEETING: std::sync::Mutex<Option<LastMeeting>> = std::sync::Mutex::new(None);
 
 pub fn set_media_permission_state(camera: bool, microphone: bool) {
     let state = u32::from(camera) | (u32::from(microphone) << 1);
     MEDIA_PERMISSIONS.store(state, Ordering::Release);
-    if let Some(notify) = MEDIA_PERMISSION_NOTIFY.get() {
+    if let Ok(notify) = MEDIA_PERMISSION_NOTIFY.lock()
+        && let Some(notify) = notify.as_ref()
+    {
         notify(camera, microphone);
     }
 }
@@ -104,6 +138,24 @@ pub fn media_permission_state() -> Option<(bool, bool)> {
     }
     let state = MEDIA_PERMISSIONS.load(Ordering::Acquire);
     Some((state & 1 != 0, state & 2 != 0))
+}
+
+pub fn set_call_listener(listener: fn(bool)) {
+    let _ = CALL_LISTENER.set(listener);
+}
+
+fn count_calls(change: impl FnOnce(u32) -> u32) {
+    let Ok(mut open) = OPEN_CALLS.lock() else {
+        return;
+    };
+    let was_in_call = *open > 0;
+    *open = change(*open);
+    let in_call = *open > 0;
+    if was_in_call != in_call
+        && let Some(listener) = CALL_LISTENER.get()
+    {
+        listener(in_call);
+    }
 }
 
 pub fn set_clipboard_writer(writer: fn(&str)) {
@@ -705,6 +757,107 @@ struct PendingGuestPake {
     host_sender_id: u16,
 }
 
+struct LastMeeting {
+    codes: Vec<Zeroizing<String>>,
+    slot_id: [u8; 8],
+    secret: Zeroizing<[u8; ORG_REJOIN_SECRET_LEN]>,
+}
+
+struct JoinRoute {
+    slot_id: [u8; 8],
+    secret: Zeroizing<Vec<u8>>,
+}
+
+struct JoinPlan {
+    routes: Vec<JoinRoute>,
+    step: usize,
+    step_started: Instant,
+    offer: ControlSignal,
+    lan_message_id: u32,
+    lan_sends: usize,
+    next_lan_send: Instant,
+    relay_sends: usize,
+    next_relay_send: Instant,
+    last_offer_sent: Instant,
+}
+
+struct JoinFinish {
+    signals: [ControlSignal; 2],
+    host: SocketAddr,
+    answered_at: Instant,
+    next_send: Instant,
+    gap: Duration,
+}
+
+struct SentWelcome {
+    slot_id: [u8; 8],
+    signal: ControlSignal,
+    first_sent: Instant,
+    last_sent: Instant,
+}
+
+struct SentPiece {
+    stream: u8,
+    frame_id: u32,
+    index: u16,
+    sealed: Vec<u8>,
+    at: Instant,
+}
+
+type PermissionNotice = Box<dyn Fn(bool, bool) + Send + Sync>;
+
+struct CallProfile {
+    name: String,
+    device_key: [u8; 32],
+}
+
+#[derive(Clone, Default)]
+struct CallFlags {
+    mic_muted: Arc<AtomicBool>,
+    camera_on: Arc<AtomicBool>,
+    sharing: Arc<AtomicBool>,
+}
+
+impl CallFlags {
+    fn reset(&self) {
+        for flag in [&self.mic_muted, &self.camera_on, &self.sharing] {
+            flag.store(false, Ordering::Relaxed);
+        }
+    }
+}
+
+struct CallNetwork {
+    socket: UdpSocket,
+    relay_addr: SocketAddr,
+    relay_key: Option<[u8; 32]>,
+}
+
+enum CallStart {
+    Host(PinCode),
+    Guest(PinCode),
+}
+
+enum CallCommand {
+    Rename(String),
+    Microphone { muted: bool },
+    Camera { on: bool },
+    ShareScreen { target: CaptureTarget, sound: bool },
+    StopSharing,
+}
+
+struct OpenCall {
+    commands: Option<Sender<CallCommand>>,
+    thread: Option<JoinHandle<()>>,
+    flags: CallFlags,
+    share_worker: Option<JoinHandle<bool>>,
+    copied_codes: Vec<String>,
+}
+
+thread_local! {
+    static OPEN_CALL: RefCell<Option<OpenCall>> = const { RefCell::new(None) };
+    static COPIED_NOTICE: Cell<u64> = const { Cell::new(0) };
+}
+
 struct ActiveRuntime {
     socket: UdpSocket,
     lan_socket: Option<UdpSocket>,
@@ -716,19 +869,25 @@ struct ActiveRuntime {
     session: MeetingSession,
     v3: HushMeeting,
     is_group_host: bool,
+    group_host: u16,
+    last_silence: Option<Instant>,
+    took_over_in_silence: bool,
+    said_goodbye: HashSet<u16>,
+    member_slot: [u8; 8],
     group_sas_dirty: bool,
     control_reassembler: Reassembler,
     pending_host_pakes: HashMap<u16, PendingHostPake>,
     pending_guest_pake: Option<PendingGuestPake>,
     joiner_awaiting_host_confirm: bool,
-    pending_join_raw: Option<Vec<u8>>,
-    pending_org_fallback: Option<([u8; 8], [u8; ORG_REJOIN_SECRET_LEN])>,
-    used_org_rejoin: Option<([u8; 8], [u8; ORG_REJOIN_SECRET_LEN])>,
-    join_started_at: Option<Instant>,
+    join_plan: Option<JoinPlan>,
+    join_finish: Option<JoinFinish>,
+    sent_welcomes: HashMap<u16, SentWelcome>,
+    recent_commits: VecDeque<(u32, ControlSignal)>,
+    commits_repeated_at: HashMap<u16, Instant>,
+    retired_slots: Vec<([u8; 8], Instant)>,
+    known_codes: Vec<Zeroizing<String>>,
     relay_expired_at: Option<Instant>,
     relay_key: Option<[u8; 32]>,
-    callback_attempts: u32,
-    last_callback_at: Option<Instant>,
     audio: Option<LockFreeAudioEngine>,
     opus_enc: OpusVoiceEncoder,
     voice_bundler: VoicePacketBundler,
@@ -744,8 +903,6 @@ struct ActiveRuntime {
     opus_screen_decs: HashMap<u16, (OpusVoiceDecoder, u32)>,
     camera: Option<CameraCapture>,
     screen: Option<ScreenCapture>,
-    local_cam_frame: Option<Image>,
-    local_screen_frame: Option<Image>,
     cam_encode_worker: VideoEncodeWorker,
     screen_encode_worker: Option<VideoEncodeWorker>,
     cam_decode_worker: VideoDecodeWorker,
@@ -753,11 +910,14 @@ struct ActiveRuntime {
     active_profile: VideoProfile,
     active_screen_profile: VideoProfile,
     active_thermal: ThermalTier,
-    cam_reassemblers: HashMap<u16, FrameReassembler>,
-    screen_reassemblers: HashMap<u16, FrameReassembler>,
+    cam_reassemblers: HashMap<u16, PictureLine>,
+    screen_reassemblers: HashMap<u16, PictureLine>,
+    picture_tiers: HashMap<(u16, u8), u8>,
+    round_trips: HashMap<u16, Duration>,
+    echo: (u32, Instant),
+    repair_seq: [u32; 4],
+    sent_pieces: VecDeque<SentPiece>,
     remote_order: Vec<u16>,
-    remote_cam_images: HashMap<u16, Image>,
-    remote_screen_images: HashMap<u16, Image>,
     remote_cam_on: HashMap<u16, bool>,
     remote_screen_on: HashMap<u16, bool>,
     remote_cam_last_frame: HashMap<u16, Instant>,
@@ -775,8 +935,6 @@ struct ActiveRuntime {
     local_last_spoke: Instant,
     local_screen_audio_until: Instant,
     sticky_speaker: Option<u16>,
-    pinned_peer: Option<i32>,
-    view_mode: u8,
     cam_pkt_seq: u32,
     screen_pkt_seq: u32,
     audio_seq: u32,
@@ -790,45 +948,18 @@ struct ActiveRuntime {
     local_speaking_until: Instant,
     last_keyframe_force: Instant,
     last_governor_tick: Instant,
+    quality_hold_until: Instant,
     last_register_ping: Instant,
     last_telemetry_send: Instant,
     last_meta_send: Instant,
     last_org_sync_send: Instant,
-    code_copied_until: Option<Instant>,
-    share_worker: Option<JoinHandle<bool>>,
-    last_ui_sync: Instant,
-    ui_dirty: bool,
-    copied_codes: Vec<String>,
-    playout: Playout,
-    playout_next: Instant,
-}
-
-#[derive(Default)]
-struct Playout {
-    queues: HashMap<(u16, u8), VecDeque<[f32; VOICE_FRAME_SAMPLES]>>,
-}
-
-impl Playout {
-    fn push(&mut self, source: (u16, u8), frame: [f32; VOICE_FRAME_SAMPLES]) {
-        let queue = self.queues.entry(source).or_default();
-        if queue.len() > 6 && frame_rms_f32(&frame) < 0.0035 {
-            return;
-        }
-        if queue.len() >= 16 {
-            queue.pop_front();
-        }
-        queue.push_back(frame);
-    }
-
-    fn next_frame(&mut self) -> [f32; VOICE_FRAME_SAMPLES] {
-        let mut mixed = [0.0f32; VOICE_FRAME_SAMPLES];
-        for frame in self.queues.values_mut().filter_map(VecDeque::pop_front) {
-            for (dst, s) in mixed.iter_mut().zip(frame) {
-                *dst += s;
-            }
-        }
-        mixed.map(|s| s.clamp(-0.98, 0.98))
-    }
+    last_view: Instant,
+    shown_speaking: bool,
+    shown_code: String,
+    security_code_shown: bool,
+    profile: Arc<CallProfile>,
+    playout: VoicePlayout,
+    media_packets_sent: [u32; 2],
 }
 
 fn enqueue_meeting_media(
@@ -840,10 +971,10 @@ fn enqueue_meeting_media(
     plaintext: &[u8],
 ) -> Result<(), core_group::v3::HushMeetingError> {
     let sealed = v3.seal_media(session.room_id, stream_tier, media_kind, seq_num, plaintext)?;
-    if media_kind != 1 && media_kind != 7 {
-        session.tx_queue.push_audio(sealed);
-    } else {
+    if matches!(media_kind, 1 | 7 | 9 | 10) {
         session.tx_queue.push_video(sealed);
+    } else {
+        session.tx_queue.push_audio(sealed);
     }
     Ok(())
 }
@@ -864,9 +995,18 @@ impl ActiveRuntime {
         cam_encode_worker: VideoEncodeWorker,
         active_profile: VideoProfile,
         active_screen_profile: VideoProfile,
+        profile: Arc<CallProfile>,
         now: Instant,
     ) -> Self {
+        count_calls(|open| open + 1);
         let past = now - Duration::from_secs(30);
+        let mut member_slot = [0u8; 8];
+        getrandom::fill(&mut member_slot).expect("os csprng failure");
+        let group_host = if is_group_host {
+            session.local_sender_id
+        } else {
+            HUSH_BROADCAST
+        };
         Self {
             socket,
             lan_socket,
@@ -878,19 +1018,25 @@ impl ActiveRuntime {
             session,
             v3,
             is_group_host,
+            group_host,
+            last_silence: None,
+            took_over_in_silence: false,
+            said_goodbye: HashSet::new(),
+            member_slot,
             group_sas_dirty: false,
             control_reassembler: Reassembler::default(),
             pending_host_pakes: HashMap::new(),
             pending_guest_pake: None,
             joiner_awaiting_host_confirm: false,
-            pending_join_raw: None,
-            pending_org_fallback: None,
-            used_org_rejoin: None,
-            join_started_at: None,
+            join_plan: None,
+            join_finish: None,
+            sent_welcomes: HashMap::new(),
+            recent_commits: VecDeque::new(),
+            commits_repeated_at: HashMap::new(),
+            retired_slots: Vec::new(),
+            known_codes: Vec::new(),
             relay_expired_at: None,
             relay_key,
-            callback_attempts: 0,
-            last_callback_at: None,
             audio,
             opus_enc,
             voice_bundler: VoicePacketBundler::new(),
@@ -906,8 +1052,6 @@ impl ActiveRuntime {
             opus_screen_decs: HashMap::new(),
             camera: None,
             screen: None,
-            local_cam_frame: None,
-            local_screen_frame: None,
             cam_encode_worker,
             screen_encode_worker: None,
             cam_decode_worker: VideoDecodeWorker::start(),
@@ -917,9 +1061,12 @@ impl ActiveRuntime {
             active_thermal: ThermalTier::Nominal,
             cam_reassemblers: HashMap::new(),
             screen_reassemblers: HashMap::new(),
+            picture_tiers: HashMap::new(),
+            round_trips: HashMap::new(),
+            echo: (0, past),
+            repair_seq: [0; 4],
+            sent_pieces: VecDeque::new(),
             remote_order: Vec::new(),
-            remote_cam_images: HashMap::new(),
-            remote_screen_images: HashMap::new(),
             remote_cam_on: HashMap::new(),
             remote_screen_on: HashMap::new(),
             remote_cam_last_frame: HashMap::new(),
@@ -937,8 +1084,6 @@ impl ActiveRuntime {
             local_last_spoke: past,
             local_screen_audio_until: past,
             sticky_speaker: None,
-            pinned_peer: None,
-            view_mode: 0,
             cam_pkt_seq: 0,
             screen_pkt_seq: 0,
             audio_seq: 0,
@@ -952,17 +1097,18 @@ impl ActiveRuntime {
             local_speaking_until: now,
             last_keyframe_force: now,
             last_governor_tick: now,
+            quality_hold_until: now,
             last_register_ping: now,
             last_telemetry_send: now,
             last_meta_send: now,
             last_org_sync_send: now,
-            code_copied_until: None,
-            share_worker: None,
-            last_ui_sync: now,
-            ui_dirty: true,
-            copied_codes: Vec::new(),
-            playout: Playout::default(),
-            playout_next: now,
+            last_view: now - VIEW_STEP,
+            shown_speaking: false,
+            shown_code: String::new(),
+            security_code_shown: false,
+            profile,
+            playout: VoicePlayout::new(),
+            media_packets_sent: [0; 2],
         }
     }
 
@@ -983,17 +1129,115 @@ impl ActiveRuntime {
         )
     }
 
-    fn remember_copied_code(&mut self, code: &str) {
-        if !self.copied_codes.iter().any(|known| known == code) {
-            self.copied_codes.push(code.to_owned());
+    fn note_code(&mut self, code: &str) {
+        if !code.is_empty() && !self.known_codes.iter().any(|known| known.as_str() == code) {
+            self.known_codes.push(Zeroizing::new(code.to_owned()));
         }
+    }
+
+    fn say_goodbye(&mut self) {
+        let now = Instant::now();
+        if self.session.live_key().is_some()
+            && let Ok(bye) = self.v3.seal_media(self.session.room_id, 0, 3, 1, b"BYE")
+        {
+            for _ in 0..GOODBYE_COPIES {
+                send_media_packet(self, &bye, now);
+            }
+        }
+        if !self.is_group_host || !self.remote_order.is_empty() {
+            return;
+        }
+        let mut slots = Vec::from_iter(self.session.second_slot_id());
+        if !self.took_over_in_silence {
+            slots.extend(self.session.return_slot_ids());
+            slots.extend(self.retired_slots.drain(..).map(|(slot_id, _)| slot_id));
+            slots.extend(self.session.initial_slot_id());
+            slots.extend(self.session.organizer_rejoin_slot_id());
+        }
+        for slot_id in slots {
+            burn_slot(self, slot_id);
+        }
+    }
+
+    fn remember_for_return(&mut self) {
+        let Some((slot_id, secret)) = self.session.organizer_rejoin() else {
+            return;
+        };
+        if self.session.live_key().is_none() || self.known_codes.is_empty() {
+            return;
+        }
+        let Ok(mut last) = LAST_MEETING.lock() else {
+            return;
+        };
+        let mut codes = match last.take() {
+            Some(same) if same.slot_id == slot_id => same.codes,
+            _ => Vec::new(),
+        };
+        for code in std::mem::take(&mut self.known_codes) {
+            if !codes.contains(&code) {
+                codes.push(code);
+            }
+        }
+        *last = Some(LastMeeting {
+            codes,
+            slot_id,
+            secret: Zeroizing::new(secret),
+        });
     }
 }
 
 impl Drop for ActiveRuntime {
     fn drop(&mut self) {
+        count_calls(|open| open.saturating_sub(1));
+        self.say_goodbye();
+        self.remember_for_return();
+    }
+}
+
+impl Drop for OpenCall {
+    fn drop(&mut self) {
+        self.commands = None;
         clear_copied_codes(self.share_worker.take(), &self.copied_codes);
     }
+}
+
+fn tell_call(command: CallCommand) {
+    OPEN_CALL.with_borrow(|call| {
+        if let Some(commands) = call.as_ref().and_then(|call| call.commands.as_ref()) {
+            let _ = commands.send(command);
+        }
+    });
+}
+
+fn remember_copied_code(code: &str) {
+    OPEN_CALL.with_borrow_mut(|call| {
+        if let Some(call) = call.as_mut()
+            && !call.copied_codes.iter().any(|known| known == code)
+        {
+            call.copied_codes.push(code.to_owned());
+        }
+    });
+}
+
+fn was_copied_here(code: &str) -> bool {
+    OPEN_CALL.with_borrow(|call| {
+        call.as_ref()
+            .is_some_and(|call| call.copied_codes.iter().any(|known| known == code))
+    })
+}
+
+fn show_code_copied(ui: &AppWindow) {
+    ui.set_code_copied(true);
+    let notice = COPIED_NOTICE.get() + 1;
+    COPIED_NOTICE.set(notice);
+    let ui_weak = ui.as_weak();
+    Timer::single_shot(CODE_COPIED_HOLD, move || {
+        if COPIED_NOTICE.get() == notice
+            && let Some(ui) = ui_weak.upgrade()
+        {
+            ui.set_code_copied(false);
+        }
+    });
 }
 
 fn random_u32() -> u32 {
@@ -1002,15 +1246,15 @@ fn random_u32() -> u32 {
     u32::from_be_bytes(b)
 }
 
-static UPDATE_WINDOW: OnceLock<slint::Weak<AppWindow>> = OnceLock::new();
+static UPDATE_WINDOW: std::sync::Mutex<Option<slint::Weak<AppWindow>>> =
+    std::sync::Mutex::new(None);
 static UPDATE_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
 pub fn publish_update(version: String, url: String) {
     update::set_pending(version.clone(), url);
-    let Some(weak) = UPDATE_WINDOW.get() else {
+    let Some(weak) = UPDATE_WINDOW.lock().ok().and_then(|weak| weak.clone()) else {
         return;
     };
-    let weak = weak.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(ui) = weak.upgrade() {
             ui.set_update_available(true);
@@ -1033,12 +1277,6 @@ fn random_u16() -> u16 {
     let mut b = [0u8; 2];
     getrandom::fill(&mut b).expect("os csprng failure");
     u16::from_be_bytes(b).max(1)
-}
-
-fn decoded_to_slint_image(frame: DecodedRgbaFrame) -> Image {
-    let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(frame.width as u32, frame.height as u32);
-    buffer.make_mut_bytes().copy_from_slice(&frame.rgba);
-    Image::from_rgba8(buffer)
 }
 
 fn active_code(ui: &AppWindow) -> slint::SharedString {
@@ -1129,7 +1367,9 @@ fn clear_copied_codes(share_worker: Option<JoinHandle<bool>>, codes: &[String]) 
             }
             let _ = done.send(());
         });
-        let _ = finished.recv_timeout(CLIPBOARD_CLEAR_LIMIT);
+        if let Ok(mut clearing) = CODE_CLEARING.lock() {
+            *clearing = Some(finished);
+        }
     }
     #[cfg(target_os = "android")]
     {
@@ -1140,6 +1380,234 @@ fn clear_copied_codes(share_worker: Option<JoinHandle<bool>>, codes: &[String]) 
             && let Some(clearer) = CLIPBOARD_CLEARER.get()
         {
             clearer(codes);
+        }
+    }
+}
+
+fn finish_clearing_codes() {
+    #[cfg(not(target_os = "android"))]
+    if let Some(clearing) = CODE_CLEARING.lock().ok().and_then(|mut last| last.take()) {
+        let _ = clearing.recv_timeout(CLIPBOARD_CLEAR_LIMIT);
+    }
+}
+
+fn bridge_voice_gaps(rt: &mut ActiveRuntime) {
+    for (&peer_id, dec) in &mut rt.opus_decs {
+        let source = (peer_id, 0);
+        let Some(unpacker) = rt.voice_unpackers.get_mut(&peer_id) else {
+            continue;
+        };
+        let runs_dry = rt.playout.runs_dry(source);
+        if runs_dry {
+            unpacker.skip_missing(rt.playout.concealed_frames(source));
+        } else if rt.playout.is_silent(source) {
+            unpacker.skip_missing(u32::MAX);
+        } else {
+            continue;
+        }
+        let held = unpacker.drain_playable(dec, 0);
+        if held.is_empty() && runs_dry && rt.playout.may_conceal(source) {
+            rt.playout.push_concealment(source, &dec.decode_plc_20ms());
+        }
+        for (pcm, _) in held {
+            rt.playout.push(source, &pcm);
+        }
+    }
+}
+
+fn hear_voice(
+    rt: &mut ActiveRuntime,
+    peer_id: u16,
+    stream_tier: u8,
+    payload: &[u8],
+    now: Instant,
+) -> Vec<[f32; VOICE_FRAME_SAMPLES]> {
+    rt.remote_audio_last_rx.insert(peer_id, now);
+    if let std::collections::hash_map::Entry::Vacant(v) = rt.opus_decs.entry(peer_id)
+        && let Ok(dec) = OpusVoiceDecoder::new()
+    {
+        v.insert(dec);
+    }
+    let unpacker = rt.voice_unpackers.entry(peer_id).or_default();
+    unpacker.push_packet(stream_tier, payload);
+    let Some(dec) = rt.opus_decs.get_mut(&peer_id) else {
+        return Vec::new();
+    };
+    let hold = if rt.playout.is_silent((peer_id, 0)) {
+        u32::MAX
+    } else {
+        MOST_VOICE_FRAMES_HELD
+    };
+    let mut frames = Vec::new();
+    for (pcm, is_real) in unpacker.drain_playable(dec, hold) {
+        if is_real {
+            let rms = frame_rms_f32(&pcm);
+            let tracker = rt.session.speakers.entry(peer_id).or_default();
+            let _ = tracker.update_20ms(rms, 0.012);
+            if rms > 0.0035 {
+                rt.remote_speaking_until
+                    .insert(peer_id, now + REMOTE_SPEAK_HOLD);
+                rt.remote_last_spoke.insert(peer_id, now);
+                rt.sticky_speaker = Some(peer_id);
+            }
+        }
+        frames.push(pcm);
+    }
+    frames
+}
+
+fn message_id_of(message: &[u8]) -> u32 {
+    message.iter().fold(0x811c_9dc5, |id, &byte| {
+        (id ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+    })
+}
+
+fn is_near(rt: &ActiveRuntime) -> bool {
+    !rt.round_trips.is_empty() && rt.round_trips.values().all(|&time| time <= NEAR)
+}
+
+fn send_picture(rt: &mut ActiveRuntime, stream: u8, encoded: &EncodedVideoPacket, now: Instant) {
+    let loss = rt.session.rate_controller.line_loss_bps();
+    let spares = spares_for(encoded, loss, is_near(rt));
+    for piece in &encoded.chunks {
+        let seq = if stream == 1 {
+            &mut rt.cam_pkt_seq
+        } else {
+            &mut rt.screen_pkt_seq
+        };
+        *seq = seq.wrapping_add(1);
+        let seq = *seq;
+        let room_id = rt.session.room_id;
+        let Ok(sealed) = rt.v3.seal_media(room_id, encoded.tier, stream, seq, piece) else {
+            continue;
+        };
+        if let (Some(id), Some(index)) = (piece.first_chunk(), piece[4..].first_chunk()) {
+            rt.sent_pieces.push_back(SentPiece {
+                stream,
+                frame_id: u32::from_be_bytes(*id),
+                index: u16::from_be_bytes(*index),
+                sealed: sealed.clone(),
+                at: now,
+            });
+        }
+        rt.session.tx_queue.push_video(sealed);
+    }
+    let old = |sent: &SentPiece| now.duration_since(sent.at) > PIECES_KEPT_FOR;
+    while rt.sent_pieces.len() > MOST_PIECES_KEPT || rt.sent_pieces.front().is_some_and(old) {
+        rt.sent_pieces.pop_front();
+    }
+    let kind = if stream == 1 { 9 } else { 10 };
+    for spare in spares {
+        let seq = next_repair_seq(rt, usize::from(kind) - 9);
+        let _ = rt.enqueue_sealed_media(kind, encoded.tier, seq, &spare);
+    }
+}
+
+fn next_repair_seq(rt: &mut ActiveRuntime, index: usize) -> u32 {
+    rt.repair_seq[index] = rt.repair_seq[index].wrapping_add(1);
+    rt.repair_seq[index]
+}
+
+fn send_again(rt: &mut ActiveRuntime, request: &[u8]) {
+    let Some((&[stream, high, low], wanted)) = request.split_first_chunk() else {
+        return;
+    };
+    if u16::from_be_bytes([high, low]) != rt.session.local_sender_id {
+        return;
+    }
+    let (wanted, _) = wanted.as_chunks::<6>();
+    for &[a, b, c, d, high, low] in wanted.iter().take(MOST_WANTED) {
+        let (frame_id, index) = (
+            u32::from_be_bytes([a, b, c, d]),
+            u16::from_be_bytes([high, low]),
+        );
+        for sent in rt.sent_pieces.iter().filter(|sent| {
+            sent.stream == stream
+                && sent.frame_id == frame_id
+                && (index == WHOLE_PICTURE || sent.index == index)
+        }) {
+            rt.session.tx_queue.push_video_first(sent.sealed.clone());
+        }
+    }
+}
+
+fn measure_distance(rt: &mut ActiveRuntime, now: Instant) {
+    if rt.session.live_key().is_some() && now.duration_since(rt.echo.1) >= ECHO_EVERY {
+        rt.echo = (rt.echo.0.wrapping_add(1), now);
+        let mut packet = vec![0u8];
+        packet.extend(rt.echo.0.to_be_bytes());
+        let seq = next_repair_seq(rt, 2);
+        let _ = rt.enqueue_sealed_media(11, 0, seq, &packet);
+    }
+}
+
+fn hear_echo(rt: &mut ActiveRuntime, peer_id: u16, packet: &[u8], now: Instant) {
+    match packet {
+        [0, call @ ..] if call.len() == 4 => {
+            let answer = [&[1], call, &peer_id.to_be_bytes()[..]].concat();
+            let seq = next_repair_seq(rt, 2);
+            let _ = rt.enqueue_sealed_media(11, 0, seq, &answer);
+        }
+        [1, a, b, c, d, high, low]
+            if u16::from_be_bytes([*high, *low]) == rt.session.local_sender_id
+                && u32::from_be_bytes([*a, *b, *c, *d]) == rt.echo.0 =>
+        {
+            let time = now.duration_since(rt.echo.1);
+            let known = rt.round_trips.entry(peer_id).or_insert(time);
+            *known = known.mul_f32(0.7) + time.mul_f32(0.3);
+        }
+        _ => {}
+    }
+}
+
+fn pass_on_pictures(rt: &mut ActiveRuntime, now: Instant) {
+    for stream in [1, 7] {
+        let lines = if stream == 1 {
+            &mut rt.cam_reassemblers
+        } else {
+            &mut rt.screen_reassemblers
+        };
+        let (mut ready, mut wanted) = (Vec::new(), Vec::new());
+        for (&peer_id, line) in lines {
+            let time = rt.round_trips.get(&peer_id).copied();
+            ready.extend(line.ready(time, now).into_iter().map(|p| (peer_id, p)));
+            wanted.push((peer_id, line.wanted(time, now)));
+        }
+        for (peer_id, (frame_id, picture)) in ready {
+            let tier = *rt.picture_tiers.get(&(peer_id, stream)).unwrap_or(&1);
+            let (worker, pause) = if stream == 1 {
+                (&rt.cam_decode_worker, CAM_KEYFRAME_REQUEST_INTERVAL)
+            } else {
+                (&rt.screen_decode_worker, SCREEN_KEYFRAME_REQUEST_INTERVAL)
+            };
+            if worker.submit(peer_id, tier, frame_id, picture) {
+                request_peer_keyframe(rt, peer_id, stream, pause, now);
+            }
+        }
+        for (peer_id, wanted) in wanted.into_iter().filter(|(_, wanted)| !wanted.is_empty()) {
+            let mut packet = vec![stream];
+            packet.extend(peer_id.to_be_bytes());
+            for (frame_id, index) in wanted.into_iter().take(MOST_WANTED) {
+                packet.extend(frame_id.to_be_bytes());
+                packet.extend(index.to_be_bytes());
+            }
+            let seq = next_repair_seq(rt, 3);
+            let _ = rt.enqueue_sealed_media(12, 0, seq, &packet);
+        }
+    }
+}
+
+fn feed_speaker(rt: &mut ActiveRuntime, now: Instant) {
+    let wanted = rt
+        .audio
+        .as_mut()
+        .map_or(0, |audio| audio.wanted_playback_frames(now));
+    for _ in 0..wanted {
+        bridge_voice_gaps(rt);
+        let frame = rt.playout.next_frame();
+        rt.opus_enc.feed_render_20ms(&frame);
+        if let Some(audio) = rt.audio.as_mut() {
+            audio.push_playback(&frame);
         }
     }
 }
@@ -1179,8 +1647,7 @@ fn send_control(
             sender_id: relay_link.borrow().sender_id(),
             kind: message[4],
         };
-        let message_id = DIRECT_CONTROL_MESSAGE_ID.fetch_add(1, Ordering::Relaxed);
-        if let Ok(datagrams) = split_message(route, message_id, None, &message) {
+        if let Ok(datagrams) = split_message(route, message_id_of(&message), None, &message) {
             for datagram in datagrams {
                 let _ = socket.send_to(&datagram, dst);
             }
@@ -1188,14 +1655,164 @@ fn send_control(
     }
 }
 
-fn send_join_everywhere(socket: &UdpSocket, relay_link: &RefCell<RelayLink>, raw: &[u8]) {
-    if let Ok(join) = ControlSignal::decode(raw) {
-        send_through_relay(socket, relay_link, &join);
+fn send_join_on_lan(socket: &UdpSocket, sender_id: u16, message_id: u32, offer: &ControlSignal) {
+    let message = offer.encode();
+    let route = Route {
+        slot_id: route_slot(offer),
+        sender_id,
+        kind: message[4],
+    };
+    let Ok(datagrams) = split_message(route, message_id, None, &message) else {
+        return;
+    };
+    let targets = if cfg!(test) {
+        Vec::new()
+    } else {
+        lan_announce_targets()
+    };
+    for target in targets {
+        for datagram in &datagrams {
+            let _ = socket.send_to(datagram, target);
+        }
     }
-    let mcast = SocketAddr::from((LAN_MULTICAST_ADDR, LAN_DISCOVERY_PORT));
-    let bcast = SocketAddr::from((Ipv4Addr::BROADCAST, LAN_DISCOVERY_PORT));
-    let _ = socket.send_to(raw, mcast);
-    let _ = socket.send_to(raw, bcast);
+}
+
+fn join_routes(pin: &PinCode, device_key: &[u8; 32]) -> Vec<JoinRoute> {
+    let mut routes = Vec::with_capacity(3);
+    let mut add = |slot_id: [u8; 8], secret: &[u8]| {
+        if !routes
+            .iter()
+            .any(|route: &JoinRoute| route.slot_id == slot_id)
+        {
+            routes.push(JoinRoute {
+                slot_id,
+                secret: Zeroizing::new(secret.to_vec()),
+            });
+        }
+    };
+    if let Ok(last) = LAST_MEETING.lock()
+        && let Some(last) = last.as_ref()
+        && last.codes.iter().any(|code| code.as_str() == pin.as_str())
+    {
+        add(last.slot_id, last.secret.as_slice());
+    }
+    add(compute_slot_id(pin), pin.as_str().as_bytes());
+    let (slot_id, secret) = derive_organizer_rejoin(device_key, pin);
+    add(slot_id, &secret);
+    routes
+}
+
+fn start_join_step(
+    rt: &mut ActiveRuntime,
+    routes: Vec<JoinRoute>,
+    step: usize,
+    now: Instant,
+) -> bool {
+    let route = &routes[step % routes.len()];
+    let sender_id = rt.session.local_sender_id;
+    let public_context =
+        bind_public_context(PROTOCOL_VERSION, &route.slot_id, sender_id, HUSH_BROADCAST);
+    let mut rng = OsEntropy;
+    let Ok((initiator, msg1)) = cpace_oquake_offer(&route.secret, &public_context, &[], &mut rng)
+    else {
+        return false;
+    };
+    rt.pending_guest_pake = Some(PendingGuestPake {
+        initiator: Some(initiator),
+        pake_key: None,
+        prs: route.secret.clone(),
+        slot_id: route.slot_id,
+        room_id: 0,
+        host_sender_id: HUSH_BROADCAST,
+    });
+    rt.joiner_awaiting_host_confirm = false;
+    rt.relay_expired_at = None;
+    rt.join_finish = None;
+    let offer = ControlSignal::PakeInit {
+        slot_id: route.slot_id,
+        room_id: 0,
+        sender_id,
+        target_sender_id: HUSH_BROADCAST,
+        payload: msg1,
+    };
+    rt.join_plan = Some(JoinPlan {
+        routes,
+        step,
+        step_started: now,
+        offer,
+        lan_message_id: DIRECT_CONTROL_MESSAGE_ID.fetch_add(1, Ordering::Relaxed),
+        lan_sends: 0,
+        next_lan_send: now,
+        relay_sends: 0,
+        next_relay_send: now,
+        last_offer_sent: now,
+    });
+    true
+}
+
+fn send_due_offers(rt: &mut ActiveRuntime, now: Instant) {
+    let sender_id = rt.session.local_sender_id;
+    let Some(plan) = rt.join_plan.as_mut() else {
+        return;
+    };
+    let retry =
+        |waits: &[u64], sends: usize| Duration::from_millis(waits[sends.min(waits.len() - 1)]);
+    if now >= plan.next_lan_send {
+        send_join_on_lan(&rt.socket, sender_id, plan.lan_message_id, &plan.offer);
+        plan.next_lan_send = now + retry(&LAN_JOIN_RETRIES_MS, plan.lan_sends);
+        plan.lan_sends += 1;
+        plan.last_offer_sent = now;
+    }
+    if now >= plan.next_relay_send {
+        send_through_relay(&rt.socket, &rt.relay_link, &plan.offer);
+        plan.next_relay_send = now + retry(&RELAY_JOIN_RETRIES_MS, plan.relay_sends);
+        plan.relay_sends += 1;
+        plan.last_offer_sent = now;
+    }
+}
+
+fn drive_join(rt: &mut ActiveRuntime, now: Instant) -> Option<String> {
+    if let Some(finish) = rt.join_finish.as_mut() {
+        if now.duration_since(finish.answered_at) >= JOIN_CONFIRM_LIMIT {
+            return Some("Call was missed".to_string());
+        }
+        if now >= finish.next_send {
+            finish.gap *= 2;
+            finish.next_send = now + finish.gap;
+            for signal in &finish.signals {
+                send_control(&rt.socket, &rt.relay_link, signal, finish.host);
+            }
+        }
+        return None;
+    }
+    let plan = rt.join_plan.as_ref()?;
+    let relay_answers = rt.relay_link.borrow().cookie().is_some();
+    let (patience, rounds) = if relay_answers {
+        (RELAY_ROUTE_PATIENCE, RELAY_ROUNDS)
+    } else {
+        (LAN_ROUTE_PATIENCE, LAN_ROUNDS)
+    };
+    let round = (plan.step / plan.routes.len()) as u32;
+    let patience = patience * (round + 1);
+    let relay_gave_up = rt
+        .relay_expired_at
+        .is_some_and(|at| now.duration_since(at) >= RELAY_EXPIRED_LAN_GRACE);
+    if relay_gave_up || now.duration_since(plan.step_started) >= patience {
+        let plan = rt.join_plan.take()?;
+        let next = plan.step + 1;
+        if next >= plan.routes.len() * rounds as usize
+            || !start_join_step(rt, plan.routes, next, now)
+        {
+            let message = if relay_gave_up {
+                "Meeting ended"
+            } else {
+                "Call was missed"
+            };
+            return Some(message.to_string());
+        }
+    }
+    send_due_offers(rt, now);
+    None
 }
 
 fn drain_udp_packets(socket: &UdpSocket, buf: &mut [u8], out: &mut Vec<(Vec<u8>, SocketAddr)>) {
@@ -1245,17 +1862,26 @@ fn open_relay_packet(
     }
 }
 
-fn send_media_packet(rt: &mut ActiveRuntime, pkt: &[u8], now: Instant) {
-    rt.tx_bytes_window = rt.tx_bytes_window.saturating_add((pkt.len() + 28) as u64);
-    let relay = rt.relay_addr;
-    let send_relay = rt.direct_peers.is_empty() || rt.has_relay_peers;
-    let has_relay = rt.has_relay_peers;
-    if send_relay {
-        let sealed = seal_relay_packet(rt.relay_key, pkt);
-        send_datagram(&rt.socket, &mut rt.net_sim, &sealed, relay, now);
+fn media_targets(rt: &ActiveRuntime) -> Vec<SocketAddr> {
+    let mut targets = Vec::with_capacity(rt.direct_peers.len() + 1);
+    if rt.direct_peers.is_empty() || rt.has_relay_peers {
+        targets.push(rt.relay_addr);
     }
     for &dst in rt.direct_peers.values() {
-        if dst != relay || !has_relay {
+        if !targets.contains(&dst) {
+            targets.push(dst);
+        }
+    }
+    targets
+}
+
+fn send_media_packet(rt: &mut ActiveRuntime, pkt: &[u8], now: Instant) {
+    rt.tx_bytes_window = rt.tx_bytes_window.saturating_add((pkt.len() + 28) as u64);
+    for dst in media_targets(rt) {
+        if dst == rt.relay_addr {
+            let sealed = seal_relay_packet(rt.relay_key, pkt);
+            send_datagram(&rt.socket, &mut rt.net_sim, &sealed, dst, now);
+        } else {
             send_datagram(&rt.socket, &mut rt.net_sim, pkt, dst, now);
         }
     }
@@ -1418,13 +2044,8 @@ fn send_peer_meta_now(
     let _ = rt.enqueue_sealed_media(4, 0, rt.meta_seq, &payload);
 }
 
-fn send_local_meta(
-    rt: &mut ActiveRuntime,
-    profile: &LocalProfile,
-    cam_on: bool,
-    screen_on: bool,
-    mic_muted: bool,
-) {
+fn send_local_meta(rt: &mut ActiveRuntime, cam_on: bool, screen_on: bool, mic_muted: bool) {
+    let profile = Arc::clone(&rt.profile);
     let (cam_live, scr_live) = local_media_flags(rt, cam_on, screen_on);
     send_peer_meta_now(
         rt,
@@ -1467,26 +2088,118 @@ fn register_slot(
 fn register_active_slots(rt: &ActiveRuntime) {
     let room_id = rt.session.room_id;
     let sender_id = rt.session.local_sender_id;
-    if let Some(slot_id) = rt.session.code_slot_to_register() {
-        register_slot(&rt.socket, &rt.relay_link, slot_id, room_id, sender_id);
-    }
-    if let Some(slot_id) = rt.session.organizer_rejoin_slot_id() {
+    let slots = if rt.is_group_host {
+        let mut slots = rt.session.return_slot_ids();
+        slots.extend(rt.session.organizer_rejoin_slot_id());
+        slots.extend(rt.session.code_slot_to_register());
+        slots
+    } else {
+        vec![rt.member_slot]
+    };
+    for slot_id in slots {
         register_slot(&rt.socket, &rt.relay_link, slot_id, room_id, sender_id);
     }
 }
 
-fn publish_group_sas(rt: &ActiveRuntime, ui: &AppWindow) {
-    if let Ok((line_1, line_2)) = rt.v3.security_code() {
-        ui.set_security_code_line_1(line_1.into());
-        ui.set_security_code_line_2(line_2.into());
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Departure {
+    Goodbye,
+    Silence,
+}
+
+fn next_group_host(roster: &[u16], local: u16, present: &[u16]) -> Option<u16> {
+    roster
+        .iter()
+        .copied()
+        .filter(|id| *id == local || present.contains(id))
+        .min()
+}
+
+fn hand_over_hosting(rt: &mut ActiveRuntime, leaving: u16, how: Departure, now: Instant) {
+    if rt.group_host != leaving {
+        return;
+    }
+    let Ok(roster) = rt.v3.member_sender_ids() else {
+        return;
+    };
+    let recent = |at: &Instant| now.duration_since(*at) < STILL_CONNECTED;
+    let mut present = rt.remote_order.clone();
+    if how == Departure::Silence {
+        present.retain(|id| rt.remote_last_seen.get(id).is_some_and(recent));
+        let others_were_here =
+            !rt.remote_order.is_empty() || rt.last_silence.as_ref().is_some_and(recent);
+        if present.is_empty() && others_were_here {
+            return;
+        }
+    }
+    let local = rt.session.local_sender_id;
+    if let Some(next) = next_group_host(&roster, local, &present) {
+        rt.group_host = next;
+        rt.is_group_host = next == local;
+        rt.took_over_in_silence = rt.is_group_host && how == Departure::Silence;
     }
 }
 
-fn align_group_roster(rt: &mut ActiveRuntime) {
-    let Ok(members) = rt.v3.member_sender_ids() else {
+fn keep_code_for_return(rt: &mut ActiveRuntime, now: Instant) {
+    for slot_id in rt.session.keep_code_for_return(now) {
+        rt.retired_slots.push((slot_id, now));
+    }
+}
+
+fn remove_absent_members(rt: &mut ActiveRuntime, tell_them: bool, now: Instant) {
+    let Ok(roster) = rt.v3.member_sender_ids() else {
         return;
     };
     let local = rt.session.local_sender_id;
+    let mut changed = false;
+    for id in roster {
+        if id == local || rt.remote_order.contains(&id) {
+            continue;
+        }
+        let Ok(commit) = rt.v3.remove_sender(id) else {
+            continue;
+        };
+        changed = true;
+        if tell_them || !rt.remote_order.is_empty() {
+            let slot_id = rt
+                .session
+                .second_slot_id()
+                .or_else(|| rt.session.initial_slot_id())
+                .unwrap_or([0; 8]);
+            spread_group_commit(rt, slot_id, commit, Some(id));
+        }
+    }
+    if changed {
+        adopt_group_code_key(rt, false, now);
+        rt.group_sas_dirty = true;
+    }
+}
+
+fn publish_group_sas(rt: &mut ActiveRuntime, ui: &CallUi) {
+    if let Ok((line_1, line_2)) = rt.v3.security_code() {
+        rt.security_code_shown = true;
+        ui.update(move |ui| {
+            ui.set_security_code_line_1(line_1.into());
+            ui.set_security_code_line_2(line_2.into());
+        });
+    }
+}
+
+fn align_group_roster(rt: &mut ActiveRuntime, before: &[u16]) {
+    let Ok(members) = rt.v3.member_sender_ids() else {
+        return;
+    };
+    let now = Instant::now();
+    let local = rt.session.local_sender_id;
+    for &peer_id in members
+        .iter()
+        .filter(|id| **id != local && !before.contains(id))
+    {
+        rt.said_goodbye.remove(&peer_id);
+        rt.session.note_sender_id(peer_id);
+        insert_remote_peer_sorted(rt, peer_id);
+        rt.remote_last_seen.entry(peer_id).or_insert(now);
+    }
     let stale: Vec<u16> = rt
         .remote_order
         .iter()
@@ -1494,15 +2207,9 @@ fn align_group_roster(rt: &mut ActiveRuntime) {
         .filter(|id| !members.contains(id))
         .collect();
     for peer_id in stale {
-        remove_remote_peer(rt, peer_id);
+        remove_remote_peer(rt, peer_id, Departure::Goodbye);
     }
-    for peer_id in members {
-        if peer_id != local {
-            rt.session.note_sender_id(peer_id);
-            insert_remote_peer_sorted(rt, peer_id);
-        }
-    }
-    rt.session.sync_participant_count(rt.v3.member_count());
+    rt.session.sync_participant_count(1 + rt.remote_order.len());
 }
 
 fn adopt_group_code_key(rt: &mut ActiveRuntime, activate: bool, now: Instant) {
@@ -1514,14 +2221,29 @@ fn adopt_group_code_key(rt: &mut ActiveRuntime, activate: bool, now: Instant) {
     } else {
         rt.session.adopt_group_key(code_key)
     };
-    if let Ok(Some(old_slot)) = changed {
-        burn_slot(rt, old_slot);
+    if let Ok(Some(old_slot)) = changed
+        && rt.session.return_pin(&old_slot).is_none()
+    {
+        rt.retired_slots.push((old_slot, now + RETIRED_SLOT_GRACE));
     }
     register_active_slots(rt);
 }
 
+fn burn_retired_slots(rt: &mut ActiveRuntime, now: Instant) {
+    let mut due = Vec::new();
+    rt.retired_slots.retain(|&(slot_id, at)| {
+        if now >= at {
+            due.push(slot_id);
+        }
+        now < at
+    });
+    for slot_id in due {
+        burn_slot(rt, slot_id);
+    }
+}
+
 fn spread_group_commit(
-    rt: &ActiveRuntime,
+    rt: &mut ActiveRuntime,
     slot_id: [u8; 8],
     payload: Vec<u8>,
     exclude: Option<u16>,
@@ -1539,12 +2261,52 @@ fn spread_group_commit(
             send_control(&rt.socket, &rt.relay_link, &signal, dst);
         }
     }
+    rt.commits_repeated_at.clear();
+    let replaced_epoch = (rt.v3.epoch().unwrap_or_default() as u32).wrapping_sub(1);
+    rt.recent_commits.push_back((replaced_epoch, signal));
+    if rt.recent_commits.len() > MOST_COMMITS_KEPT {
+        rt.recent_commits.pop_front();
+    }
+}
+
+fn repeat_missed_commits(rt: &mut ActiveRuntime, pkt: &[u8], src: SocketAddr, now: Instant) {
+    let Ok(header) = MediaV3Header::from_bytes(pkt) else {
+        return;
+    };
+    let current = rt.v3.epoch().unwrap_or_default() as u32;
+    let waited = |at: &Instant| now.duration_since(*at) >= COMMIT_REPEAT_AFTER;
+    let known_address =
+        src == rt.configured_relay || rt.direct_peers.get(&header.sender_id) == Some(&src);
+    if !rt.is_group_host
+        || !known_address
+        || header.room_id != rt.session.room_id
+        || header.epoch >= current
+        || !rt.remote_order.contains(&header.sender_id)
+        || !rt
+            .commits_repeated_at
+            .get(&header.sender_id)
+            .is_none_or(waited)
+    {
+        return;
+    }
+    let first_notice = rt
+        .commits_repeated_at
+        .insert(header.sender_id, now)
+        .is_none();
+    if first_notice {
+        return;
+    }
+    for (epoch, signal) in &rt.recent_commits {
+        if *epoch >= header.epoch {
+            send_control(&rt.socket, &rt.relay_link, signal, src);
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn admit_group_member(
     rt: &mut ActiveRuntime,
-    ui: &AppWindow,
+    ui: &CallUi,
     pending: &PendingHostPake,
     payload: &[u8],
     sender_id: u16,
@@ -1564,6 +2326,7 @@ fn admit_group_member(
         refuse_meeting_attempt(rt, ui, device_key, slot_id, sender_id, src);
         return;
     };
+    let before = rt.v3.member_sender_ids().unwrap_or_default();
     let Ok((commit, welcome)) = rt.v3.add_member(&key_package) else {
         return;
     };
@@ -1580,6 +2343,15 @@ fn admit_group_member(
         payload: sealed_welcome,
     };
     send_control(&rt.socket, &rt.relay_link, &welcome_signal, src);
+    rt.sent_welcomes.insert(
+        sender_id,
+        SentWelcome {
+            slot_id,
+            signal: welcome_signal,
+            first_sent: now,
+            last_sent: now,
+        },
+    );
 
     rt.session.note_sender_id(sender_id);
     rt.remote_last_seen.insert(sender_id, now);
@@ -1590,9 +2362,9 @@ fn admit_group_member(
     }
     let first_member = rt.session.live_key().is_none();
     adopt_group_code_key(rt, first_member, now);
-    align_group_roster(rt);
+    align_group_roster(rt, &before);
     publish_group_sas(rt, ui);
-    ui.set_e2ee_verified(false);
+    ui.update(|ui| ui.set_e2ee_verified(false));
     maybe_force_keyframe(rt, now);
     send_peer_meta_now(
         rt,
@@ -1603,7 +2375,6 @@ fn admit_group_member(
         local_name,
     );
     send_org_rejoin_now(rt);
-    rt.ui_dirty = true;
     let probe = ControlSignal::PunchProbe {
         room_id: rt.session.room_id,
         sender_id: rt.session.local_sender_id,
@@ -1613,7 +2384,7 @@ fn admit_group_member(
 
 fn refuse_meeting_attempt(
     rt: &mut ActiveRuntime,
-    ui: &AppWindow,
+    ui: &CallUi,
     device_key: &[u8; 32],
     slot_id: [u8; 8],
     sender_id: u16,
@@ -1626,16 +2397,17 @@ fn refuse_meeting_attempt(
         WrongCode::Retired if rt.session.initial_slot_id() == Some(slot_id) => {
             retire_initial_code(rt, ui, slot_id);
         }
+        WrongCode::Retired if rt.session.return_pin(&slot_id).is_some() => burn_slot(rt, slot_id),
         _ => {}
     }
 }
 
-fn retire_initial_code(rt: &ActiveRuntime, ui: &AppWindow, slot_id: [u8; 8]) {
+fn retire_initial_code(rt: &ActiveRuntime, ui: &CallUi, slot_id: [u8; 8]) {
     burn_slot(rt, slot_id);
-    ui.set_initial_pin("".into());
+    ui.update(|ui| ui.set_initial_pin("".into()));
 }
 
-fn replace_initial_code(rt: &mut ActiveRuntime, ui: &AppWindow, device_key: &[u8; 32]) {
+fn replace_initial_code(rt: &mut ActiveRuntime, ui: &CallUi, device_key: &[u8; 32]) {
     let old_org_slot = rt.session.organizer_rejoin_slot_id();
     let current_slot = rt.session.initial_slot_id();
     let Ok(Some(old_slot)) = rt.session.replace_initial_code() else {
@@ -1657,7 +2429,9 @@ fn replace_initial_code(rt: &mut ActiveRuntime, ui: &AppWindow, device_key: &[u8
             burn_slot(rt, old_org);
         }
         rt.session.set_organizer_rejoin(org_slot, org_secret);
-        ui.set_initial_pin(pin.as_str().into());
+        rt.note_code(pin.as_str());
+        let shown = pin.as_str().to_owned();
+        ui.update(move |ui| ui.set_initial_pin(shown.into()));
     }
     register_active_slots(rt);
 }
@@ -1668,458 +2442,27 @@ fn insert_remote_peer_sorted(rt: &mut ActiveRuntime, sender_id: u16) -> bool {
     }
     rt.remote_order.push(sender_id);
     rt.remote_order.sort_unstable();
-    rt.ui_dirty = true;
     true
 }
 
-fn grid_cell(n: usize, cols: usize, stage_w: f32, stage_h: f32) -> Option<(f32, f32, f32)> {
-    let rows = n.div_ceil(cols);
-    let cw = (stage_w - GRID_GAP * (cols.saturating_sub(1) as f32)) / cols as f32;
-    let ch = (stage_h - GRID_GAP * (rows.saturating_sub(1) as f32)) / rows as f32;
-    if cw <= 0.0 || ch <= 0.0 {
-        return None;
-    }
-    let fit_w = cw.min(ch * (16.0 / 9.0));
-    let fit_h = fit_w * (9.0 / 16.0);
-    Some((cw, ch, fit_w * fit_h))
-}
-
-fn choose_equal_grid_forced(n: usize, stage_w: f32, stage_h: f32) -> (usize, usize, bool) {
-    if n <= 1 {
-        return (1, 1, false);
-    }
-    if stage_w < 540.0 && n >= 3 {
-        let cols = 2usize;
-        let rows = n.div_ceil(cols);
-        return (cols, rows, rows >= 3);
-    }
-    let mut best = (1usize, n, 0.0f32);
-    for cols in 1..=n.min(4) {
-        if let Some((_, _, area)) = grid_cell(n, cols, stage_w, stage_h)
-            && area > best.2
-        {
-            best = (cols, n.div_ceil(cols), area);
-        }
-    }
-    let (cols, rows, _) = best;
-    let ch = (stage_h - GRID_GAP * (rows.saturating_sub(1) as f32)) / rows as f32;
-    let scrollable = n > 9 || ch < 120.0;
-    (cols, rows, scrollable)
-}
-
-fn choose_equal_grid(n: usize, stage_w: f32, stage_h: f32) -> Option<(usize, usize)> {
-    if n <= 1 {
-        return Some((1, 1));
-    }
-    let mut best: Option<(usize, usize, f32)> = None;
-    for cols in 1..=n {
-        let rows = n.div_ceil(cols);
-        if let Some((_, _, area)) = grid_cell(n, cols, stage_w, stage_h)
-            && best.is_none_or(|b| area > b.2)
-        {
-            best = Some((cols, rows, area));
-        }
-    }
-    let (cols, rows, _) = best?;
-    let (cw, ch, _) = grid_cell(n, cols, stage_w, stage_h)?;
-    if n > 6 || (n >= 5 && (cw < 230.0 || ch < 145.0)) || n >= 3 && (cw < 175.0 || ch < 115.0) {
-        None
-    } else {
-        Some((cols, rows))
-    }
-}
-
-fn sync_vec_model(model: &Rc<VecModel<ParticipantTile>>, items: &[ParticipantTile]) {
-    let cur_len = model.row_count();
-    let new_len = items.len();
-    let common = cur_len.min(new_len);
-    for (i, item) in items.iter().enumerate().take(common) {
-        model.set_row_data(i, item.clone());
-    }
-    if new_len > cur_len {
-        for item in &items[cur_len..] {
-            model.push(item.clone());
-        }
-    } else if cur_len > new_len {
-        for _ in new_len..cur_len {
-            model.remove(model.row_count() - 1);
-        }
-    }
-}
-
-fn make_remote_person_tile(rt: &ActiveRuntime, peer_id: u16, now: Instant) -> ParticipantTile {
-    let name = rt.remote_names.get(&peer_id).cloned().unwrap_or_default();
-    let cam_flag = *rt.remote_cam_on.get(&peer_id).unwrap_or(&false);
-    let is_muted = *rt.remote_muted.get(&peer_id).unwrap_or(&false);
-    let speaking = !is_muted
-        && rt
-            .remote_speaking_until
-            .get(&peer_id)
-            .is_some_and(|&until| now < until);
-    let img = rt
-        .remote_cam_images
-        .get(&peer_id)
-        .filter(|_| cam_flag)
-        .cloned();
-    let show_video = img.is_some();
-    let initial = name_initial(&name, false);
-    ParticipantTile {
-        peer_id: peer_id as i32,
-        frame: img.unwrap_or_default(),
-        cam_on: show_video,
-        is_speaking: speaking,
-        is_muted,
-        display_name: name.into(),
-        initial: initial.into(),
-        avatar_tone: (peer_id as i32) % 4,
-        row_items: 1,
-        ..ParticipantTile::default()
-    }
-}
-
-fn make_local_person_tile(
-    rt: &ActiveRuntime,
-    local_name: &str,
-    local_speaking: bool,
-    local_muted: bool,
-    cam_on: bool,
-) -> ParticipantTile {
-    let frame = rt.local_cam_frame.as_ref().filter(|_| cam_on).cloned();
-    let show_video = frame.is_some();
-    let initial = name_initial(local_name, true);
-    ParticipantTile {
-        peer_id: 0,
-        frame: frame.unwrap_or_default(),
-        cam_on: show_video,
-        is_speaking: local_speaking,
-        is_muted: local_muted,
-        is_local: true,
-        display_name: local_name.into(),
-        initial: initial.into(),
-        row_items: 1,
-        ..ParticipantTile::default()
-    }
-}
-
-fn make_local_screen_tile(rt: &ActiveRuntime, local_name: &str, now: Instant) -> ParticipantTile {
-    let img = rt.local_screen_frame.clone();
-    let show_video = img.is_some();
-    let audio_playing = now < rt.local_screen_audio_until;
-    ParticipantTile {
-        peer_id: SCREEN_TILE_PEER_ID,
-        frame: img.unwrap_or_default(),
-        cam_on: show_video,
-        is_screen: true,
-        audio_playing,
-        is_local: true,
-        display_name: local_name.into(),
-        initial: "S".into(),
-        row_items: 1,
-        ..ParticipantTile::default()
-    }
-}
-
-fn make_remote_screen_tile(rt: &ActiveRuntime, peer_id: u16, now: Instant) -> ParticipantTile {
-    let name = rt.remote_names.get(&peer_id).cloned().unwrap_or_default();
-    let img = rt.remote_screen_images.get(&peer_id).cloned();
-    let show_video = img.is_some();
-    let audio_playing = rt
-        .remote_screen_audio_until
-        .get(&peer_id)
-        .is_some_and(|&u| now < u);
-    ParticipantTile {
-        peer_id: SCREEN_TILE_PEER_ID,
-        frame: img.unwrap_or_default(),
-        cam_on: show_video,
-        is_screen: true,
-        audio_playing,
-        display_name: name.into(),
-        initial: "S".into(),
-        row_items: 1,
-        ..ParticipantTile::default()
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn sync_layout_models(
-    rt: &mut ActiveRuntime,
-    ui: &AppWindow,
-    grid_model: &Rc<VecModel<ParticipantTile>>,
-    deck_model: &Rc<VecModel<ParticipantTile>>,
-    local_name: &str,
-    local_speaking: bool,
-    local_muted: bool,
-    cam_on: bool,
-    sharing: bool,
-    now: Instant,
-) {
-    let remote_screen_peer = rt
-        .remote_order
-        .iter()
-        .copied()
-        .find(|id| *rt.remote_screen_on.get(id).unwrap_or(&false));
-
-    let has_screen = sharing || remote_screen_peer.is_some();
-
-    let show_stage = |main: ParticipantTile, deck: Vec<ParticipantTile>| {
-        ui.set_stage_mode(true);
-        ui.set_gallery_scrollable(false);
-        ui.set_main_tile(main);
-        sync_vec_model(deck_model, &deck);
-        if grid_model.row_count() > 0 {
-            sync_vec_model(grid_model, &[]);
-        }
-    };
-
-    let pinned_valid = rt.pinned_peer.and_then(|p| {
-        if p == SCREEN_TILE_PEER_ID && has_screen {
-            Some(SCREEN_TILE_PEER_ID)
-        } else if p == 0 {
-            Some(0)
-        } else if p > 0 && rt.remote_order.contains(&(p as u16)) {
-            Some(p)
-        } else {
-            None
-        }
-    });
-    if pinned_valid.is_none() {
-        rt.pinned_peer = None;
-    }
-
-    if has_screen {
-        let mut screen_tile = if sharing {
-            make_local_screen_tile(rt, local_name, now)
-        } else {
-            make_remote_screen_tile(rt, remote_screen_peer.unwrap(), now)
-        };
-
-        let local_person =
-            make_local_person_tile(rt, local_name, local_speaking, local_muted, cam_on);
-
-        let mut all_people: Vec<ParticipantTile> = Vec::with_capacity(1 + rt.remote_order.len());
-        if sharing {
-            all_people.push(local_person);
-            for &id in &rt.remote_order {
-                all_people.push(make_remote_person_tile(rt, id, now));
-            }
-        } else {
-            let presenter = remote_screen_peer.unwrap();
-            all_people.push(make_remote_person_tile(rt, presenter, now));
-            for &id in &rt.remote_order {
-                if id != presenter {
-                    all_people.push(make_remote_person_tile(rt, id, now));
-                }
-            }
-            all_people.push(local_person);
-        }
-
-        let (main, deck) = match pinned_valid {
-            Some(pid) if pid != SCREEN_TILE_PEER_ID => {
-                if let Some(pos) = all_people.iter().position(|t| t.peer_id == pid) {
-                    let mut pinned_person = all_people.remove(pos);
-                    pinned_person.is_pinned = true;
-                    let mut d = Vec::with_capacity(1 + all_people.len());
-                    d.push(screen_tile);
-                    d.extend(all_people);
-                    (pinned_person, d)
-                } else {
-                    (screen_tile, all_people)
-                }
-            }
-            Some(SCREEN_TILE_PEER_ID) => {
-                screen_tile.is_pinned = true;
-                (screen_tile, all_people)
-            }
-            _ => (screen_tile, all_people),
-        };
-
-        show_stage(main, deck);
-        return;
-    }
-
-    let total_count = 1 + rt.remote_order.len();
-    let stage_w = ui.get_stage_width();
-    let stage_h = ui.get_stage_height();
-
-    let force_speaker = rt.view_mode == 1;
-    let force_gallery = rt.view_mode == 2;
-    let auto_pin_stage = rt.view_mode == 0 && pinned_valid.is_some();
-
-    let grid_choice = if force_speaker || auto_pin_stage {
-        None
-    } else if force_gallery {
-        Some(choose_equal_grid_forced(total_count, stage_w, stage_h))
-    } else {
-        choose_equal_grid(total_count, stage_w, stage_h).map(|(c, r)| (c, r, false))
-    };
-
-    if let Some((cols, rows, scrollable)) = grid_choice {
-        let mut tiles = Vec::with_capacity(total_count);
-        for &id in &rt.remote_order {
-            tiles.push(make_remote_person_tile(rt, id, now));
-        }
-        tiles.push(make_local_person_tile(
-            rt,
-            local_name,
-            local_speaking,
-            local_muted,
-            cam_on,
-        ));
-
-        for (idx, tile) in tiles.iter_mut().enumerate() {
-            let row = idx / cols;
-            let col = idx % cols;
-            let row_items = if row + 1 == rows {
-                total_count - row * cols
-            } else {
-                cols
-            };
-            tile.grid_col = col as i32;
-            tile.grid_row = row as i32;
-            tile.row_items = row_items as i32;
-            tile.is_pinned = false;
-        }
-
-        ui.set_stage_mode(false);
-        ui.set_gallery_scrollable(scrollable);
-        ui.set_grid_cols(cols as i32);
-        ui.set_grid_rows(rows as i32);
-        sync_vec_model(grid_model, &tiles);
-        if deck_model.row_count() > 0 {
-            sync_vec_model(deck_model, &[]);
-        }
-    } else {
-        if let Some((&latest_speaker, _)) = rt
-            .remote_order
-            .iter()
-            .filter_map(|id| rt.remote_last_spoke.get(id).map(|t| (id, *t)))
-            .max_by_key(|&(_, t)| t)
-        {
-            rt.sticky_speaker = Some(latest_speaker);
-        }
-
-        let local_tile =
-            make_local_person_tile(rt, local_name, local_speaking, local_muted, cam_on);
-
-        let mut all_people: Vec<ParticipantTile> = Vec::with_capacity(1 + rt.remote_order.len());
-        for &id in &rt.remote_order {
-            all_people.push(make_remote_person_tile(rt, id, now));
-        }
-        all_people.push(local_tile.clone());
-
-        let (mut main, active_id) = if pinned_valid == Some(0) {
-            let mut m = local_tile;
-            m.is_pinned = true;
-            (m, 0)
-        } else if let Some(pin_id) = pinned_valid {
-            let pid = pin_id as u16;
-            let mut m = make_remote_person_tile(rt, pid, now);
-            m.is_pinned = true;
-            (m, pin_id)
-        } else if total_count == 1 {
-            (local_tile, 0)
-        } else if total_count == 2 {
-            let peer = rt.remote_order[0];
-            (make_remote_person_tile(rt, peer, now), peer as i32)
-        } else {
-            let recent_remote_t = rt
-                .sticky_speaker
-                .filter(|id| rt.remote_order.contains(id))
-                .and_then(|id| rt.remote_last_spoke.get(&id).copied());
-            let local_recent = local_speaking
-                || (now.duration_since(rt.local_last_spoke) < Duration::from_millis(1800)
-                    && recent_remote_t.is_none_or(|rt_t| rt.local_last_spoke > rt_t));
-
-            if local_recent {
-                (local_tile, 0)
-            } else {
-                let main_peer = rt
-                    .sticky_speaker
-                    .filter(|id| rt.remote_order.contains(id))
-                    .or_else(|| rt.remote_order.first().copied())
-                    .unwrap();
-                (
-                    make_remote_person_tile(rt, main_peer, now),
-                    main_peer as i32,
-                )
-            }
-        };
-
-        if pinned_valid.is_none() {
-            main.is_pinned = false;
-        }
-        for t in &mut all_people {
-            t.is_active_stage = t.peer_id == active_id;
-            t.is_pinned = pinned_valid == Some(t.peer_id);
-        }
-        let deck = if total_count > 1 {
-            all_people
-        } else {
-            Vec::new()
-        };
-
-        show_stage(main, deck);
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn refresh_layout(
-    rt: &mut ActiveRuntime,
-    ui: &AppWindow,
-    grid_model: &Rc<VecModel<ParticipantTile>>,
-    deck_model: &Rc<VecModel<ParticipantTile>>,
-    local_name: &str,
-    mic_flag: &AtomicBool,
-    cam_flag: &AtomicBool,
-    scr_flag: &AtomicBool,
-    now: Instant,
-) {
-    let is_muted = mic_flag.load(Ordering::Relaxed);
-    let local_speaking = !is_muted && now < rt.local_speaking_until;
-    let cam_on = cam_flag.load(Ordering::Relaxed);
-    let sharing = scr_flag.load(Ordering::Relaxed);
-    sync_layout_models(
-        rt,
-        ui,
-        grid_model,
-        deck_model,
-        local_name,
-        local_speaking,
-        is_muted,
-        cam_on,
-        sharing,
-        now,
-    );
-    rt.ui_dirty = false;
-    rt.last_ui_sync = now;
-}
-
-fn stop_screen_share(
-    rt: &mut ActiveRuntime,
-    ui: &AppWindow,
-    scr_flag: &AtomicBool,
-    mic_muted: bool,
-    cam_on: bool,
-    profile: &LocalProfile,
-    now: Instant,
-) {
-    scr_flag.store(false, Ordering::Relaxed);
+fn stop_screen_share(rt: &mut ActiveRuntime, ui: &CallUi, flags: &CallFlags, now: Instant) {
+    let mic_muted = flags.mic_muted.load(Ordering::Relaxed);
+    let cam_on = flags.camera_on.load(Ordering::Relaxed);
+    flags.sharing.store(false, Ordering::Relaxed);
     rt.screen = None;
     rt.screen_audio = None;
     rt.screen_audio_enc = None;
-    rt.local_screen_frame = None;
     rt.local_screen_audio_until = now;
     if let Some(ref enc) = rt.screen_encode_worker {
         enc.invalidate();
     }
     rt.screen_encode_worker = None;
     rt.session.tx_queue.clear_video();
-    if rt.pinned_peer == Some(SCREEN_TILE_PEER_ID) {
-        rt.pinned_peer = None;
-    }
-    ui.set_screen_sharing(false);
-    ui.set_screen_zoom(1.0);
-    ui.set_share_picker_open(false);
+    ui.update(|ui| {
+        ui.set_screen_sharing(false);
+        ui.set_screen_zoom(1.0);
+        ui.set_share_picker_open(false);
+    });
 
     if cam_on {
         if let Some(ref cam) = rt.camera {
@@ -2131,6 +2474,7 @@ fn stop_screen_share(
         }
         rt.cam_encode_worker.request_keyframe();
     }
+    let profile = Arc::clone(&rt.profile);
     send_peer_meta_now(
         rt,
         cam_on,
@@ -2141,7 +2485,6 @@ fn stop_screen_share(
     );
     rt.meta_burst_remaining = 3;
     rt.last_meta_burst = now;
-    rt.ui_dirty = true;
 }
 
 fn reset_meeting_controls(ui: &AppWindow) {
@@ -2154,13 +2497,7 @@ fn reset_meeting_controls(ui: &AppWindow) {
     ui.set_code_copied(false);
 }
 
-fn reset_ui_to_lobby(
-    ui: &AppWindow,
-    grid_model: &Rc<VecModel<ParticipantTile>>,
-    deck_model: &Rc<VecModel<ParticipantTile>>,
-    banner: &str,
-    is_error: bool,
-) {
+fn reset_ui_to_lobby(ui: &AppWindow, banner: &str, is_error: bool) {
     ui.set_screen_mode(0);
     ui.set_stage_mode(false);
     ui.set_gallery_scrollable(false);
@@ -2169,9 +2506,7 @@ fn reset_ui_to_lobby(
     ui.set_security_code_line_1("".into());
     ui.set_security_code_line_2("".into());
     ui.set_local_speaking(false);
-    sync_vec_model(grid_model, &[]);
-    sync_vec_model(deck_model, &[]);
-    ui.set_main_tile(ParticipantTile::default());
+    screen::close(ui);
     ui.set_initial_pin("".into());
     ui.set_mutual_pin("".into());
     ui.set_join_pin_input("".into());
@@ -2253,7 +2588,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     }
     {
         let ui_weak = ui.as_weak();
-        let _ = MEDIA_PERMISSION_NOTIFY.set(Box::new(move |camera, microphone| {
+        let notice: PermissionNotice = Box::new(move |camera, microphone| {
             let ui_weak = ui_weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_weak.upgrade() {
@@ -2269,7 +2604,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
                     }
                 }
             });
-        }));
+        });
+        if let Ok(mut current) = MEDIA_PERMISSION_NOTIFY.lock() {
+            *current = Some(notice);
+        }
     }
     ui.global::<Theme>().set_dark(profile.borrow().dark_mode);
     {
@@ -2342,7 +2680,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
         });
     }
 
-    let _ = UPDATE_WINDOW.set(ui.as_weak());
+    if let Ok(mut window) = UPDATE_WINDOW.lock() {
+        *window = Some(ui.as_weak());
+    }
     update::install_platform();
     {
         let ui_weak = ui.as_weak();
@@ -2391,60 +2731,36 @@ pub fn run() -> Result<(), slint::PlatformError> {
         });
     }
 
-    let grid_model = Rc::new(VecModel::<ParticipantTile>::default());
-    let deck_model = Rc::new(VecModel::<ParticipantTile>::default());
-    ui.set_grid_tiles(ModelRc::from(grid_model.clone()));
-    ui.set_deck_tiles(ModelRc::from(deck_model.clone()));
-
-    let runtime: Rc<RefCell<Option<ActiveRuntime>>> = Rc::new(RefCell::new(None));
-    let mic_muted = Arc::new(AtomicBool::new(false));
-    let camera_enabled = Arc::new(AtomicBool::new(false));
-    let screen_sharing = Arc::new(AtomicBool::new(false));
+    screen::attach(&ui);
+    let flags = CallFlags::default();
+    let profile_path = Arc::new(profile_path);
 
     {
         let ui_weak = ui.as_weak();
         let profile_ref = Rc::clone(&profile);
-        let runtime_ref = Rc::clone(&runtime);
-        let mic_flag = Arc::clone(&mic_muted);
-        let cam_flag = Arc::clone(&camera_enabled);
-        let scr_flag = Arc::clone(&screen_sharing);
-        let path = profile_path.clone();
+        let path = Arc::clone(&profile_path);
         ui.on_name_edited(move |val| {
             let Some(ui) = ui_weak.upgrade() else { return };
             let cleaned: String = val.as_str().chars().take(32).collect();
+            let name = cleaned.trim().to_string();
             let failed = {
                 let mut p = profile_ref.borrow_mut();
-                p.name = cleaned.trim().to_string();
+                p.name.clone_from(&name);
                 save_profile(&path, &p).is_err()
             };
             if failed {
                 ui.set_status_is_error(true);
                 ui.set_status_banner("Unable to save preferences".into());
             }
-            if let Some(rt) = runtime_ref.borrow_mut().as_mut() {
-                let p = profile_ref.borrow();
-                send_local_meta(
-                    rt,
-                    &p,
-                    cam_flag.load(Ordering::Relaxed),
-                    scr_flag.load(Ordering::Relaxed),
-                    mic_flag.load(Ordering::Relaxed),
-                );
-                rt.ui_dirty = true;
-            }
+            tell_call(CallCommand::Rename(name));
         });
     }
 
     {
         let ui_weak = ui.as_weak();
         let profile_ref = Rc::clone(&profile);
-        let runtime_ref = Rc::clone(&runtime);
-        let grid_ref = Rc::clone(&grid_model);
-        let deck_ref = Rc::clone(&deck_model);
-        let mic_flag = Arc::clone(&mic_muted);
-        let cam_flag = Arc::clone(&camera_enabled);
-        let scr_flag = Arc::clone(&screen_sharing);
-
+        let path = Arc::clone(&profile_path);
+        let flags = flags.clone();
         ui.on_create_meeting(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
             if ui.get_license_gate_open() {
@@ -2459,66 +2775,13 @@ pub fn run() -> Result<(), slint::PlatformError> {
                     "Camera or microphone access is blocked. Allow it in system settings.".into(),
                 );
             }
-            let relay_addr = match resolve_relay_addr() {
-                Ok(addr) => addr,
-                Err(message) => {
-                    ui.set_status_is_error(true);
-                    ui.set_status_banner(message.into());
-                    return;
-                }
-            };
-            let Ok(socket) = bind_udp_for_target(relay_addr, 0) else {
-                ui.set_status_is_error(true);
-                ui.set_status_banner("Unable to open network socket".into());
+            let Some(network) = open_call_network(&ui) else {
                 return;
             };
-            let lan_socket = bind_lan_discovery_udp().ok();
-            let Some((opus_enc, cam_encode_worker, initial_profile, initial_screen_profile)) =
-                new_call_encoders()
-            else {
+            let Ok(code) = PinCode::generate() else {
                 return;
             };
-            let Ok(fresh_pin) = PinCode::generate() else {
-                return;
-            };
-            let fresh_pin_str = fresh_pin.as_str().to_owned();
-            let (local_name, dev_key) = {
-                let p = profile_ref.borrow();
-                (p.name.clone(), p.device_key)
-            };
-            let (org_slot, org_secret) = derive_organizer_rejoin(&dev_key, &fresh_pin);
 
-            let now = Instant::now();
-            let room_id = random_u32();
-            let sender_id = random_u16();
-            let mut session =
-                MeetingSession::new_waiting_with_pin(room_id, sender_id, fresh_pin, now);
-            session.set_organizer_rejoin(org_slot, org_secret);
-            let Ok(mut v3) = HushMeeting::new(sender_id) else {
-                return;
-            };
-            let relay_key = match read_relay_key() {
-                Ok(key) => key,
-                Err(message) => {
-                    ui.set_status_is_error(true);
-                    ui.set_status_banner(message.into());
-                    return;
-                }
-            };
-            let relay_link = new_relay_link(relay_addr, sender_id, relay_key);
-
-            if v3.create_group().is_err() {
-                return;
-            }
-
-            if let Some(slot_id) = session.initial_slot_id() {
-                register_slot(&socket, &relay_link, slot_id, room_id, sender_id);
-            }
-            register_slot(&socket, &relay_link, org_slot, room_id, sender_id);
-
-            mic_flag.store(false, Ordering::Relaxed);
-            cam_flag.store(false, Ordering::Relaxed);
-            scr_flag.store(false, Ordering::Relaxed);
             ui.set_mic_muted(false);
             reset_meeting_controls(&ui);
             ui.set_security_code_line_1("".into());
@@ -2526,53 +2789,26 @@ pub fn run() -> Result<(), slint::PlatformError> {
             ui.set_local_speaking(false);
             ui.set_status_banner("".into());
             ui.set_status_is_error(false);
-            ui.set_initial_pin(fresh_pin_str.into());
+            ui.set_initial_pin(code.as_str().into());
             ui.set_mutual_pin("".into());
-            ui.set_stage_mode(false);
-            ui.set_gallery_scrollable(false);
             ui.set_view_mode_label("Auto".into());
             ui.set_screen_mode(1);
-
-            let mut rt = ActiveRuntime::new(
-                socket,
-                lan_socket,
-                relay_addr,
-                relay_link,
-                relay_key,
-                session,
-                v3,
-                true,
-                Some(LockFreeAudioEngine::start(Arc::clone(&mic_flag))),
-                opus_enc,
-                cam_encode_worker,
-                initial_profile,
-                initial_screen_profile,
-                now,
-            );
-            sync_layout_models(
-                &mut rt,
+            start_call(
                 &ui,
-                &grid_ref,
-                &deck_ref,
-                &local_name,
-                false,
-                false,
-                false,
-                false,
-                now,
+                &flags,
+                &profile_ref.borrow(),
+                &path,
+                network,
+                CallStart::Host(code),
             );
-            *runtime_ref.borrow_mut() = Some(rt);
         });
     }
 
     {
         let ui_weak = ui.as_weak();
         let profile_ref = Rc::clone(&profile);
-        let runtime_ref = Rc::clone(&runtime);
-        let mic_flag = Arc::clone(&mic_muted);
-        let cam_flag = Arc::clone(&camera_enabled);
-        let scr_flag = Arc::clone(&screen_sharing);
-
+        let path = Arc::clone(&profile_path);
+        let flags = flags.clone();
         ui.on_join_pin_edited(move |raw| {
             let Some(ui) = ui_weak.upgrade() else { return };
             if ui.get_license_gate_open() {
@@ -2595,137 +2831,69 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 }
                 return;
             }
-            let Ok(pin) = PinCode::parse(&filtered) else {
+            let Ok(code) = PinCode::parse(&filtered) else {
                 return;
             };
-            let relay_addr = match resolve_relay_addr() {
-                Ok(addr) => addr,
-                Err(message) => {
-                    ui.set_status_is_error(true);
-                    ui.set_status_banner(message.into());
-                    return;
-                }
-            };
-            let Ok(socket) = bind_udp_for_target(relay_addr, 0) else {
-                ui.set_status_is_error(true);
-                ui.set_status_banner("Unable to open network socket".into());
+            let Some(network) = open_call_network(&ui) else {
                 return;
             };
-            let Some((opus_enc, cam_encode_worker, initial_profile, initial_screen_profile)) =
-                new_call_encoders()
-            else {
-                return;
-            };
-            let dev_key = profile_ref.borrow().device_key;
-            let org_fallback = derive_organizer_rejoin(&dev_key, &pin);
-
-            let now = Instant::now();
-            let slot_id = compute_slot_id(&pin);
-            let sender_id = random_u16();
-            let Ok(session) = MeetingSession::new_waiting(0, sender_id, now) else {
-                return;
-            };
-            let Ok(v3) = HushMeeting::new(sender_id) else {
-                return;
-            };
-            let public_context =
-                bind_public_context(PROTOCOL_VERSION, &slot_id, sender_id, HUSH_BROADCAST);
-            let mut rng = OsEntropy;
-            let Ok((initiator, msg1)) =
-                cpace_oquake_offer(pin.as_str().as_bytes(), &public_context, &[], &mut rng)
-            else {
-                return;
-            };
-            let pending_joiner = PendingGuestPake {
-                initiator: Some(initiator),
-                pake_key: None,
-                prs: Zeroizing::new(pin.as_str().as_bytes().to_vec()),
-                slot_id,
-                room_id: 0,
-                host_sender_id: HUSH_BROADCAST,
-            };
-
-            let join_msg = ControlSignal::PakeInit {
-                slot_id,
-                room_id: 0,
-                sender_id,
-                target_sender_id: HUSH_BROADCAST,
-                payload: msg1,
-            }
-            .encode();
-            let relay_key = match read_relay_key() {
-                Ok(key) => key,
-                Err(message) => {
-                    ui.set_status_is_error(true);
-                    ui.set_status_banner(message.into());
-                    return;
-                }
-            };
-            let relay_link = new_relay_link(relay_addr, sender_id, relay_key);
-            send_join_everywhere(&socket, &relay_link, &join_msg);
-
-            mic_flag.store(false, Ordering::Relaxed);
-            cam_flag.store(false, Ordering::Relaxed);
-            scr_flag.store(false, Ordering::Relaxed);
             reset_meeting_controls(&ui);
             ui.set_view_mode_label("Auto".into());
             ui.set_status_is_error(false);
             ui.set_status_banner("Joining...".into());
-
-            let mut rt = ActiveRuntime::new(
-                socket,
-                None,
-                relay_addr,
-                relay_link,
-                relay_key,
-                session,
-                v3,
-                false,
-                None,
-                opus_enc,
-                cam_encode_worker,
-                initial_profile,
-                initial_screen_profile,
-                now,
+            start_call(
+                &ui,
+                &flags,
+                &profile_ref.borrow(),
+                &path,
+                network,
+                CallStart::Guest(code),
             );
-            rt.pending_guest_pake = Some(pending_joiner);
-            rt.pending_join_raw = Some(join_msg);
-            rt.pending_org_fallback = Some(org_fallback);
-            rt.join_started_at = Some(now);
-            *runtime_ref.borrow_mut() = Some(rt);
         });
     }
 
     {
         let ui_weak = ui.as_weak();
-        let runtime_ref = Rc::clone(&runtime);
         ui.on_copy_active_code(move || {
             if let Some(ui) = ui_weak.upgrade() {
                 let code = active_code(&ui);
                 copy_text_to_clipboard(&code);
-                ui.set_code_copied(true);
-                if let Some(rt) = runtime_ref.borrow_mut().as_mut() {
-                    rt.code_copied_until = Some(Instant::now() + CODE_COPIED_HOLD);
-                    rt.remember_copied_code(&code);
-                }
+                remember_copied_code(&code);
+                show_code_copied(&ui);
             }
         });
     }
 
     {
         let ui_weak = ui.as_weak();
-        let runtime_ref = Rc::clone(&runtime);
         ui.on_share_active_code(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
-            if let Some(rt) = runtime_ref.borrow_mut().as_mut()
-                && rt.share_worker.is_none()
-            {
-                let code = active_code(&ui).to_string();
-                if !cfg!(target_os = "android") {
-                    rt.remember_copied_code(&code);
-                }
-                rt.share_worker = Some(std::thread::spawn(move || share::share_code(&code)));
+            let code = active_code(&ui).to_string();
+            if !cfg!(target_os = "android") {
+                remember_copied_code(&code);
             }
+            OPEN_CALL.with_borrow_mut(|call| {
+                let Some(call) = call.as_mut() else { return };
+                if call
+                    .share_worker
+                    .as_ref()
+                    .is_some_and(|worker| !worker.is_finished())
+                {
+                    return;
+                }
+                let ui_weak = ui.as_weak();
+                call.share_worker = Some(std::thread::spawn(move || {
+                    let shared = share::share_code(&code);
+                    if shared && !cfg!(target_os = "android") {
+                        let _ = ui_weak.upgrade_in_event_loop(move |ui| {
+                            if was_copied_here(&code) {
+                                show_code_copied(&ui);
+                            }
+                        });
+                    }
+                    shared
+                }));
+            });
         });
     }
 
@@ -2741,94 +2909,32 @@ pub fn run() -> Result<(), slint::PlatformError> {
 
     {
         let ui_weak = ui.as_weak();
-        let runtime_ref = Rc::clone(&runtime);
-        let profile_ref = Rc::clone(&profile);
-        let grid_ref = Rc::clone(&grid_model);
-        let deck_ref = Rc::clone(&deck_model);
-        let mic_flag = Arc::clone(&mic_muted);
-        let cam_flag = Arc::clone(&camera_enabled);
-        let scr_flag = Arc::clone(&screen_sharing);
-
         ui.on_cycle_view_mode(move || {
-            let Some(ui) = ui_weak.upgrade() else { return };
-            if let Some(rt) = runtime_ref.borrow_mut().as_mut() {
-                rt.view_mode = (rt.view_mode + 1) % 3;
-                if rt.view_mode == 2 {
-                    rt.pinned_peer = None;
-                }
-                let label = match rt.view_mode {
-                    1 => "Speaker",
-                    2 => "Gallery",
-                    _ => "Auto",
-                };
-                ui.set_view_mode_label(label.into());
-                let now = Instant::now();
-                let p = profile_ref.borrow();
-                refresh_layout(
-                    rt, &ui, &grid_ref, &deck_ref, &p.name, &mic_flag, &cam_flag, &scr_flag, now,
-                );
-            }
-        });
-    }
-
-    {
-        let ui_weak = ui.as_weak();
-        let runtime_ref = Rc::clone(&runtime);
-        let profile_ref = Rc::clone(&profile);
-        let grid_ref = Rc::clone(&grid_model);
-        let deck_ref = Rc::clone(&deck_model);
-        let mic_flag = Arc::clone(&mic_muted);
-        let cam_flag = Arc::clone(&camera_enabled);
-        let scr_flag = Arc::clone(&screen_sharing);
-
-        ui.on_pin_participant(move |peer_id| {
-            let Some(ui) = ui_weak.upgrade() else { return };
-            if let Some(rt) = runtime_ref.borrow_mut().as_mut() {
-                if rt.pinned_peer == Some(peer_id) {
-                    rt.pinned_peer = None;
-                } else {
-                    rt.pinned_peer = Some(peer_id);
-                    rt.view_mode = 0;
-                    ui.set_view_mode_label("Auto".into());
-                }
-                let now = Instant::now();
-                let p = profile_ref.borrow();
-                refresh_layout(
-                    rt, &ui, &grid_ref, &deck_ref, &p.name, &mic_flag, &cam_flag, &scr_flag, now,
-                );
-            }
-        });
-    }
-
-    {
-        let ui_weak = ui.as_weak();
-        let mic_flag = Arc::clone(&mic_muted);
-        let cam_flag = Arc::clone(&camera_enabled);
-        let scr_flag = Arc::clone(&screen_sharing);
-        let runtime_ref = Rc::clone(&runtime);
-        let profile_ref = Rc::clone(&profile);
-        ui.on_toggle_mic(move || {
-            let next = !mic_flag.load(Ordering::Relaxed);
-            mic_flag.store(next, Ordering::Relaxed);
-            if let Some(rt) = runtime_ref.borrow_mut().as_mut() {
-                if next {
-                    rt.local_speaking_until = Instant::now();
-                }
-                let p = profile_ref.borrow();
-                send_local_meta(
-                    rt,
-                    &p,
-                    cam_flag.load(Ordering::Relaxed),
-                    scr_flag.load(Ordering::Relaxed),
-                    next,
-                );
-                rt.meta_burst_remaining = 2;
-                rt.last_meta_burst = Instant::now();
-                rt.ui_dirty = true;
-            }
             if let Some(ui) = ui_weak.upgrade() {
-                ui.set_mic_muted(next);
-                if next {
+                screen::cycle_view_mode(&ui);
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_pin_participant(move |peer_id| {
+            if let Some(ui) = ui_weak.upgrade() {
+                screen::toggle_pin(&ui, peer_id);
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let flags = flags.clone();
+        ui.on_toggle_mic(move || {
+            let muted = !flags.mic_muted.load(Ordering::Relaxed);
+            flags.mic_muted.store(muted, Ordering::Relaxed);
+            tell_call(CallCommand::Microphone { muted });
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_mic_muted(muted);
+                if muted {
                     ui.set_local_speaking(false);
                 }
             }
@@ -2837,66 +2943,25 @@ pub fn run() -> Result<(), slint::PlatformError> {
 
     {
         let ui_weak = ui.as_weak();
-        let mic_flag = Arc::clone(&mic_muted);
-        let cam_flag = Arc::clone(&camera_enabled);
-        let scr_flag = Arc::clone(&screen_sharing);
-        let runtime_ref = Rc::clone(&runtime);
-        let profile_ref = Rc::clone(&profile);
+        let flags = flags.clone();
         ui.on_toggle_camera(move || {
-            let next = !cam_flag.load(Ordering::Relaxed);
-            cam_flag.store(next, Ordering::Relaxed);
-            let sharing = scr_flag.load(Ordering::Relaxed);
+            let on = !flags.camera_on.load(Ordering::Relaxed);
+            flags.camera_on.store(on, Ordering::Relaxed);
+            tell_call(CallCommand::Camera { on });
             if let Some(ui) = ui_weak.upgrade() {
-                ui.set_camera_enabled(next);
-            }
-            if let Some(rt) = runtime_ref.borrow_mut().as_mut() {
-                let now = Instant::now();
-                rt.cam_encode_worker.invalidate();
-                if next {
-                    let prof = if sharing {
-                        VideoProfile::low_restricted()
-                    } else {
-                        rt.active_profile
-                    };
-                    rt.session.tx_queue.clear_video();
-                    rt.camera = Some(CameraCapture::start(prof.width, prof.height, prof.fps));
-                    rt.cam_encode_worker.request_keyframe();
-                } else {
-                    rt.camera = None;
-                    rt.local_cam_frame = None;
-                }
-                let p = profile_ref.borrow();
-                send_peer_meta_now(
-                    rt,
-                    next,
-                    sharing,
-                    mic_flag.load(Ordering::Relaxed),
-                    &p.device_key,
-                    &p.name,
-                );
-                rt.meta_burst_remaining = 3;
-                rt.last_meta_burst = now;
-                rt.ui_dirty = true;
+                ui.set_camera_enabled(on);
             }
         });
     }
 
     {
         let ui_weak = ui.as_weak();
-        let mic_flag = Arc::clone(&mic_muted);
-        let cam_flag = Arc::clone(&camera_enabled);
-        let scr_flag = Arc::clone(&screen_sharing);
-        let runtime_ref = Rc::clone(&runtime);
-        let profile_ref = Rc::clone(&profile);
+        let flags = flags.clone();
         ui.on_toggle_screen(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
-            if scr_flag.load(Ordering::Relaxed) {
-                if let Some(rt) = runtime_ref.borrow_mut().as_mut() {
-                    let cam_on = cam_flag.load(Ordering::Relaxed);
-                    let muted = mic_flag.load(Ordering::Relaxed);
-                    let p = profile_ref.borrow();
-                    stop_screen_share(rt, &ui, &scr_flag, muted, cam_on, &p, Instant::now());
-                }
+            if flags.sharing.swap(false, Ordering::Relaxed) {
+                ui.set_screen_sharing(false);
+                tell_call(CallCommand::StopSharing);
             } else {
                 populate_share_sources(&ui);
                 ui.set_share_picker_tab(0);
@@ -2925,978 +2990,1054 @@ pub fn run() -> Result<(), slint::PlatformError> {
 
     {
         let ui_weak = ui.as_weak();
-        let mic_flag = Arc::clone(&mic_muted);
-        let cam_flag = Arc::clone(&camera_enabled);
-        let scr_flag = Arc::clone(&screen_sharing);
-        let runtime_ref = Rc::clone(&runtime);
-        let profile_ref = Rc::clone(&profile);
+        let flags = flags.clone();
         ui.on_select_share_source(move |source_id, is_window, share_audio| {
             let Some(ui) = ui_weak.upgrade() else { return };
             ui.set_share_picker_open(false);
-
             let target = if is_window {
                 CaptureTarget::Window(source_id as u32)
             } else {
                 CaptureTarget::Monitor(source_id as u32)
             };
-
-            if let Some(rt) = runtime_ref.borrow_mut().as_mut() {
-                let now = Instant::now();
-                let cam_on = cam_flag.load(Ordering::Relaxed);
-                scr_flag.store(true, Ordering::Relaxed);
-                ui.set_screen_sharing(true);
-                ui.set_screen_zoom(1.0);
-                rt.local_screen_frame = None;
-                rt.local_screen_audio_until = now;
-                rt.pinned_peer = None;
-
-                if cam_on && let Some(ref cam) = rt.camera {
-                    let thumb = VideoProfile::low_restricted();
-                    cam.set_target(thumb.width, thumb.height, thumb.fps);
-                }
-
-                rt.screen_encode_worker = VideoEncodeWorker::start(rt.active_screen_profile).ok();
-                if let Some(ref enc) = rt.screen_encode_worker {
-                    enc.request_keyframe();
-                }
-                rt.screen = Some(ScreenCapture::start(
-                    target,
-                    rt.active_screen_profile.width,
-                    rt.active_screen_profile.height,
-                    rt.active_screen_profile.fps,
-                ));
-                rt.screen_audio = None;
-                rt.screen_audio_enc = None;
-                let can_record_screen_sound = cfg!(target_os = "windows");
-                if share_audio && can_record_screen_sound {
-                    let cap = SystemAudioCapture::start();
-                    if cap.is_active()
-                        && let Ok(enc) = OpusMediaEncoder::new(48_000)
-                    {
-                        rt.screen_audio = Some(cap);
-                        rt.screen_audio_enc = Some(enc);
-                    }
-                }
-                let p = profile_ref.borrow();
-                send_peer_meta_now(
-                    rt,
-                    cam_on,
-                    true,
-                    mic_flag.load(Ordering::Relaxed),
-                    &p.device_key,
-                    &p.name,
-                );
-                rt.meta_burst_remaining = 3;
-                rt.last_meta_burst = now;
-                rt.ui_dirty = true;
-            }
+            flags.sharing.store(true, Ordering::Relaxed);
+            ui.set_screen_sharing(true);
+            ui.set_screen_zoom(1.0);
+            tell_call(CallCommand::ShareScreen {
+                target,
+                sound: share_audio,
+            });
         });
     }
 
     {
         let ui_weak = ui.as_weak();
-        let scr_flag = Arc::clone(&screen_sharing);
-        let cam_flag = Arc::clone(&camera_enabled);
-        let runtime_ref = Rc::clone(&runtime);
-        let grid_ref = Rc::clone(&grid_model);
-        let deck_ref = Rc::clone(&deck_model);
         ui.on_end_call(move || {
-            scr_flag.store(false, Ordering::Relaxed);
-            cam_flag.store(false, Ordering::Relaxed);
-            if let Some(rt) = runtime_ref.borrow_mut().as_mut() {
-                if let Ok(bye) = rt.v3.seal_media(rt.session.room_id, 0, 3, 1, b"BYE") {
-                    send_media_packet(rt, &bye, Instant::now());
-                }
-                if rt.remote_order.is_empty() {
-                    for slot_id in [
-                        rt.session.initial_slot_id(),
-                        rt.session.second_slot_id(),
-                        rt.session.organizer_rejoin_slot_id(),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    {
-                        burn_slot(rt, slot_id);
-                    }
-                }
-            }
-            *runtime_ref.borrow_mut() = None;
             if let Some(ui) = ui_weak.upgrade() {
-                reset_ui_to_lobby(&ui, &grid_ref, &deck_ref, "You left the meeting", false);
+                leave_call(&ui, "You left the meeting", false);
             }
         });
     }
 
-    let timer = Timer::default();
+    let window_size = Timer::default();
     let ui_weak = ui.as_weak();
-    let runtime_ref = Rc::clone(&runtime);
-    let profile_ref = Rc::clone(&profile);
-    let grid_ref = Rc::clone(&grid_model);
-    let deck_ref = Rc::clone(&deck_model);
-    let mic_flag = Arc::clone(&mic_muted);
-    let cam_flag = Arc::clone(&camera_enabled);
-    let scr_flag = Arc::clone(&screen_sharing);
-    let mut recv_buf = [0u8; core_net::chunk::MAX_MESSAGE_BYTES];
-    let mut incoming: Vec<(Vec<u8>, SocketAddr)> = Vec::new();
-    let mut decoded_audio_frames: Vec<((u16, u8), [f32; VOICE_FRAME_SAMPLES])> = Vec::new();
+    window_size.start(TimerMode::Repeated, Duration::from_millis(100), move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            screen::follow_window_size(&ui);
+        }
+    });
 
-    timer.start(TimerMode::Repeated, Duration::from_millis(4), move || {
-        let Some(ui) = ui_weak.upgrade() else { return };
-        let mut abort_message: Option<String> = None;
+    let outcome = ui.run();
+    finish_call();
+    finish_clearing_codes();
+    outcome
+}
 
-        {
-            let mut guard = runtime_ref.borrow_mut();
-            let Some(rt) = guard.as_mut() else { return };
-            let now = Instant::now();
-            incoming.clear();
-            decoded_audio_frames.clear();
+fn open_call_network(ui: &AppWindow) -> Option<CallNetwork> {
+    let opened = resolve_relay_addr().and_then(|relay_addr| {
+        let relay_key = read_relay_key()?;
+        let socket = bind_udp_for_target(relay_addr, 0)
+            .map_err(|_| "Unable to open network socket".to_string())?;
+        Ok(CallNetwork {
+            socket,
+            relay_addr,
+            relay_key,
+        })
+    });
+    match opened {
+        Ok(network) => Some(network),
+        Err(message) => {
+            ui.set_status_is_error(true);
+            ui.set_status_banner(message.into());
+            None
+        }
+    }
+}
 
-            if let Some(exp_at) = rt.relay_expired_at
-                && rt.pending_guest_pake.is_some()
-                && !rt.joiner_awaiting_host_confirm
-                && now.duration_since(exp_at) >= RELAY_EXPIRED_LAN_GRACE
-                && !try_organizer_rejoin_fallback(rt, now)
-            {
-                abort_message = Some("Meeting ended".to_string());
+fn start_call(
+    ui: &AppWindow,
+    flags: &CallFlags,
+    profile: &LocalProfile,
+    profile_path: &Arc<PathBuf>,
+    network: CallNetwork,
+    start: CallStart,
+) {
+    flags.reset();
+    let (commands, orders) = channel();
+    let call_ui = CallUi::new(ui);
+    screen::open(ui, &profile.name);
+    let profile = Arc::new(CallProfile {
+        name: profile.name.clone(),
+        device_key: profile.device_key,
+    });
+    let call_flags = flags.clone();
+    let profile_path = Arc::clone(profile_path);
+    let thread = std::thread::Builder::new()
+        .name("hush call".into())
+        .spawn(move || {
+            let ended = run_call(network, start, profile, &call_flags, &orders, &call_ui);
+            if let Some(message) = ended {
+                call_ui.update(move |ui| leave_call(ui, &message, true));
+                cleanup::cleanup_after_meeting(&profile_path);
+                cleanup::cleanup_temp_files();
             }
+        })
+        .ok();
+    let started = thread.is_some();
+    OPEN_CALL.set(Some(OpenCall {
+        commands: Some(commands),
+        thread,
+        flags: flags.clone(),
+        share_worker: None,
+        copied_codes: Vec::new(),
+    }));
+    if !started {
+        leave_call(ui, "Unable to start the call", true);
+    }
+}
 
-            if abort_message.is_none()
-                && let Some(started) = rt.join_started_at
-                && rt.pending_guest_pake.is_some()
-            {
-                let elapsed = now.duration_since(started);
-                let callback_due = rt
-                    .last_callback_at
-                    .is_none_or(|last| now.duration_since(last) >= CALLBACK_RETRY_AFTER);
+fn leave_call(ui: &AppWindow, message: &str, is_error: bool) {
+    if let Some(call) = OPEN_CALL.take() {
+        call.flags.reset();
+    }
+    reset_ui_to_lobby(ui, message, is_error);
+}
 
-                if rt.callback_attempts < MAX_CALLBACK_ATTEMPTS && callback_due {
-                    if let Some(ref raw) = rt.pending_join_raw {
-                        send_join_everywhere(&rt.socket, &rt.relay_link, raw);
-                    }
-                    rt.last_callback_at = Some(now);
-                    rt.callback_attempts += 1;
-                }
+fn finish_call() {
+    let Some(mut call) = OPEN_CALL.take() else {
+        return;
+    };
+    call.commands = None;
+    let asked = Instant::now();
+    while call
+        .thread
+        .as_ref()
+        .is_some_and(|thread| !thread.is_finished())
+        && asked.elapsed() < ENDING_LIMIT
+    {
+        std::thread::sleep(CALL_STEP);
+    }
+}
 
-                if elapsed >= JOIN_HANDSHAKE_TIMEOUT
-                    && rt.callback_attempts >= MAX_CALLBACK_ATTEMPTS
-                    && !try_organizer_rejoin_fallback(rt, now)
-                {
-                    abort_message = Some("Call was missed".to_string());
-                }
+fn open_sound(muted: &Arc<AtomicBool>) -> Option<LockFreeAudioEngine> {
+    (!cfg!(test)).then(|| LockFreeAudioEngine::start(Arc::clone(muted)))
+}
+
+fn start_hosting(
+    network: CallNetwork,
+    code: PinCode,
+    profile: Arc<CallProfile>,
+    flags: &CallFlags,
+    now: Instant,
+) -> Option<ActiveRuntime> {
+    let (opus_enc, cam_encode_worker, video_profile, screen_profile) = new_call_encoders()?;
+    let (org_slot, org_secret) = derive_organizer_rejoin(&profile.device_key, &code);
+    let shown = code.as_str().to_owned();
+    let sender_id = random_u16();
+    let mut session = MeetingSession::new_waiting_with_pin(random_u32(), sender_id, code, now);
+    session.set_organizer_rejoin(org_slot, org_secret);
+    let relay_link = new_relay_link(network.relay_addr, sender_id, network.relay_key);
+    let mut v3 = HushMeeting::new(sender_id).ok()?;
+    v3.create_group().ok()?;
+    let mut rt = ActiveRuntime::new(
+        network.socket,
+        bind_lan_discovery_udp().ok(),
+        network.relay_addr,
+        relay_link,
+        network.relay_key,
+        session,
+        v3,
+        true,
+        open_sound(&flags.mic_muted),
+        opus_enc,
+        cam_encode_worker,
+        video_profile,
+        screen_profile,
+        profile,
+        now,
+    );
+    rt.note_code(&shown);
+    register_active_slots(&rt);
+    Some(rt)
+}
+
+fn start_joining(
+    network: CallNetwork,
+    code: &PinCode,
+    profile: Arc<CallProfile>,
+    now: Instant,
+) -> Option<ActiveRuntime> {
+    let (opus_enc, cam_encode_worker, video_profile, screen_profile) = new_call_encoders()?;
+    let routes = join_routes(code, &profile.device_key);
+    let sender_id = random_u16();
+    let session = MeetingSession::new_waiting(0, sender_id, now).ok()?;
+    let relay_link = new_relay_link(network.relay_addr, sender_id, network.relay_key);
+    let v3 = HushMeeting::new(sender_id).ok()?;
+    let mut rt = ActiveRuntime::new(
+        network.socket,
+        None,
+        network.relay_addr,
+        relay_link,
+        network.relay_key,
+        session,
+        v3,
+        false,
+        None,
+        opus_enc,
+        cam_encode_worker,
+        video_profile,
+        screen_profile,
+        profile,
+        now,
+    );
+    rt.note_code(code.as_str());
+    start_join_step(&mut rt, routes, 0, now).then_some(rt)
+}
+
+fn run_call(
+    network: CallNetwork,
+    start: CallStart,
+    profile: Arc<CallProfile>,
+    flags: &CallFlags,
+    orders: &Receiver<CallCommand>,
+    ui: &CallUi,
+) -> Option<String> {
+    let now = Instant::now();
+    let started = match start {
+        CallStart::Host(code) => start_hosting(network, code, profile, flags, now),
+        CallStart::Guest(code) => start_joining(network, &code, profile, now),
+    };
+    let Some(mut rt) = started else {
+        return Some("Unable to start the call".to_string());
+    };
+    let mut buffers = CallBuffers {
+        received: vec![0u8; core_net::chunk::MAX_MESSAGE_BYTES],
+        incoming: Vec::new(),
+        voices: Vec::new(),
+    };
+    loop {
+        loop {
+            match orders.try_recv() {
+                Ok(command) => obey(&mut rt, command, ui, flags, Instant::now()),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return None,
             }
+        }
+        let ended = advance_call(&mut rt, &mut buffers, ui, flags, Instant::now());
+        if ended.is_some() {
+            return ended;
+        }
+        std::thread::sleep(CALL_STEP);
+    }
+}
 
-            if abort_message.is_none()
-                && rt.pending_guest_pake.is_none()
-                && now.duration_since(rt.last_register_ping) >= Duration::from_secs(3)
-            {
-                register_active_slots(rt);
-                rt.last_register_ping = now;
+struct CallBuffers {
+    received: Vec<u8>,
+    incoming: Vec<(Vec<u8>, SocketAddr)>,
+    voices: Vec<((u16, u8), [f32; VOICE_FRAME_SAMPLES])>,
+}
+
+fn obey(
+    rt: &mut ActiveRuntime,
+    command: CallCommand,
+    ui: &CallUi,
+    flags: &CallFlags,
+    now: Instant,
+) {
+    let muted = flags.mic_muted.load(Ordering::Relaxed);
+    let cam_on = flags.camera_on.load(Ordering::Relaxed);
+    let sharing = flags.sharing.load(Ordering::Relaxed);
+    match command {
+        CallCommand::Rename(name) => {
+            rt.profile = Arc::new(CallProfile {
+                name,
+                device_key: rt.profile.device_key,
+            });
+            send_local_meta(rt, cam_on, sharing, muted);
+        }
+        CallCommand::Microphone { muted } => {
+            if muted {
+                rt.local_speaking_until = now;
             }
-
-            if let Some(ref mut sim) = rt.net_sim {
-                for (dst, pkt) in sim.pop_ready(now) {
-                    let _ = rt.socket.send_to(&pkt, dst);
-                }
-            }
-
-            if let Some(until) = rt.code_copied_until
-                && now >= until
-            {
-                rt.code_copied_until = None;
-                ui.set_code_copied(false);
-            }
-
-            if rt
-                .share_worker
-                .as_ref()
-                .is_some_and(JoinHandle::is_finished)
-                && let Some(worker) = rt.share_worker.take()
-                && worker.join().unwrap_or(false)
-                && !cfg!(target_os = "android")
-            {
-                rt.code_copied_until = Some(now + CODE_COPIED_HOLD);
-                ui.set_code_copied(true);
-            }
-
-            drain_udp_packets(&rt.socket, &mut recv_buf, &mut incoming);
-            if let Some(ref lan) = rt.lan_socket {
-                drain_udp_packets(lan, &mut recv_buf, &mut incoming);
-            }
-
-            rt.control_reassembler.expire(now);
-            for (pkt, src) in incoming.drain(..) {
-                let Some(pkt) = open_relay_packet(rt.relay_key, rt.configured_relay, src, pkt)
-                else {
-                    continue;
+            send_local_meta(rt, cam_on, sharing, muted);
+            rt.meta_burst_remaining = 2;
+            rt.last_meta_burst = now;
+        }
+        CallCommand::Camera { on } => {
+            rt.cam_encode_worker.invalidate();
+            if on {
+                let prof = if sharing {
+                    VideoProfile::low_restricted()
+                } else {
+                    rt.active_profile
                 };
-                if abort_message.is_some() {
-                    break;
+                rt.session.tx_queue.clear_video();
+                rt.camera = Some(CameraCapture::start(prof.width, prof.height, prof.fps));
+                rt.cam_encode_worker.request_keyframe();
+            } else {
+                rt.camera = None;
+            }
+            let profile = Arc::clone(&rt.profile);
+            send_peer_meta_now(rt, on, sharing, muted, &profile.device_key, &profile.name);
+            rt.meta_burst_remaining = 3;
+            rt.last_meta_burst = now;
+        }
+        CallCommand::ShareScreen { target, sound } => {
+            start_screen_share(rt, target, sound, cam_on, muted, now);
+        }
+        CallCommand::StopSharing => stop_screen_share(rt, ui, flags, now),
+    }
+}
+
+fn start_screen_share(
+    rt: &mut ActiveRuntime,
+    target: CaptureTarget,
+    sound: bool,
+    cam_on: bool,
+    muted: bool,
+    now: Instant,
+) {
+    rt.local_screen_audio_until = now;
+    if cam_on && let Some(ref cam) = rt.camera {
+        let thumb = VideoProfile::low_restricted();
+        cam.set_target(thumb.width, thumb.height, thumb.fps);
+    }
+    rt.screen_encode_worker = VideoEncodeWorker::start(rt.active_screen_profile).ok();
+    if let Some(ref enc) = rt.screen_encode_worker {
+        enc.request_keyframe();
+    }
+    rt.screen = Some(ScreenCapture::start(
+        target,
+        rt.active_screen_profile.width,
+        rt.active_screen_profile.height,
+        rt.active_screen_profile.fps,
+    ));
+    rt.screen_audio = None;
+    rt.screen_audio_enc = None;
+    let can_record_screen_sound = cfg!(target_os = "windows");
+    if sound && can_record_screen_sound {
+        let cap = SystemAudioCapture::start();
+        if cap.is_active()
+            && let Ok(enc) = OpusMediaEncoder::new(48_000)
+        {
+            rt.screen_audio = Some(cap);
+            rt.screen_audio_enc = Some(enc);
+        }
+    }
+    let profile = Arc::clone(&rt.profile);
+    send_peer_meta_now(rt, cam_on, true, muted, &profile.device_key, &profile.name);
+    rt.meta_burst_remaining = 3;
+    rt.last_meta_burst = now;
+}
+
+fn call_view(
+    rt: &mut ActiveRuntime,
+    muted: bool,
+    cam_on: bool,
+    sharing: bool,
+    now: Instant,
+) -> CallView {
+    let live = |until: Option<&Instant>| until.is_some_and(|&until| now < until);
+    let on = |flags: &HashMap<u16, bool>, id: u16| flags.get(&id).copied().unwrap_or(false);
+    let people = rt
+        .remote_order
+        .iter()
+        .map(|&id| {
+            let muted = on(&rt.remote_muted, id);
+            PersonView {
+                id,
+                name: rt.remote_names.get(&id).cloned().unwrap_or_default(),
+                cam_on: on(&rt.remote_cam_on, id),
+                screen_on: on(&rt.remote_screen_on, id),
+                muted,
+                speaking: !muted && live(rt.remote_speaking_until.get(&id)),
+                screen_audio: live(rt.remote_screen_audio_until.get(&id)),
+            }
+        })
+        .collect();
+    let speaking = !muted && now < rt.local_speaking_until;
+
+    if let Some((&latest_speaker, _)) = rt
+        .remote_order
+        .iter()
+        .filter_map(|id| rt.remote_last_spoke.get(id).map(|t| (id, *t)))
+        .max_by_key(|&(_, t)| t)
+    {
+        rt.sticky_speaker = Some(latest_speaker);
+    }
+    let speaker = rt.sticky_speaker.filter(|id| rt.remote_order.contains(id));
+    let spoke_at = speaker.and_then(|id| rt.remote_last_spoke.get(&id).copied());
+    let i_spoke_last = speaking
+        || now.duration_since(rt.local_last_spoke) < Duration::from_millis(1800)
+            && spoke_at.is_none_or(|at| rt.local_last_spoke > at);
+    let on_stage = if i_spoke_last {
+        0
+    } else {
+        speaker
+            .or_else(|| rt.remote_order.first().copied())
+            .unwrap_or(0)
+    };
+    CallView {
+        people,
+        me: PersonView {
+            id: 0,
+            name: rt.profile.name.clone(),
+            cam_on,
+            screen_on: sharing,
+            muted,
+            speaking,
+            screen_audio: now < rt.local_screen_audio_until,
+        },
+        on_stage,
+    }
+}
+
+fn advance_call(
+    rt: &mut ActiveRuntime,
+    buffers: &mut CallBuffers,
+    ui: &CallUi,
+    flags: &CallFlags,
+    now: Instant,
+) -> Option<String> {
+    let CallFlags {
+        mic_muted: mic_flag,
+        camera_on: cam_flag,
+        sharing: scr_flag,
+    } = flags;
+    let CallBuffers {
+        received: recv_buf,
+        incoming,
+        voices: decoded_audio_frames,
+    } = buffers;
+    let mut abort_message: Option<String> = None;
+    incoming.clear();
+    decoded_audio_frames.clear();
+
+    if rt.pending_guest_pake.is_some() {
+        abort_message = drive_join(rt, now);
+    }
+
+    if abort_message.is_none()
+        && rt.pending_guest_pake.is_none()
+        && now.duration_since(rt.last_register_ping) >= Duration::from_secs(3)
+    {
+        for slot_id in rt.session.take_expired_return_slots(now) {
+            burn_slot(rt, slot_id);
+        }
+        burn_retired_slots(rt, now);
+        rt.sent_welcomes
+            .retain(|_, sent| now.duration_since(sent.first_sent) < WELCOME_KEPT_FOR);
+        register_active_slots(rt);
+        rt.last_register_ping = now;
+    }
+
+    if let Some(ref mut sim) = rt.net_sim {
+        for (dst, pkt) in sim.pop_ready(now) {
+            let _ = rt.socket.send_to(&pkt, dst);
+        }
+    }
+
+    drain_udp_packets(&rt.socket, recv_buf, incoming);
+    if let Some(ref lan) = rt.lan_socket {
+        drain_udp_packets(lan, recv_buf, incoming);
+    }
+
+    rt.control_reassembler.expire(now);
+    for (pkt, src) in incoming.drain(..) {
+        let Some(pkt) = open_relay_packet(rt.relay_key, rt.configured_relay, src, pkt) else {
+            continue;
+        };
+        if abort_message.is_some() {
+            break;
+        }
+        let len = pkt.len();
+        if len >= 5 && pkt[0..4] == CONTROL_MAGIC {
+            if pkt[4] == COOKIE_CHALLENGE_TYPE {
+                let resend = rt.relay_link.borrow_mut().on_challenge(src, &pkt, now);
+                for datagram in resend {
+                    let _ = rt.socket.send_to(&datagram, rt.configured_relay);
                 }
-                let len = pkt.len();
-                if len >= 5 && pkt[0..4] == CONTROL_MAGIC {
-                    if pkt[4] == COOKIE_CHALLENGE_TYPE {
-                        let resend = rt.relay_link.borrow_mut().on_challenge(src, &pkt, now);
-                        for datagram in resend {
-                            let _ = rt.socket.send_to(&datagram, rt.configured_relay);
-                        }
-                    } else {
-                        let sig = if pkt[4] == CHUNK_FRAME_TYPE {
-                            Chunk::decode(&pkt)
-                                .ok()
-                                .and_then(|chunk| rt.control_reassembler.accept(src, chunk, now))
-                                .and_then(|frame| ControlSignal::decode(&frame).ok())
-                        } else {
-                            ControlSignal::decode(&pkt).ok()
-                        };
-                        if let Some(sig) = sig {
-                            let (cam_live, scr_live) = local_media_flags(
-                                rt,
-                                cam_flag.load(Ordering::Relaxed),
-                                scr_flag.load(Ordering::Relaxed),
-                            );
-                            let p = profile_ref.borrow();
-                            if let Some(err_msg) = handle_incoming_control(
-                                rt,
-                                sig,
-                                src,
-                                now,
-                                &ui,
-                                &mic_flag,
-                                &cam_flag,
-                                cam_live,
-                                scr_live,
-                                &p.device_key,
-                                &p.name,
-                            ) {
-                                abort_message = Some(err_msg);
-                                break;
-                            }
-                        }
-                    }
-                } else if let Ok((hdr, plain)) = rt.v3.open_media(&pkt) {
-                    if hdr.sender_id == rt.session.local_sender_id {
-                        continue;
-                    }
-                    if src != rt.relay_addr {
-                        rt.direct_peers.insert(hdr.sender_id, src);
-                    }
-                    forward_lan_media(rt, hdr.sender_id, src, &pkt);
-
-                    rt.rx_bytes_window = rt.rx_bytes_window.saturating_add(len as u64);
-                    rt.rx_monitor
-                        .on_packet(hdr.sender_id, hdr.media_kind, hdr.seq_num, len, now);
-                    rt.remote_last_seen.insert(hdr.sender_id, now);
-
-                    if hdr.media_kind == 3 {
-                        remove_remote_peer(rt, hdr.sender_id);
-                        continue;
-                    }
-
-                    if insert_remote_peer_sorted(rt, hdr.sender_id) {
-                        rt.session.sync_participant_count(1 + rt.remote_order.len());
-                        maybe_force_keyframe(rt, now);
-                        let (cam_live, scr_live) = local_media_flags(
-                            rt,
-                            cam_flag.load(Ordering::Relaxed),
-                            scr_flag.load(Ordering::Relaxed),
-                        );
-                        let p = profile_ref.borrow();
-                        send_peer_meta_now(
-                            rt,
-                            cam_live,
-                            scr_live,
-                            mic_flag.load(Ordering::Relaxed),
-                            &p.device_key,
-                            &p.name,
-                        );
-                        send_org_rejoin_now(rt);
-                    }
-
-                    if hdr.media_kind == 0 {
-                        rt.remote_audio_last_rx.insert(hdr.sender_id, now);
-                        if let std::collections::hash_map::Entry::Vacant(v) =
-                            rt.opus_decs.entry(hdr.sender_id)
-                            && let Ok(dec) = OpusVoiceDecoder::new()
-                        {
-                            v.insert(dec);
-                        }
-                        let unpacker = rt.voice_unpackers.entry(hdr.sender_id).or_default();
-                        unpacker.push_packet(hdr.stream_tier, &plain);
-                        let wait_frames = if rt.rx_monitor.jitter_ms() >= 55 {
-                            4
-                        } else {
-                            2
-                        };
-                        if let Some(dec) = rt.opus_decs.get_mut(&hdr.sender_id) {
-                            for (pcm, is_real) in unpacker.drain_playable(dec, wait_frames) {
-                                if is_real {
-                                    let rms = frame_rms_f32(&pcm);
-                                    let tracker =
-                                        rt.session.speakers.entry(hdr.sender_id).or_default();
-                                    let _ = tracker.update_20ms(rms, 0.012);
-                                    if rms > 0.0035 {
-                                        let was_speaking = rt
-                                            .remote_speaking_until
-                                            .get(&hdr.sender_id)
-                                            .is_some_and(|&u| now < u);
-                                        rt.remote_speaking_until
-                                            .insert(hdr.sender_id, now + REMOTE_SPEAK_HOLD);
-                                        rt.remote_last_spoke.insert(hdr.sender_id, now);
-                                        if !was_speaking || rt.sticky_speaker != Some(hdr.sender_id)
-                                        {
-                                            rt.sticky_speaker = Some(hdr.sender_id);
-                                            rt.ui_dirty = true;
-                                        }
-                                    }
-                                }
-                                decoded_audio_frames.push(((hdr.sender_id, hdr.media_kind), pcm));
-                            }
-                        }
-                    } else if hdr.media_kind == 6 {
-                        if let std::collections::hash_map::Entry::Vacant(v) =
-                            rt.opus_screen_decs.entry(hdr.sender_id)
-                            && let Ok(dec) = OpusVoiceDecoder::new()
-                        {
-                            v.insert((dec, hdr.seq_num.wrapping_sub(1)));
-                        }
-                        if let Some((dec, last_seq)) = rt.opus_screen_decs.get_mut(&hdr.sender_id)
-                            && hdr.seq_num.wrapping_sub(*last_seq) as i32 > 0
-                            && let Ok(pcm) = dec.decode_20ms(&plain)
-                        {
-                            *last_seq = hdr.seq_num;
-                            if frame_rms_f32(&pcm) > 0.004 {
-                                let was_live = rt
-                                    .remote_screen_audio_until
-                                    .get(&hdr.sender_id)
-                                    .is_some_and(|&u| now < u);
-                                rt.remote_screen_audio_until
-                                    .insert(hdr.sender_id, now + SCREEN_AUDIO_HOLD);
-                                if !was_live {
-                                    rt.ui_dirty = true;
-                                }
-                            }
-                            decoded_audio_frames.push(((hdr.sender_id, hdr.media_kind), pcm));
-                        }
-                    } else if hdr.media_kind == 1 {
-                        if !*rt.remote_cam_on.get(&hdr.sender_id).unwrap_or(&false) {
-                            rt.remote_cam_on.insert(hdr.sender_id, true);
-                            rt.ui_dirty = true;
-                        }
-                        let reasm = rt.cam_reassemblers.entry(hdr.sender_id).or_default();
-                        if let Ok(Some((frame_id, au))) = reasm.push_chunk(&plain, now) {
-                            let gap = rt.cam_decode_worker.submit(
-                                hdr.sender_id,
-                                hdr.stream_tier,
-                                frame_id,
-                                au,
-                            );
-                            if gap {
-                                request_peer_keyframe(
-                                    rt,
-                                    hdr.sender_id,
-                                    1,
-                                    CAM_KEYFRAME_REQUEST_INTERVAL,
-                                    now,
-                                );
-                            }
-                        }
-                    } else if hdr.media_kind == 7 {
-                        if !*rt.remote_screen_on.get(&hdr.sender_id).unwrap_or(&false) {
-                            rt.remote_screen_on.insert(hdr.sender_id, true);
-                            rt.pinned_peer = None;
-                            rt.ui_dirty = true;
-                        }
-                        let reasm = rt.screen_reassemblers.entry(hdr.sender_id).or_default();
-                        if let Ok(Some((frame_id, au))) = reasm.push_chunk(&plain, now) {
-                            let gap = rt.screen_decode_worker.submit(
-                                hdr.sender_id,
-                                hdr.stream_tier,
-                                frame_id,
-                                au,
-                            );
-                            if gap {
-                                request_peer_keyframe(
-                                    rt,
-                                    hdr.sender_id,
-                                    7,
-                                    SCREEN_KEYFRAME_REQUEST_INTERVAL,
-                                    now,
-                                );
-                            }
-                        }
-                    } else if hdr.media_kind == 8 {
-                        match plain.first().copied() {
-                            Some(1) => rt.cam_encode_worker.request_keyframe(),
-                            Some(7) => request_screen_keyframes(rt),
-                            _ => {
-                                rt.cam_encode_worker.request_keyframe();
-                                if let Some(ref scr_enc) = rt.screen_encode_worker {
-                                    scr_enc.request_keyframe();
-                                }
-                            }
-                        }
-                    } else if hdr.media_kind == 2
-                        && let Ok(report) = ReceiverTelemetry::decode(&plain)
-                    {
-                        let _ = rt.session.rate_controller.on_telemetry_with_tx(
-                            now,
-                            report,
-                            rt.last_tx_kbps,
-                        );
-                    } else if hdr.media_kind == 4
-                        && let Some((
-                            peer_cam_on,
-                            peer_screen_on,
-                            peer_muted,
-                            peer_epoch,
-                            peer_tag,
-                            peer_name,
-                        )) = decode_peer_meta(&plain)
-                    {
-                        let stale_duplicates: Vec<u16> = rt
-                            .remote_tags
-                            .iter()
-                            .filter_map(|(&old_id, &tag)| {
-                                if old_id != hdr.sender_id && tag == peer_tag {
-                                    Some(old_id)
-                                } else {
-                                    None
-                                }
-                            })
-                            .collect();
-                        for old_id in stale_duplicates {
-                            remove_remote_peer(rt, old_id);
-                        }
-                        rt.remote_tags.insert(hdr.sender_id, peer_tag);
-
-                        if let Ok(Some(old_slot)) = rt.session.sync_epoch(peer_epoch, now) {
-                            if is_slot_leader(rt) {
-                                burn_slot(rt, old_slot);
-                            }
-                            register_active_slots(rt);
-                        }
-
-                        let prev_cam = *rt.remote_cam_on.get(&hdr.sender_id).unwrap_or(&false);
-                        let prev_scr = *rt.remote_screen_on.get(&hdr.sender_id).unwrap_or(&false);
-                        let prev_muted = *rt.remote_muted.get(&hdr.sender_id).unwrap_or(&false);
-                        let prev_name_changed = rt
-                            .remote_names
-                            .get(&hdr.sender_id)
-                            .map_or(!peer_name.is_empty(), |name| name != &peer_name);
-
-                        if !peer_cam_on && prev_cam {
-                            rt.remote_cam_images.remove(&hdr.sender_id);
-                            rt.cam_reassemblers.remove(&hdr.sender_id);
-                            rt.cam_decode_worker.remove_peer(hdr.sender_id);
-                            rt.ui_dirty = true;
-                        }
-                        if !peer_screen_on && prev_scr {
-                            rt.remote_screen_images.remove(&hdr.sender_id);
-                            rt.screen_reassemblers.remove(&hdr.sender_id);
-                            rt.screen_decode_worker.remove_peer(hdr.sender_id);
-                            rt.opus_screen_decs.remove(&hdr.sender_id);
-                            rt.remote_screen_audio_until.remove(&hdr.sender_id);
-                            ui.set_screen_zoom(1.0);
-                            if rt.pinned_peer == Some(SCREEN_TILE_PEER_ID) {
-                                rt.pinned_peer = None;
-                            }
-                            rt.ui_dirty = true;
-                        }
-                        if peer_screen_on && !prev_scr {
-                            ui.set_screen_zoom(1.0);
-                            rt.pinned_peer = None;
-                            rt.ui_dirty = true;
-                        }
-                        if prev_cam != peer_cam_on
-                            || prev_scr != peer_screen_on
-                            || prev_muted != peer_muted
-                            || prev_name_changed
-                        {
-                            rt.ui_dirty = true;
-                        }
-
-                        rt.remote_names.insert(hdr.sender_id, peer_name);
-                        rt.remote_cam_on.insert(hdr.sender_id, peer_cam_on);
-                        rt.remote_screen_on.insert(hdr.sender_id, peer_screen_on);
-                        rt.remote_muted.insert(hdr.sender_id, peer_muted);
-                    } else if hdr.media_kind == 5
-                        && let Some((org_slot, org_secret)) = decode_org_rejoin_meta(&plain)
-                        && rt.session.organizer_rejoin_slot_id() != Some(org_slot)
-                    {
-                        rt.session.set_organizer_rejoin(org_slot, org_secret);
-                        register_active_slots(rt);
+            } else {
+                let sig = if pkt[4] == CHUNK_FRAME_TYPE {
+                    Chunk::decode(&pkt)
+                        .ok()
+                        .and_then(|chunk| rt.control_reassembler.accept(src, chunk, now))
+                        .and_then(|frame| ControlSignal::decode(&frame).ok())
+                } else {
+                    ControlSignal::decode(&pkt).ok()
+                };
+                if let Some(sig) = sig {
+                    let (cam_live, scr_live) = local_media_flags(
+                        rt,
+                        cam_flag.load(Ordering::Relaxed),
+                        scr_flag.load(Ordering::Relaxed),
+                    );
+                    let p = Arc::clone(&rt.profile);
+                    if let Some(err_msg) = handle_incoming_control(
+                        rt,
+                        sig,
+                        src,
+                        now,
+                        ui,
+                        mic_flag,
+                        cam_flag,
+                        cam_live,
+                        scr_live,
+                        &p.device_key,
+                        &p.name,
+                    ) {
+                        abort_message = Some(err_msg);
+                        break;
                     }
                 }
             }
+            continue;
+        }
+        repeat_missed_commits(rt, &pkt, src, now);
+        if let Ok((hdr, plain)) = rt.v3.open_media(&pkt) {
+            if hdr.sender_id == rt.session.local_sender_id {
+                continue;
+            }
+            if rt.said_goodbye.contains(&hdr.sender_id) {
+                forward_lan_media(rt, hdr.sender_id, src, &pkt);
+                continue;
+            }
+            if src != rt.relay_addr {
+                rt.direct_peers.insert(hdr.sender_id, src);
+            }
+            forward_lan_media(rt, hdr.sender_id, src, &pkt);
 
-            rt.pending_host_pakes
-                .retain(|_, p| now.duration_since(p.created_at) < Duration::from_secs(15));
-            if rt.pending_host_pakes.len() > 16 {
-                rt.pending_host_pakes.clear();
+            rt.rx_bytes_window = rt.rx_bytes_window.saturating_add(len as u64);
+            rt.rx_monitor
+                .on_packet(hdr.sender_id, hdr.media_kind, hdr.seq_num, len, now);
+            rt.remote_last_seen.insert(hdr.sender_id, now);
+
+            if hdr.media_kind == 3 {
+                remove_remote_peer(rt, hdr.sender_id, Departure::Goodbye);
+                continue;
             }
 
-            if abort_message.is_none() && rt.pending_guest_pake.is_none() {
-                for (source, pcm) in decoded_audio_frames.drain(..) {
-                    if source.1 != 6 || rt.screen_audio.is_none() {
-                        rt.playout.push(source, pcm);
-                    }
-                }
+            if insert_remote_peer_sorted(rt, hdr.sender_id) {
+                rt.session.sync_participant_count(1 + rt.remote_order.len());
+                maybe_force_keyframe(rt, now);
+                let (cam_live, scr_live) = local_media_flags(
+                    rt,
+                    cam_flag.load(Ordering::Relaxed),
+                    scr_flag.load(Ordering::Relaxed),
+                );
+                let p = Arc::clone(&rt.profile);
+                send_peer_meta_now(
+                    rt,
+                    cam_live,
+                    scr_live,
+                    mic_flag.load(Ordering::Relaxed),
+                    &p.device_key,
+                    &p.name,
+                );
+                send_org_rejoin_now(rt);
+            }
 
-                for (peer_id, _, frame) in rt.cam_decode_worker.drain_decoded() {
-                    if *rt.remote_cam_on.get(&peer_id).unwrap_or(&false) {
-                        rt.remote_cam_images
-                            .insert(peer_id, decoded_to_slint_image(frame));
-                        rt.remote_cam_last_frame.insert(peer_id, now);
-                        rt.ui_dirty = true;
-                    }
+            if hdr.media_kind == 0 {
+                let source = (hdr.sender_id, hdr.media_kind);
+                let frames = hear_voice(rt, hdr.sender_id, hdr.stream_tier, &plain, now);
+                decoded_audio_frames.extend(frames.into_iter().map(|pcm| (source, pcm)));
+            } else if hdr.media_kind == 6 {
+                if let std::collections::hash_map::Entry::Vacant(v) =
+                    rt.opus_screen_decs.entry(hdr.sender_id)
+                    && let Ok(dec) = OpusVoiceDecoder::new()
+                {
+                    v.insert((dec, hdr.seq_num.wrapping_sub(1)));
                 }
-
-                for (peer_id, _, frame) in rt.screen_decode_worker.drain_decoded() {
-                    if *rt.remote_screen_on.get(&peer_id).unwrap_or(&false) {
-                        rt.remote_screen_images
-                            .insert(peer_id, decoded_to_slint_image(frame));
-                        rt.remote_screen_last_frame.insert(peer_id, now);
-                        rt.ui_dirty = true;
+                if let Some((dec, last_seq)) = rt.opus_screen_decs.get_mut(&hdr.sender_id)
+                    && hdr.seq_num.wrapping_sub(*last_seq) as i32 > 0
+                    && let Ok(pcm) = dec.decode_20ms(&plain)
+                {
+                    *last_seq = hdr.seq_num;
+                    if frame_rms_f32(&pcm) > 0.004 {
+                        rt.remote_screen_audio_until
+                            .insert(hdr.sender_id, now + SCREEN_AUDIO_HOLD);
                     }
+                    decoded_audio_frames.push(((hdr.sender_id, hdr.media_kind), pcm));
                 }
-
-                if rt.session.second_pin().is_some() {
-                    for index in 0..rt.remote_order.len() {
-                        let peer_id = rt.remote_order[index];
-                        if *rt.remote_cam_on.get(&peer_id).unwrap_or(&false) {
-                            let missing_or_stale =
-                                rt.remote_cam_last_frame.get(&peer_id).is_none_or(|&t| {
-                                    now.duration_since(t) > Duration::from_millis(900)
-                                });
-                            if missing_or_stale {
-                                request_peer_keyframe(
-                                    rt,
-                                    peer_id,
-                                    1,
-                                    CAM_KEYFRAME_REQUEST_INTERVAL,
-                                    now,
-                                );
-                            }
+            } else if hdr.media_kind == 1 {
+                if !*rt.remote_cam_on.get(&hdr.sender_id).unwrap_or(&false) {
+                    rt.remote_cam_on.insert(hdr.sender_id, true);
+                }
+                rt.picture_tiers.insert((hdr.sender_id, 1), hdr.stream_tier);
+                let line = rt.cam_reassemblers.entry(hdr.sender_id).or_default();
+                let _ = line.hear_piece(&plain, now);
+            } else if hdr.media_kind == 7 {
+                if !*rt.remote_screen_on.get(&hdr.sender_id).unwrap_or(&false) {
+                    rt.remote_screen_on.insert(hdr.sender_id, true);
+                }
+                rt.picture_tiers.insert((hdr.sender_id, 7), hdr.stream_tier);
+                let line = rt.screen_reassemblers.entry(hdr.sender_id).or_default();
+                let _ = line.hear_piece(&plain, now);
+            } else if matches!(hdr.media_kind, 9 | 10) {
+                let lines = if hdr.media_kind == 9 {
+                    &mut rt.cam_reassemblers
+                } else {
+                    &mut rt.screen_reassemblers
+                };
+                lines
+                    .entry(hdr.sender_id)
+                    .or_default()
+                    .hear_spare(&plain, now);
+            } else if hdr.media_kind == 11 {
+                hear_echo(rt, hdr.sender_id, &plain, now);
+            } else if hdr.media_kind == 12 {
+                send_again(rt, &plain);
+            } else if hdr.media_kind == 8 {
+                match plain.first().copied() {
+                    Some(1) => rt.cam_encode_worker.request_keyframe(),
+                    Some(7) => request_screen_keyframes(rt),
+                    _ => {
+                        rt.cam_encode_worker.request_keyframe();
+                        if let Some(ref scr_enc) = rt.screen_encode_worker {
+                            scr_enc.request_keyframe();
                         }
-                        if *rt.remote_screen_on.get(&peer_id).unwrap_or(&false) {
-                            let missing_or_stale =
-                                rt.remote_screen_last_frame.get(&peer_id).is_none_or(|&t| {
-                                    now.duration_since(t) > Duration::from_millis(3_000)
-                                });
-                            if missing_or_stale {
-                                request_peer_keyframe(
-                                    rt,
-                                    peer_id,
-                                    7,
-                                    SCREEN_KEYFRAME_REQUEST_INTERVAL,
-                                    now,
-                                );
-                            }
-                        }
                     }
                 }
-
-                for (&peer_id, tracker) in &mut rt.session.speakers {
-                    let silent_for = rt
-                        .remote_audio_last_rx
-                        .get(&peer_id)
-                        .map_or(Duration::from_secs(1), |&t| now.duration_since(t));
-                    if silent_for > Duration::from_millis(120) {
-                        let _ = tracker.update_20ms(0.0, 0.012);
-                    }
+            } else if hdr.media_kind == 2
+                && let Ok(report) = ReceiverTelemetry::decode(&plain)
+            {
+                let sent: u32 = rt.media_packets_sent.iter().sum();
+                let rate = &mut rt.session.rate_controller;
+                if sent >= LEAST_PACKETS_TO_JUDGE_LOSS {
+                    rate.on_telemetry_with_tx(now, report, rt.last_tx_kbps);
+                } else {
+                    rate.on_quiet_telemetry(now, report);
                 }
-
-                let timed_out: Vec<u16> = rt
-                    .remote_last_seen
+            } else if hdr.media_kind == 4
+                && let Some((
+                    peer_cam_on,
+                    peer_screen_on,
+                    peer_muted,
+                    peer_epoch,
+                    peer_tag,
+                    peer_name,
+                )) = decode_peer_meta(&plain)
+            {
+                let stale_duplicates: Vec<u16> = rt
+                    .remote_tags
                     .iter()
-                    .filter_map(|(&id, &seen)| {
-                        if now.duration_since(seen) > Duration::from_secs(10) {
-                            Some(id)
+                    .filter_map(|(&old_id, &tag)| {
+                        if old_id != hdr.sender_id && tag == peer_tag {
+                            Some(old_id)
                         } else {
                             None
                         }
                     })
                     .collect();
-                for peer_id in timed_out {
-                    remove_remote_peer(rt, peer_id);
+                for old_id in stale_duplicates {
+                    remove_remote_peer(rt, old_id, Departure::Goodbye);
                 }
+                rt.remote_tags.insert(hdr.sender_id, peer_tag);
 
-                let is_muted = mic_flag.load(Ordering::Relaxed);
-                let mut sharing = scr_flag.load(Ordering::Relaxed);
-                let cam_on = cam_flag.load(Ordering::Relaxed);
-
-                let leader_now = is_slot_leader(rt);
-                if let Ok(Some(old_slot)) = rt.session.tick(now, leader_now) {
-                    burn_slot(rt, old_slot);
+                if let Ok(Some(old_slot)) = rt.session.sync_epoch(peer_epoch, now) {
+                    if rt.is_group_host {
+                        burn_slot(rt, old_slot);
+                    }
                     register_active_slots(rt);
-                    let p = profile_ref.borrow();
-                    send_local_meta(rt, &p, cam_on, sharing, is_muted);
                 }
 
-                if now.duration_since(rt.last_governor_tick) >= Duration::from_millis(500) {
-                    rt.last_governor_tick = now;
-                    let cam_ema = rt.cam_encode_worker.ema_encode_ms();
-                    let scr_ema = rt
-                        .screen_encode_worker
-                        .as_ref()
-                        .map_or(0.0, VideoEncodeWorker::ema_encode_ms);
-                    let ema_ms = cam_ema.max(scr_ema);
+                let prev_cam = *rt.remote_cam_on.get(&hdr.sender_id).unwrap_or(&false);
+                let prev_scr = *rt.remote_screen_on.get(&hdr.sender_id).unwrap_or(&false);
 
-                    let next_thermal = if ema_ms > 46.0 {
-                        ThermalTier::CriticalThermal
-                    } else if ema_ms > 30.0 {
-                        ThermalTier::WarmOrLowBattery
-                    } else {
-                        ThermalTier::Nominal
-                    };
-                    if next_thermal != rt.active_thermal {
-                        rt.active_thermal = next_thermal;
-                        rt.opus_enc.set_thermal_tier(next_thermal);
-                    }
-
-                    let avail_kbps = rt.session.rate_controller.target_video_kbps();
-                    let loss_bps = rt.session.rate_controller.last_loss_bps();
-                    let jitter_ms = rt
-                        .session
-                        .rate_controller
-                        .last_jitter_ms()
-                        .max(rt.rx_monitor.jitter_ms());
-                    let next_audio_prof = AudioCodecProfile::select(avail_kbps, loss_bps);
-                    if next_audio_prof != rt.active_audio_profile {
-                        rt.active_audio_profile = next_audio_prof;
-                        rt.opus_enc.apply_profile(next_audio_prof);
-                        rt.voice_bundler.set_profile(next_audio_prof);
-                    }
-                    if let Some(ref audio) = rt.audio {
-                        audio.set_network_jitter_ms(jitter_ms);
-                    }
-                    let count = rt.session.participant_count();
-                    let next_profile = VideoProfile::select_with_hysteresis(
-                        rt.active_profile,
-                        count,
-                        avail_kbps,
-                        cam_ema,
-                    );
-                    if next_profile != rt.active_profile {
-                        rt.active_profile = next_profile;
-                        if !sharing && let Some(ref cam) = rt.camera {
-                            cam.set_target(
-                                next_profile.width,
-                                next_profile.height,
-                                next_profile.fps,
-                            );
-                        }
-                    }
-
-                    let next_scr = VideoProfile::select_screen(count, avail_kbps, scr_ema);
-                    if next_scr != rt.active_screen_profile {
-                        rt.active_screen_profile = next_scr;
-                        if let Some(ref scr) = rt.screen {
-                            scr.set_target(next_scr.width, next_scr.height, next_scr.fps);
-                        }
-                    }
+                if !peer_cam_on && prev_cam {
+                    rt.cam_reassemblers.remove(&hdr.sender_id);
+                    rt.cam_decode_worker.remove_peer(hdr.sender_id);
+                }
+                if !peer_screen_on && prev_scr {
+                    rt.screen_reassemblers.remove(&hdr.sender_id);
+                    rt.screen_decode_worker.remove_peer(hdr.sender_id);
+                    rt.opus_screen_decs.remove(&hdr.sender_id);
+                    rt.remote_screen_audio_until.remove(&hdr.sender_id);
                 }
 
-                let tier = QualityTier::from_available_kbps(
-                    rt.session.rate_controller.target_video_kbps(),
-                );
-                let audio_only = tier.preset().is_none();
+                rt.remote_names.insert(hdr.sender_id, peer_name);
+                rt.remote_cam_on.insert(hdr.sender_id, peer_cam_on);
+                rt.remote_screen_on.insert(hdr.sender_id, peer_screen_on);
+                rt.remote_muted.insert(hdr.sender_id, peer_muted);
+            } else if hdr.media_kind == 5
+                && let Some((org_slot, org_secret)) = decode_org_rejoin_meta(&plain)
+                && rt.session.organizer_rejoin_slot_id() != Some(org_slot)
+            {
+                rt.session.set_organizer_rejoin(org_slot, org_secret);
+                register_active_slots(rt);
+            }
+        }
+    }
 
-                if rt.session.second_pin().is_some() {
-                    let telem_interval = if audio_only {
-                        Duration::from_secs(1)
-                    } else {
-                        TELEMETRY_INTERVAL
-                    };
-                    if now.duration_since(rt.last_telemetry_send) >= telem_interval {
-                        let dt_secs = now
-                            .duration_since(rt.last_telemetry_send)
-                            .as_secs_f64()
-                            .max(0.05);
-                        rt.last_tx_kbps =
-                            ((rt.tx_bytes_window as f64 * 8.0) / (dt_secs * 1000.0)) as u32;
-                        rt.tx_bytes_window = 0;
-                        rt.rx_bytes_window = 0;
-                        rt.last_telemetry_send = now;
-                        rt.telemetry_seq = rt.telemetry_seq.wrapping_add(1);
-                        let report = rt.rx_monitor.snapshot_and_reset(now).encode();
-                        let _ = rt.enqueue_sealed_media(2, 0, rt.telemetry_seq, &report);
-                    }
+    rt.pending_host_pakes
+        .retain(|_, p| now.duration_since(p.created_at) < Duration::from_secs(15));
+    if rt.pending_host_pakes.len() > 16 {
+        rt.pending_host_pakes.clear();
+    }
 
-                    if rt.meta_burst_remaining > 0
-                        && now.duration_since(rt.last_meta_burst) >= Duration::from_millis(24)
-                    {
-                        rt.meta_burst_remaining -= 1;
-                        rt.last_meta_burst = now;
-                        let p = profile_ref.borrow();
-                        send_local_meta(rt, &p, cam_on, sharing, is_muted);
-                    } else if now.duration_since(rt.last_meta_send)
-                        >= if audio_only {
-                            Duration::from_secs(3)
-                        } else {
-                            Duration::from_secs(1)
-                        }
-                    {
-                        rt.last_meta_send = now;
-                        let p = profile_ref.borrow();
-                        send_local_meta(rt, &p, cam_on, sharing, is_muted);
-                    }
+    if abort_message.is_none() && rt.pending_guest_pake.is_none() {
+        for (source, pcm) in decoded_audio_frames.drain(..) {
+            if source.1 != 6 || rt.screen_audio.is_none() {
+                rt.playout.push(source, &pcm);
+            }
+        }
 
-                    if now.duration_since(rt.last_org_sync_send)
-                        >= if audio_only {
-                            Duration::from_secs(8)
-                        } else {
-                            Duration::from_secs(3)
-                        }
-                    {
-                        rt.last_org_sync_send = now;
-                        send_org_rejoin_now(rt);
+        pass_on_pictures(rt, now);
+        for (peer_id, _, frame) in rt.cam_decode_worker.drain_decoded() {
+            if *rt.remote_cam_on.get(&peer_id).unwrap_or(&false) {
+                ui.show_picture(Picture::Camera(peer_id), &frame);
+                rt.remote_cam_last_frame.insert(peer_id, now);
+            }
+        }
+
+        for (peer_id, _, frame) in rt.screen_decode_worker.drain_decoded() {
+            if *rt.remote_screen_on.get(&peer_id).unwrap_or(&false) {
+                ui.show_picture(Picture::Screen(peer_id), &frame);
+                rt.remote_screen_last_frame.insert(peer_id, now);
+            }
+        }
+
+        if rt.session.second_pin().is_some() {
+            for index in 0..rt.remote_order.len() {
+                let peer_id = rt.remote_order[index];
+                if *rt.remote_cam_on.get(&peer_id).unwrap_or(&false) {
+                    let missing_or_stale = rt
+                        .remote_cam_last_frame
+                        .get(&peer_id)
+                        .is_none_or(|&t| now.duration_since(t) > Duration::from_millis(900));
+                    if missing_or_stale {
+                        request_peer_keyframe(rt, peer_id, 1, CAM_KEYFRAME_REQUEST_INTERVAL, now);
                     }
                 }
-
-                let prev_local_speaking = ui.get_local_speaking();
-                if let Some(ref mut audio) = rt.audio {
-                    let mut budget = 12;
-                    while rt.playout_next <= now && budget > 0 {
-                        let frame = rt.playout.next_frame();
-                        rt.opus_enc.feed_render_20ms(&frame);
-                        audio.push_playback(&frame);
-                        rt.playout_next += Duration::from_millis(20);
-                        budget -= 1;
-                    }
-                    if budget == 0 && rt.playout_next <= now {
-                        rt.playout_next = now + Duration::from_millis(20);
-                    }
-                    while let Some(pcm) = audio.pop_20ms_capture() {
-                        if let Ok((encoded, _rms, speaking)) = rt.opus_enc.process_and_encode(&pcm)
-                        {
-                            let active_voice = !is_muted && speaking;
-                            if active_voice {
-                                rt.local_speaking_until = now + LOCAL_SPEAK_HOLD;
-                                rt.local_last_spoke = now;
-                            }
-                            if let Some(bundle) =
-                                rt.voice_bundler.push_encoded_20ms(encoded, active_voice)
-                            {
-                                rt.audio_seq = rt.audio_seq.wrapping_add(1);
-                                let _ = enqueue_meeting_media(
-                                    &rt.v3,
-                                    &mut rt.session,
-                                    0,
-                                    VOICE_BUNDLE_TIER,
-                                    rt.audio_seq,
-                                    &bundle,
-                                );
-                            }
-                        }
-                    }
-                }
-                let local_speaking = !is_muted && now < rt.local_speaking_until;
-                if local_speaking != prev_local_speaking {
-                    ui.set_local_speaking(local_speaking);
-                    rt.ui_dirty = true;
-                }
-
-                if sharing
-                    && let (Some(ref mut cap), Some(ref mut enc)) =
-                        (rt.screen_audio.as_mut(), rt.screen_audio_enc.as_mut())
-                {
-                    while let Some(pcm) = cap.pop_20ms() {
-                        if frame_rms_f32(&pcm) > 0.004 {
-                            let was_live = now < rt.local_screen_audio_until;
-                            rt.local_screen_audio_until = now + SCREEN_AUDIO_HOLD;
-                            if !was_live {
-                                rt.ui_dirty = true;
-                            }
-                        }
-                        if rt.session.second_pin().is_some()
-                            && let Ok(encoded) = enc.encode_20ms(&pcm)
-                        {
-                            rt.screen_audio_seq = rt.screen_audio_seq.wrapping_add(1);
-                            let _ = enqueue_meeting_media(
-                                &rt.v3,
-                                &mut rt.session,
-                                6,
-                                3,
-                                rt.screen_audio_seq,
-                                &encoded,
-                            );
-                        }
-                    }
-                }
-
-                if sharing && rt.screen.as_ref().is_some_and(ScreenCapture::is_ended) {
-                    let p = profile_ref.borrow();
-                    stop_screen_share(rt, &ui, &scr_flag, is_muted, cam_on, &p, now);
-                    sharing = false;
-                }
-
-                if cam_on {
-                    let cam_prof = if sharing {
-                        VideoProfile::low_restricted()
-                    } else {
-                        rt.active_profile
-                    };
-                    if let Some(frame) = rt.camera.as_ref().and_then(CameraCapture::take_latest) {
-                        let should_encode = rt.session.second_pin().is_some() && !audio_only;
-                        rt.cam_encode_worker.submit(
-                            frame,
-                            cam_prof,
-                            rt.active_thermal,
-                            true,
-                            should_encode,
+                if *rt.remote_screen_on.get(&peer_id).unwrap_or(&false) {
+                    let missing_or_stale = rt
+                        .remote_screen_last_frame
+                        .get(&peer_id)
+                        .is_none_or(|&t| now.duration_since(t) > Duration::from_millis(3_000));
+                    if missing_or_stale {
+                        request_peer_keyframe(
+                            rt,
+                            peer_id,
+                            7,
+                            SCREEN_KEYFRAME_REQUEST_INTERVAL,
+                            now,
                         );
                     }
-                    if let Some(preview) = rt.cam_encode_worker.take_local_preview() {
-                        rt.local_cam_frame = Some(decoded_to_slint_image(preview));
-                        rt.ui_dirty = true;
+                }
+            }
+        }
+
+        for (&peer_id, tracker) in &mut rt.session.speakers {
+            let silent_for = rt
+                .remote_audio_last_rx
+                .get(&peer_id)
+                .map_or(Duration::from_secs(1), |&t| now.duration_since(t));
+            if silent_for > Duration::from_millis(120) {
+                let _ = tracker.update_20ms(0.0, 0.012);
+            }
+        }
+
+        let timed_out: Vec<u16> = rt
+            .remote_last_seen
+            .iter()
+            .filter_map(|(&id, &seen)| {
+                if now.duration_since(seen) > Duration::from_secs(10) {
+                    Some(id)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for peer_id in timed_out {
+            remove_remote_peer(rt, peer_id, Departure::Silence);
+        }
+
+        let is_muted = mic_flag.load(Ordering::Relaxed);
+        let mut sharing = scr_flag.load(Ordering::Relaxed);
+        let cam_on = cam_flag.load(Ordering::Relaxed);
+
+        let leader_now = is_slot_leader(rt);
+        if let Ok(Some(old_slot)) = rt.session.tick(now, leader_now) {
+            burn_slot(rt, old_slot);
+            register_active_slots(rt);
+            send_local_meta(rt, cam_on, sharing, is_muted);
+        }
+
+        if now.duration_since(rt.last_governor_tick) >= Duration::from_millis(500) {
+            rt.last_governor_tick = now;
+            let cam_ema = rt.cam_encode_worker.ema_encode_ms();
+            let scr_ema = rt
+                .screen_encode_worker
+                .as_ref()
+                .map_or(0.0, VideoEncodeWorker::ema_encode_ms);
+            let ema_ms = cam_ema.max(scr_ema);
+
+            let next_thermal = if ema_ms > 46.0 {
+                ThermalTier::CriticalThermal
+            } else if ema_ms > 30.0 {
+                ThermalTier::WarmOrLowBattery
+            } else {
+                ThermalTier::Nominal
+            };
+            if next_thermal != rt.active_thermal {
+                rt.active_thermal = next_thermal;
+                rt.opus_enc.set_thermal_tier(next_thermal);
+            }
+
+            let avail_kbps = rt.session.rate_controller.target_video_kbps();
+            let jitter_ms = rt
+                .session
+                .rate_controller
+                .last_jitter_ms()
+                .max(rt.rx_monitor.jitter_ms());
+            let line_loss_bps = rt.session.rate_controller.line_loss_bps();
+            let next_audio_prof = AudioCodecProfile::select(avail_kbps, line_loss_bps);
+            if next_audio_prof != rt.active_audio_profile {
+                rt.active_audio_profile = next_audio_prof;
+                rt.opus_enc.apply_profile(next_audio_prof);
+                rt.voice_bundler.set_profile(next_audio_prof);
+            }
+            if let Some(ref audio) = rt.audio {
+                audio.set_network_jitter_ms(jitter_ms);
+            }
+            for (peer_id, wait_ms) in rt.rx_monitor.voice_wait_ms() {
+                rt.playout.expect_wait(peer_id, wait_ms);
+            }
+            let count = rt.session.participant_count();
+            let spares = spares_needed(4, line_loss_bps, false, is_near(rt)) as u32;
+            let avail_kbps = avail_kbps * 4 / (4 + spares);
+            let next_profile =
+                VideoProfile::select_with_hysteresis(rt.active_profile, count, avail_kbps, cam_ema);
+            let growing = next_profile.tier > rt.active_profile.tier;
+            let settled = now >= rt.quality_hold_until;
+            if next_profile != rt.active_profile && (!growing || settled) {
+                if !growing {
+                    rt.quality_hold_until = now + QUALITY_HOLD;
+                }
+                rt.active_profile = next_profile;
+                if !sharing && let Some(ref cam) = rt.camera {
+                    cam.set_target(next_profile.width, next_profile.height, next_profile.fps);
+                }
+            }
+
+            let next_scr = VideoProfile::select_screen_with_hysteresis(
+                rt.active_screen_profile,
+                count,
+                avail_kbps,
+                scr_ema,
+            );
+            if next_scr != rt.active_screen_profile {
+                rt.active_screen_profile = next_scr;
+                if let Some(ref scr) = rt.screen {
+                    scr.set_target(next_scr.width, next_scr.height, next_scr.fps);
+                }
+            }
+        }
+
+        let tier = QualityTier::from_available_kbps(rt.session.rate_controller.target_video_kbps());
+        let audio_only = tier.preset().is_none();
+
+        if rt.session.second_pin().is_some() {
+            let telem_interval = if audio_only {
+                Duration::from_secs(1)
+            } else {
+                TELEMETRY_INTERVAL
+            };
+            if now.duration_since(rt.last_telemetry_send) >= telem_interval {
+                let dt_secs = now
+                    .duration_since(rt.last_telemetry_send)
+                    .as_secs_f64()
+                    .max(0.05);
+                rt.last_tx_kbps = ((rt.tx_bytes_window as f64 * 8.0) / (dt_secs * 1000.0)) as u32;
+                rt.tx_bytes_window = 0;
+                rt.rx_bytes_window = 0;
+                rt.media_packets_sent = [0, rt.media_packets_sent[0]];
+                rt.last_telemetry_send = now;
+                rt.telemetry_seq = rt.telemetry_seq.wrapping_add(1);
+                let report = rt.rx_monitor.snapshot_and_reset(now).encode();
+                let _ = rt.enqueue_sealed_media(2, 0, rt.telemetry_seq, &report);
+            }
+
+            if rt.meta_burst_remaining > 0
+                && now.duration_since(rt.last_meta_burst) >= Duration::from_millis(24)
+            {
+                rt.meta_burst_remaining -= 1;
+                rt.last_meta_burst = now;
+                send_local_meta(rt, cam_on, sharing, is_muted);
+            } else if now.duration_since(rt.last_meta_send)
+                >= if audio_only {
+                    Duration::from_secs(3)
+                } else {
+                    Duration::from_secs(1)
+                }
+            {
+                rt.last_meta_send = now;
+                send_local_meta(rt, cam_on, sharing, is_muted);
+            }
+
+            if now.duration_since(rt.last_org_sync_send)
+                >= if audio_only {
+                    Duration::from_secs(8)
+                } else {
+                    Duration::from_secs(3)
+                }
+            {
+                rt.last_org_sync_send = now;
+                send_org_rejoin_now(rt);
+            }
+        }
+
+        feed_speaker(rt, now);
+        if let Some(ref mut audio) = rt.audio {
+            while let Some(pcm) = audio.pop_20ms_capture() {
+                if let Ok((encoded, _rms, speaking)) = rt.opus_enc.process_and_encode(&pcm) {
+                    let active_voice = !is_muted && speaking;
+                    if active_voice {
+                        rt.local_speaking_until = now + LOCAL_SPEAK_HOLD;
+                        rt.local_last_spoke = now;
                     }
-                } else if rt.local_cam_frame.is_some() {
-                    rt.local_cam_frame = None;
-                    rt.ui_dirty = true;
-                }
-
-                if sharing {
-                    if let Some(ref scr_enc) = rt.screen_encode_worker {
-                        if let Some(frame) = rt.screen.as_ref().and_then(ScreenCapture::take_latest)
-                        {
-                            let should_encode = rt.session.second_pin().is_some() && !audio_only;
-                            scr_enc.submit(
-                                frame,
-                                rt.active_screen_profile,
-                                rt.active_thermal,
-                                false,
-                                should_encode,
-                            );
-                        }
-                        if let Some(preview) = scr_enc.take_local_preview() {
-                            rt.local_screen_frame = Some(decoded_to_slint_image(preview));
-                            rt.ui_dirty = true;
-                        }
-                    }
-                } else if rt.local_screen_frame.is_some() {
-                    rt.local_screen_frame = None;
-                    rt.ui_dirty = true;
-                }
-
-                for encoded in rt.cam_encode_worker.drain_encoded() {
-                    if cam_on && !audio_only && rt.session.second_pin().is_some() {
-                        for chunk in encoded.chunks {
-                            rt.cam_pkt_seq = rt.cam_pkt_seq.wrapping_add(1);
-                            let _ =
-                                rt.enqueue_sealed_media(1, encoded.tier, rt.cam_pkt_seq, &chunk);
-                        }
+                    if let Some(bundle) = rt.voice_bundler.push_encoded_20ms(encoded, active_voice)
+                    {
+                        rt.audio_seq = rt.audio_seq.wrapping_add(1);
+                        let _ = enqueue_meeting_media(
+                            &rt.v3,
+                            &mut rt.session,
+                            0,
+                            VOICE_BUNDLE_TIER,
+                            rt.audio_seq,
+                            &bundle,
+                        );
                     }
                 }
+            }
+        }
+        let local_speaking = !is_muted && now < rt.local_speaking_until;
+        if local_speaking != rt.shown_speaking {
+            rt.shown_speaking = local_speaking;
+            ui.update(move |ui| ui.set_local_speaking(local_speaking));
+        }
 
-                if let Some(ref scr_enc) = rt.screen_encode_worker {
-                    for encoded in scr_enc.drain_encoded() {
-                        if sharing && !audio_only && rt.session.second_pin().is_some() {
-                            for chunk in encoded.chunks {
-                                rt.screen_pkt_seq = rt.screen_pkt_seq.wrapping_add(1);
-                                let _ = rt.enqueue_sealed_media(
-                                    7,
-                                    encoded.tier,
-                                    rt.screen_pkt_seq,
-                                    &chunk,
-                                );
-                            }
-                        }
-                    }
+        if sharing
+            && let (Some(ref mut cap), Some(ref mut enc)) =
+                (rt.screen_audio.as_mut(), rt.screen_audio_enc.as_mut())
+        {
+            while let Some(pcm) = cap.pop_20ms() {
+                if frame_rms_f32(&pcm) > 0.004 {
+                    rt.local_screen_audio_until = now + SCREEN_AUDIO_HOLD;
                 }
-
-                while let Some(pkt) = rt.session.tx_queue.pop_next() {
-                    send_media_packet(rt, &pkt, now);
-                }
-
-                if rt.session.live_key().is_some() {
-                    rt.session
-                        .sync_participant_count((1 + rt.remote_order.len()).max(2));
-                }
-
-                if let Some(mp) = rt.session.second_pin()
-                    && ui.get_mutual_pin().as_str() != mp
+                if rt.session.second_pin().is_some()
+                    && let Ok(encoded) = enc.encode_20ms(&pcm)
                 {
-                    ui.set_mutual_pin(mp.into());
-                }
-
-                if rt.group_sas_dirty || ui.get_security_code_line_1().is_empty() {
-                    publish_group_sas(rt, &ui);
-                    if rt.group_sas_dirty {
-                        ui.set_e2ee_verified(false);
-                    }
-                    rt.group_sas_dirty = false;
-                }
-
-                if rt.ui_dirty || now.duration_since(rt.last_ui_sync) >= Duration::from_millis(120)
-                {
-                    let p = profile_ref.borrow();
-                    refresh_layout(
-                        rt, &ui, &grid_ref, &deck_ref, &p.name, &mic_flag, &cam_flag, &scr_flag,
-                        now,
+                    rt.screen_audio_seq = rt.screen_audio_seq.wrapping_add(1);
+                    let _ = enqueue_meeting_media(
+                        &rt.v3,
+                        &mut rt.session,
+                        6,
+                        3,
+                        rt.screen_audio_seq,
+                        &encoded,
                     );
                 }
             }
         }
 
-        if let Some(msg) = abort_message {
-            scr_flag.store(false, Ordering::Relaxed);
-            cam_flag.store(false, Ordering::Relaxed);
-            *runtime_ref.borrow_mut() = None;
-            reset_ui_to_lobby(&ui, &grid_ref, &deck_ref, &msg, true);
-            cleanup::cleanup_after_meeting(&profile_path);
-            cleanup::cleanup_temp_files();
+        if sharing && rt.screen.as_ref().is_some_and(ScreenCapture::is_ended) {
+            stop_screen_share(rt, ui, flags, now);
+            sharing = false;
         }
-    });
 
-    ui.run()
-}
+        if cam_on {
+            let cam_prof = if sharing {
+                VideoProfile::low_restricted()
+            } else {
+                rt.active_profile
+            };
+            if let Some(frame) = rt.camera.as_ref().and_then(CameraCapture::take_latest) {
+                let should_encode = rt.session.second_pin().is_some() && !audio_only;
+                rt.cam_encode_worker.submit(
+                    frame,
+                    cam_prof,
+                    rt.active_thermal,
+                    true,
+                    should_encode,
+                );
+            }
+            if let Some(preview) = rt.cam_encode_worker.take_local_preview() {
+                ui.show_picture(Picture::MyCamera, &preview);
+            }
+        }
 
-fn try_organizer_rejoin_fallback(rt: &mut ActiveRuntime, now: Instant) -> bool {
-    let Some((org_slot, org_secret)) = rt.pending_org_fallback.take() else {
-        return false;
-    };
-    let public_context = bind_public_context(
-        PROTOCOL_VERSION,
-        &org_slot,
-        rt.session.local_sender_id,
-        HUSH_BROADCAST,
-    );
-    let mut rng = OsEntropy;
-    let Ok((initiator, msg1)) = cpace_oquake_offer(&org_secret, &public_context, &[], &mut rng)
-    else {
-        return false;
-    };
-    let join_msg = ControlSignal::PakeInit {
-        slot_id: org_slot,
-        room_id: 0,
-        sender_id: rt.session.local_sender_id,
-        target_sender_id: HUSH_BROADCAST,
-        payload: msg1,
+        if sharing && let Some(ref scr_enc) = rt.screen_encode_worker {
+            if let Some(frame) = rt.screen.as_ref().and_then(ScreenCapture::take_latest) {
+                let should_encode = rt.session.second_pin().is_some() && !audio_only;
+                scr_enc.submit(
+                    frame,
+                    rt.active_screen_profile,
+                    rt.active_thermal,
+                    false,
+                    should_encode,
+                );
+            }
+            if let Some(preview) = scr_enc.take_local_preview() {
+                ui.show_picture(Picture::MyScreen, &preview);
+            }
+        }
+
+        for encoded in rt.cam_encode_worker.drain_encoded() {
+            if cam_on && !audio_only && rt.session.second_pin().is_some() {
+                send_picture(rt, 1, &encoded, now);
+            }
+        }
+
+        if let Some(ref scr_enc) = rt.screen_encode_worker {
+            for encoded in scr_enc.drain_encoded() {
+                if sharing && !audio_only && rt.session.second_pin().is_some() {
+                    send_picture(rt, 7, &encoded, now);
+                }
+            }
+        }
+
+        measure_distance(rt, now);
+        let usual_kbps = rt.session.rate_controller.target_video_kbps();
+        while let Some(pkt) = rt.session.tx_queue.pop_due(usual_kbps, now) {
+            if matches!(pkt.get(7), Some(0 | 1 | 6 | 7)) {
+                rt.media_packets_sent[0] = rt.media_packets_sent[0].saturating_add(1);
+            }
+            send_media_packet(rt, &pkt, now);
+        }
+
+        if rt.session.live_key().is_some() {
+            rt.session
+                .sync_participant_count((1 + rt.remote_order.len()).max(2));
+        }
+
+        if let Some(code) = rt.session.second_pin()
+            && rt.shown_code != code
+        {
+            let code = code.to_owned();
+            rt.note_code(&code);
+            rt.shown_code.clone_from(&code);
+            ui.update(move |ui| ui.set_mutual_pin(code.into()));
+        }
+
+        if rt.group_sas_dirty || !rt.security_code_shown {
+            publish_group_sas(rt, ui);
+            if rt.group_sas_dirty {
+                ui.update(|ui| ui.set_e2ee_verified(false));
+            }
+            rt.group_sas_dirty = false;
+        }
+
+        if now.duration_since(rt.last_view) >= VIEW_STEP {
+            rt.last_view = now;
+            ui.show(call_view(rt, is_muted, cam_on, sharing, now));
+        }
     }
-    .encode();
-    send_join_everywhere(&rt.socket, &rt.relay_link, &join_msg);
-    rt.pending_guest_pake = Some(PendingGuestPake {
-        initiator: Some(initiator),
-        pake_key: None,
-        prs: Zeroizing::new(org_secret.to_vec()),
-        slot_id: org_slot,
-        room_id: 0,
-        host_sender_id: HUSH_BROADCAST,
-    });
-    rt.joiner_awaiting_host_confirm = false;
-    rt.pending_join_raw = Some(join_msg);
-    rt.used_org_rejoin = Some((org_slot, org_secret));
-    rt.join_started_at = Some(now);
-    rt.relay_expired_at = None;
-    true
+    abort_message
 }
 
-fn remove_remote_peer(rt: &mut ActiveRuntime, peer_id: u16) {
+fn remove_remote_peer(rt: &mut ActiveRuntime, peer_id: u16, how: Departure) {
     rt.remote_order.retain(|&id| id != peer_id);
     rt.direct_peers.remove(&peer_id);
-    rt.remote_cam_images.remove(&peer_id);
-    rt.remote_screen_images.remove(&peer_id);
     rt.remote_cam_on.remove(&peer_id);
     rt.remote_screen_on.remove(&peer_id);
     rt.remote_cam_last_frame.remove(&peer_id);
@@ -3907,9 +4048,10 @@ fn remove_remote_peer(rt: &mut ActiveRuntime, peer_id: u16) {
     rt.remote_tags.remove(&peer_id);
     rt.cam_reassemblers.remove(&peer_id);
     rt.screen_reassemblers.remove(&peer_id);
+    rt.round_trips.remove(&peer_id);
     rt.opus_decs.remove(&peer_id);
     rt.voice_unpackers.remove(&peer_id);
-    rt.playout.queues.retain(|&(id, _), _| id != peer_id);
+    rt.playout.remove_peer(peer_id);
     rt.rx_monitor.remove_peer(peer_id);
     rt.opus_screen_decs.remove(&peer_id);
     rt.cam_decode_worker.remove_peer(peer_id);
@@ -3919,35 +4061,31 @@ fn remove_remote_peer(rt: &mut ActiveRuntime, peer_id: u16) {
     rt.remote_speaking_until.remove(&peer_id);
     rt.remote_screen_audio_until.remove(&peer_id);
     rt.remote_last_spoke.remove(&peer_id);
+    rt.commits_repeated_at.remove(&peer_id);
     if rt.sticky_speaker == Some(peer_id) {
         rt.sticky_speaker = None;
     }
-    if rt.pinned_peer == Some(peer_id as i32) {
-        rt.pinned_peer = None;
+    let now = Instant::now();
+    let was_member = rt
+        .v3
+        .member_sender_ids()
+        .is_ok_and(|members| members.contains(&peer_id));
+    if was_member {
+        keep_code_for_return(rt, now);
     }
-    let group_removal = if rt.is_group_host
-        && rt
-            .v3
-            .member_sender_ids()
-            .is_ok_and(|members| members.contains(&peer_id))
-    {
-        rt.v3.remove_sender(peer_id).ok()
-    } else {
-        None
-    };
-    if let Some(commit) = group_removal {
-        let slot_id = rt
-            .session
-            .second_slot_id()
-            .or_else(|| rt.session.initial_slot_id())
-            .unwrap_or([0; 8]);
-        spread_group_commit(rt, slot_id, commit, Some(peer_id));
-        adopt_group_code_key(rt, false, Instant::now());
-        rt.group_sas_dirty = true;
+    let was_host = rt.is_group_host;
+    hand_over_hosting(rt, peer_id, how, now);
+    match how {
+        Departure::Goodbye => {
+            rt.said_goodbye.insert(peer_id);
+        }
+        Departure::Silence => rt.last_silence = Some(now),
+    }
+    if rt.is_group_host {
+        remove_absent_members(rt, was_host, now);
     }
     rt.session.on_participant_left(peer_id);
     rt.session.sync_participant_count(1 + rt.remote_order.len());
-    rt.ui_dirty = true;
     register_active_slots(rt);
 }
 
@@ -3957,7 +4095,7 @@ fn handle_incoming_control(
     sig: ControlSignal,
     src: SocketAddr,
     now: Instant,
-    ui: &AppWindow,
+    ui: &CallUi,
     mic_flag: &Arc<AtomicBool>,
     cam_flag: &Arc<AtomicBool>,
     local_cam_on: bool,
@@ -4022,6 +4160,8 @@ fn handle_incoming_control(
                 rt.session
                     .second_pin()
                     .map(|pin| Zeroizing::new(pin.as_bytes().to_vec()))
+            } else if let Some(pin) = rt.session.return_pin(&slot_id) {
+                Some(Zeroizing::new(pin.as_bytes().to_vec()))
             } else if let Some((org_slot, org_secret)) = rt.session.organizer_rejoin()
                 && org_slot == slot_id
             {
@@ -4131,7 +4271,6 @@ fn handle_incoming_control(
                 target_sender_id: sender_id,
                 payload: msg3,
             };
-            send_control(&rt.socket, &rt.relay_link, &finish, src);
             let package = ControlSignal::KeyPackage {
                 slot_id,
                 room_id,
@@ -4139,7 +4278,21 @@ fn handle_incoming_control(
                 target_sender_id: sender_id,
                 payload: sealed_package,
             };
-            send_control(&rt.socket, &rt.relay_link, &package, src);
+            let signals = [finish, package];
+            for signal in &signals {
+                send_control(&rt.socket, &rt.relay_link, signal, src);
+            }
+            let round_trip = rt.join_plan.take().map_or(Duration::ZERO, |plan| {
+                now.duration_since(plan.last_offer_sent)
+            });
+            let gap = (round_trip * 2).max(FASTEST_CONFIRM_RETRY);
+            rt.join_finish = Some(JoinFinish {
+                signals,
+                host: src,
+                answered_at: now,
+                next_send: now + gap,
+                gap,
+            });
             rt.pending_guest_pake = Some(pending);
         }
         ControlSignal::PakeFin {
@@ -4192,6 +4345,15 @@ fn handle_incoming_control(
             ..
         } => {
             if target_sender_id != rt.session.local_sender_id {
+                return None;
+            }
+            if let Some(sent) = rt.sent_welcomes.get_mut(&sender_id)
+                && sent.slot_id == slot_id
+            {
+                if now.duration_since(sent.last_sent) >= WELCOME_REPEAT_AFTER {
+                    sent.last_sent = now;
+                    send_control(&rt.socket, &rt.relay_link, &sent.signal, src);
+                }
                 return None;
             }
             let pending = rt.pending_host_pakes.get_mut(&sender_id)?;
@@ -4256,11 +4418,11 @@ fn handle_incoming_control(
             {
                 return Some("Meeting ended".to_string());
             }
-            rt.join_started_at = None;
             rt.relay_expired_at = None;
             rt.joiner_awaiting_host_confirm = false;
-            rt.pending_join_raw = None;
-            rt.pending_org_fallback = None;
+            rt.join_plan = None;
+            rt.join_finish = None;
+            rt.group_host = sender_id;
             if src == rt.configured_relay {
                 rt.relay_addr = src;
                 rt.has_relay_peers = true;
@@ -4268,34 +4430,31 @@ fn handle_incoming_control(
             if rt.lan_socket.is_none() {
                 rt.lan_socket = bind_lan_discovery_udp().ok();
             }
-            if let Some((org_slot, org_secret)) = rt.used_org_rejoin.take() {
-                rt.session.set_organizer_rejoin(org_slot, org_secret);
-            }
-            rt.audio = Some(LockFreeAudioEngine::start(Arc::clone(mic_flag)));
+            rt.audio = open_sound(mic_flag);
             cam_flag.store(false, Ordering::Relaxed);
             rt.camera = None;
-            rt.local_cam_frame = None;
-            rt.local_screen_frame = None;
             rt.remote_last_seen.insert(sender_id, now);
-            align_group_roster(rt);
+            align_group_roster(rt, &[]);
             publish_group_sas(rt, ui);
             maybe_force_keyframe(rt, now);
             register_active_slots(rt);
             send_peer_meta_now(rt, false, false, local_muted, device_key, local_name);
             send_org_rejoin_now(rt);
-            rt.ui_dirty = true;
 
-            ui.set_mic_muted(false);
-            reset_meeting_controls(ui);
-            ui.set_join_pin_input("".into());
-            sync_pin_boxes(ui, "");
-            ui.set_initial_pin("".into());
-            ui.set_status_banner("".into());
-            ui.set_status_is_error(false);
-            if let Some(mp) = rt.session.second_pin() {
-                ui.set_mutual_pin(mp.into());
-            }
-            ui.set_screen_mode(1);
+            rt.shown_code = rt.session.second_pin().unwrap_or_default().to_owned();
+            let code = rt.shown_code.clone();
+            rt.note_code(&code);
+            ui.update(move |ui| {
+                ui.set_mic_muted(false);
+                reset_meeting_controls(ui);
+                ui.set_join_pin_input("".into());
+                sync_pin_boxes(ui, "");
+                ui.set_initial_pin("".into());
+                ui.set_status_banner("".into());
+                ui.set_status_is_error(false);
+                ui.set_mutual_pin(code.into());
+                ui.set_screen_mode(1);
+            });
 
             let ack = ControlSignal::PunchAck {
                 room_id,
@@ -4315,6 +4474,7 @@ fn handle_incoming_control(
             {
                 return None;
             }
+            let before = rt.v3.member_sender_ids().unwrap_or_default();
             let Ok(still_member) = rt.v3.process_commit(&payload) else {
                 return None;
             };
@@ -4327,17 +4487,22 @@ fn handle_incoming_control(
             if !members.contains(&sender_id) {
                 return None;
             }
+            rt.group_host = sender_id;
+            rt.is_group_host = false;
+            if rt.remote_order.iter().any(|id| !members.contains(id)) {
+                keep_code_for_return(rt, now);
+            }
             adopt_group_code_key(rt, false, now);
-            align_group_roster(rt);
+            align_group_roster(rt, &before);
             publish_group_sas(rt, ui);
-            ui.set_e2ee_verified(false);
-            rt.ui_dirty = true;
+            ui.update(|ui| ui.set_e2ee_verified(false));
         }
         ControlSignal::PunchProbe { room_id, sender_id }
         | ControlSignal::PunchAck { room_id, sender_id } => {
             if sender_id == rt.session.local_sender_id
                 || room_id != rt.session.room_id
                 || rt.session.live_key().is_none()
+                || rt.said_goodbye.contains(&sender_id)
             {
                 return None;
             }
@@ -4375,9 +4540,14 @@ fn handle_incoming_control(
                 rt.relay_expired_at = Some(now);
             }
         }
-        ControlSignal::SlotLocked { .. } => {
-            if src == rt.configured_relay && rt.pending_guest_pake.is_some() {
-                return Some("Meeting ended".to_string());
+        ControlSignal::SlotLocked { slot_id } => {
+            if src == rt.configured_relay
+                && let Some(pending) = rt.pending_guest_pake.as_ref()
+                && slot_id == pending.slot_id
+                && !rt.joiner_awaiting_host_confirm
+                && rt.relay_expired_at.is_none()
+            {
+                rt.relay_expired_at = Some(now);
             }
         }
         ControlSignal::AuthFailed { .. } => {}
@@ -4388,7 +4558,7 @@ fn handle_incoming_control(
             if rt.session.initial_slot_id() == Some(slot_id) {
                 replace_initial_code(rt, ui, device_key);
             } else if rt.session.second_slot_id() == Some(slot_id)
-                && is_slot_leader(rt)
+                && rt.is_group_host
                 && let Ok(Some(_)) = rt.session.replace_second_code(now)
             {
                 register_active_slots(rt);
@@ -4436,46 +4606,743 @@ mod tests {
         bind_public_context(PROTOCOL_VERSION, &SLOT, guest_id, HUSH_BROADCAST)
     }
 
-    fn tone(level: f32) -> [f32; VOICE_FRAME_SAMPLES] {
-        [level; VOICE_FRAME_SAMPLES]
+    static ONE_CALL_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    const CODE: &str = "Ab3$kP";
+
+    struct Side {
+        rt: ActiveRuntime,
+        buffers: CallBuffers,
+        flags: CallFlags,
+        ui: CallUi,
+        ended: Option<String>,
+    }
+
+    impl Side {
+        fn network(relay_addr: SocketAddr) -> CallNetwork {
+            CallNetwork {
+                socket: bind_udp_for_target(relay_addr, 0).unwrap(),
+                relay_addr,
+                relay_key: None,
+            }
+        }
+
+        fn new(rt: Option<ActiveRuntime>, flags: CallFlags) -> Self {
+            Self {
+                rt: rt.expect("the call starts"),
+                buffers: CallBuffers {
+                    received: vec![0u8; core_net::chunk::MAX_MESSAGE_BYTES],
+                    incoming: Vec::new(),
+                    voices: Vec::new(),
+                },
+                flags,
+                ui: CallUi::without_window(),
+                ended: None,
+            }
+        }
+
+        fn profile(device: u8) -> Arc<CallProfile> {
+            Arc::new(CallProfile {
+                name: format!("Device {device}"),
+                device_key: [device; 32],
+            })
+        }
+
+        fn host(device: u8) -> Self {
+            Self::host_through(device, SocketAddr::from(([127, 0, 0, 1], 9)))
+        }
+
+        fn host_through(device: u8, relay_addr: SocketAddr) -> Self {
+            let flags = CallFlags::default();
+            let code = PinCode::parse(CODE).unwrap();
+            let rt = start_hosting(
+                Self::network(relay_addr),
+                code,
+                Self::profile(device),
+                &flags,
+                Instant::now(),
+            );
+            Self::new(rt, flags)
+        }
+
+        fn joining(device: u8, code: &str, other: &Side) -> Self {
+            let port = other.rt.socket.local_addr().unwrap().port();
+            Self::joining_through(device, code, SocketAddr::from(([127, 0, 0, 1], port)))
+        }
+
+        fn joining_through(device: u8, code: &str, relay_addr: SocketAddr) -> Self {
+            let code = PinCode::parse(code).unwrap();
+            let rt = start_joining(
+                Self::network(relay_addr),
+                &code,
+                Self::profile(device),
+                Instant::now(),
+            );
+            Self::new(rt, CallFlags::default())
+        }
+
+        fn step(&mut self) {
+            if self.ended.is_none() {
+                self.ended = advance_call(
+                    &mut self.rt,
+                    &mut self.buffers,
+                    &self.ui,
+                    &self.flags,
+                    Instant::now(),
+                );
+            }
+        }
+
+        fn code(&self) -> String {
+            self.rt.session.second_pin().unwrap_or_default().to_owned()
+        }
+
+        fn talks_to(&self, other: &Side) -> bool {
+            self.rt.pending_guest_pake.is_none()
+                && self
+                    .rt
+                    .remote_order
+                    .contains(&other.rt.session.local_sender_id)
+                && self.rt.session.organizer_rejoin().is_some()
+                && self.code() == other.code()
+        }
+    }
+
+    fn until(
+        sides: &mut [&mut Side],
+        limit: Duration,
+        done: impl Fn(&[&mut Side]) -> bool,
+    ) -> Duration {
+        let started = Instant::now();
+        while !done(sides) {
+            let ended: Vec<_> = sides.iter().filter_map(|side| side.ended.clone()).collect();
+            let waited = started.elapsed();
+            assert!(waited < limit && ended.is_empty(), "{waited:?} {ended:?}");
+            for side in sides.iter_mut() {
+                side.step();
+            }
+            std::thread::sleep(CALL_STEP);
+        }
+        started.elapsed()
+    }
+
+    fn connect(sides: &mut [&mut Side]) -> Duration {
+        until(sides, Duration::from_secs(15), |sides| {
+            sides.iter().enumerate().all(|(i, one)| {
+                one.rt.remote_order.len() + 1 == sides.len()
+                    && sides
+                        .iter()
+                        .enumerate()
+                        .all(|(j, other)| i == j || one.talks_to(other))
+            })
+        })
+    }
+
+    fn until_alone(side: &mut Side) -> Duration {
+        let started = Instant::now();
+        while !side.rt.remote_order.is_empty() {
+            assert!(started.elapsed() < Duration::from_secs(15));
+            side.step();
+            std::thread::sleep(CALL_STEP);
+        }
+        started.elapsed()
     }
 
     #[test]
-    fn everyone_who_talks_at_once_is_heard() {
-        let mut playout = Playout::default();
-        for _ in 0..100 {
-            playout.push((1, 0), tone(0.125));
-            playout.push((2, 0), tone(0.25));
-            playout.push((2, 6), tone(0.5));
-            assert_eq!(playout.next_frame(), tone(0.875));
+    fn someone_who_left_comes_back_with_any_code_they_saw() {
+        let _alone = ONE_CALL_AT_A_TIME.lock();
+        let mut host = Side::host(1);
+        let mut guest = Side::joining(2, CODE, &host);
+        println!("first join: {:?}", connect(&mut [&mut host, &mut guest]));
+        let shown = guest.code();
+        assert_ne!(shown, CODE);
+
+        for code in [CODE, shown.as_str()] {
+            drop(guest);
+            println!("goodbye heard after {:?}", until_alone(&mut host));
+            assert_ne!(host.code(), shown);
+            guest = Side::joining(2, code, &host);
+            println!("back again: {:?}", connect(&mut [&mut host, &mut guest]));
         }
-        playout.push((1, 0), tone(0.75));
-        playout.push((2, 0), tone(0.75));
-        assert_eq!(playout.next_frame(), tone(0.98));
+
+        drop(guest);
+        until_alone(&mut host);
+        let window_over = Instant::now() + core_net::RETURN_WINDOW;
+        host.rt.session.take_expired_return_slots(window_over);
+        assert!(host.rt.session.return_slot_ids().is_empty());
+        guest = Side::joining(2, CODE, &host);
+        println!(
+            "after the window: {:?}",
+            connect(&mut [&mut host, &mut guest])
+        );
+
+        drop(guest);
+        until_alone(&mut host);
+        let last_shown = host.rt.session.return_slot_ids();
+        assert!(!last_shown.is_empty());
+        let first_slot = compute_slot_id(&PinCode::parse(CODE).unwrap());
+        assert!(!host.rt.session.accepts_code_attempt(&first_slot));
     }
 
     #[test]
-    fn frames_that_arrive_together_play_one_after_another() {
-        let mut playout = Playout::default();
-        for level in [0.125, 0.25, 0.5] {
-            playout.push((1, 0), tone(level));
-        }
-        for level in [0.125, 0.25, 0.5, 0.0] {
-            assert_eq!(playout.next_frame(), tone(level));
+    fn another_device_can_use_the_code_that_was_showing() {
+        let _alone = ONE_CALL_AT_A_TIME.lock();
+        let mut host = Side::host(1);
+        let mut guest = Side::joining(2, CODE, &host);
+        connect(&mut [&mut host, &mut guest]);
+        let shown = guest.code();
+        drop(guest);
+        until_alone(&mut host);
+        *LAST_MEETING.lock().unwrap() = None;
+
+        let mut other = Side::joining(3, &shown, &host);
+        println!("other device: {:?}", connect(&mut [&mut host, &mut other]));
+    }
+
+    #[test]
+    fn the_person_who_started_the_call_can_leave_and_come_back() {
+        let _alone = ONE_CALL_AT_A_TIME.lock();
+        for app_was_restarted in [false, true] {
+            let mut host = Side::host(1);
+            let mut guest = Side::joining(2, CODE, &host);
+            connect(&mut [&mut host, &mut guest]);
+            assert!(!guest.rt.is_group_host);
+            drop(host);
+            until_alone(&mut guest);
+            assert!(guest.rt.is_group_host);
+            if app_was_restarted {
+                *LAST_MEETING.lock().unwrap() = None;
+            }
+            let mut back = Side::joining(1, CODE, &guest);
+            println!("host is back: {:?}", connect(&mut [&mut guest, &mut back]));
+            assert!(!back.rt.is_group_host);
         }
     }
 
     #[test]
-    fn a_pause_in_speech_catches_up_after_a_late_burst() {
-        let mut playout = Playout::default();
-        for _ in 0..10 {
-            playout.push((1, 0), tone(0.25));
+    fn the_last_one_left_can_let_everyone_back_in() {
+        let _alone = ONE_CALL_AT_A_TIME.lock();
+        let mut host = Side::host(1);
+        let mut bob = Side::joining(2, CODE, &host);
+        connect(&mut [&mut host, &mut bob]);
+        let code = host.code();
+        let mut cyd = Side::joining(3, &code, &host);
+        println!("third: {:?}", connect(&mut [&mut host, &mut bob, &mut cyd]));
+
+        let shown = bob.code();
+        drop(bob);
+        until(
+            &mut [&mut host, &mut cyd],
+            Duration::from_secs(15),
+            |sides| sides.iter().all(|side| side.rt.remote_order.len() == 1),
+        );
+        drop(host);
+        until_alone(&mut cyd);
+        assert!(cyd.rt.is_group_host);
+        assert_eq!(cyd.rt.v3.member_count(), 1);
+
+        *LAST_MEETING.lock().unwrap() = None;
+        let mut other = Side::joining(4, &shown, &cyd);
+        connect(&mut [&mut cyd, &mut other]);
+        let mut back = Side::joining(1, CODE, &cyd);
+        connect(&mut [&mut cyd, &mut other, &mut back]);
+    }
+
+    fn fall_silent(side: &mut Side, peer_ids: &[u16]) {
+        let long_ago = Instant::now() - Duration::from_secs(11);
+        for peer_id in peer_ids {
+            if let Some(seen) = side.rt.remote_last_seen.get_mut(peer_id) {
+                *seen = long_ago;
+            }
         }
-        for _ in 0..10 {
-            playout.push((1, 0), tone(0.0));
-            playout.next_frame();
+    }
+
+    fn miss_everything(side: &mut Side) {
+        let mut buffer = vec![0u8; core_net::chunk::MAX_MESSAGE_BYTES];
+        let mut missed = Vec::new();
+        drain_udp_packets(&side.rt.socket, &mut buffer, &mut missed);
+        if let Some(lan) = &side.rt.lan_socket {
+            drain_udp_packets(lan, &mut buffer, &mut missed);
         }
-        assert_eq!(playout.queues[&(1, 0)].len(), 6);
+    }
+
+    struct MeetingPoint {
+        addr: SocketAddr,
+        closed: Arc<AtomicBool>,
+    }
+
+    impl MeetingPoint {
+        fn open() -> Self {
+            let socket = UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let wait = Some(Duration::from_millis(20));
+            socket.set_read_timeout(wait).unwrap();
+            let addr = socket.local_addr().unwrap();
+            let closed = Arc::new(AtomicBool::new(false));
+            let done = Arc::clone(&closed);
+            std::thread::spawn(move || {
+                let mut known: Vec<SocketAddr> = Vec::new();
+                let mut packet = vec![0u8; core_net::chunk::MAX_MESSAGE_BYTES];
+                while !done.load(Ordering::Relaxed) {
+                    let Ok((len, src)) = socket.recv_from(&mut packet) else {
+                        continue;
+                    };
+                    if !known.contains(&src) {
+                        known.push(src);
+                    }
+                    for &dst in known.iter().filter(|&&dst| dst != src) {
+                        let _ = socket.send_to(&packet[..len], dst);
+                    }
+                }
+            });
+            Self { addr, closed }
+        }
+
+        fn four_people(&self) -> [Side; 4] {
+            let mut host = Side::host_through(1, self.addr);
+            let mut bob = Side::joining_through(2, CODE, self.addr);
+            connect(&mut [&mut host, &mut bob]);
+            let mut cyd = Side::joining_through(3, &host.code(), self.addr);
+            connect(&mut [&mut host, &mut bob, &mut cyd]);
+            let mut dan = Side::joining_through(4, &host.code(), self.addr);
+            connect(&mut [&mut host, &mut bob, &mut cyd, &mut dan]);
+            [host, bob, cyd, dan]
+        }
+    }
+
+    impl Drop for MeetingPoint {
+        fn drop(&mut self) {
+            self.closed.store(true, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn two_people_dropping_out_at_once_leave_a_working_meeting() {
+        let _alone = ONE_CALL_AT_A_TIME.lock();
+        for goodbye in [true, false] {
+            let place = MeetingPoint::open();
+            let [host, bob, mut cyd, mut dan] = place.four_people();
+            let gone = [&host, &bob].map(|side| side.rt.session.local_sender_id);
+            let shown = host.code();
+            if goodbye {
+                drop((bob, host));
+            } else {
+                std::mem::forget((bob, host));
+                std::thread::sleep(Duration::from_millis(60));
+                for side in [&mut cyd, &mut dan] {
+                    miss_everything(side);
+                    fall_silent(side, &gone);
+                }
+            }
+            let settled = until(
+                &mut [&mut cyd, &mut dan],
+                Duration::from_secs(15),
+                |sides| {
+                    sides.iter().all(|side| {
+                        side.rt.remote_order.len() == 1 && side.rt.v3.member_count() == 2
+                    })
+                },
+            );
+            println!("two left (goodbye: {goodbye}): {settled:?}");
+            assert_ne!(cyd.rt.is_group_host, dan.rt.is_group_host);
+            assert_eq!(cyd.rt.group_host, dan.rt.group_host);
+
+            *LAST_MEETING.lock().unwrap() = None;
+            let mut back = Side::joining_through(5, &shown, place.addr);
+            connect(&mut [&mut cyd, &mut dan, &mut back]);
+        }
+    }
+
+    #[test]
+    fn someone_who_left_does_not_flicker_back() {
+        let _alone = ONE_CALL_AT_A_TIME.lock();
+        let place = MeetingPoint::open();
+        let [mut host, bob, mut cyd, mut dan] = place.four_people();
+        let gone = bob.rt.session.local_sender_id;
+        let room_id = bob.rt.session.room_id;
+        let late = bob.rt.v3.seal_media(room_id, 0, 4, 9_999, b"late").unwrap();
+        let port = cyd.rt.socket.local_addr().unwrap().port();
+        drop(bob);
+        let started = Instant::now();
+        let mut left = false;
+        while !left || started.elapsed() < Duration::from_millis(700) {
+            assert!(started.elapsed() < Duration::from_secs(15));
+            for side in [&mut host, &mut cyd, &mut dan] {
+                side.step();
+            }
+            let shown = cyd.rt.remote_order.contains(&gone);
+            assert!(!(left && shown), "back after {:?}", started.elapsed());
+            left |= !shown;
+            let there = SocketAddr::from(([127, 0, 0, 1], port));
+            dan.rt.socket.send_to(&late, there).unwrap();
+            std::thread::sleep(CALL_STEP);
+        }
+        assert_eq!(cyd.rt.v3.member_count(), 3);
+    }
+
+    #[test]
+    fn everything_is_sent_once_to_the_one_who_passes_it_along() {
+        let _alone = ONE_CALL_AT_A_TIME.lock();
+        let rt = &mut Side::host(1).rt;
+        let first = SocketAddr::from(([192, 0, 2, 1], 4_000));
+        let second = SocketAddr::from(([192, 0, 2, 2], 4_000));
+        assert_eq!(media_targets(rt), [rt.relay_addr]);
+        rt.direct_peers = HashMap::from([(1, first), (2, first), (3, first)]);
+        assert_eq!(media_targets(rt), [first]);
+        rt.direct_peers.insert(4, second);
+        rt.has_relay_peers = true;
+        let targets = media_targets(rt);
+        assert_eq!(targets.len(), 3);
+        assert!(
+            [first, second, rt.relay_addr]
+                .iter()
+                .all(|dst| targets.contains(dst))
+        );
+    }
+
+    #[test]
+    fn losing_my_own_connection_does_not_make_me_the_host() {
+        let _alone = ONE_CALL_AT_A_TIME.lock();
+        let mut host = Side::host(1);
+        let mut bob = Side::joining(2, CODE, &host);
+        connect(&mut [&mut host, &mut bob]);
+        let code = host.code();
+        let mut cyd = Side::joining(3, &code, &host);
+        connect(&mut [&mut host, &mut bob, &mut cyd]);
+
+        let long_ago = Instant::now() - Duration::from_secs(11);
+        for seen in bob.rt.remote_last_seen.values_mut() {
+            *seen = long_ago;
+        }
+        bob.rt.socket = bind_udp_for_target(bob.rt.configured_relay, 0).unwrap();
+        until_alone(&mut bob);
+        assert!(!bob.rt.is_group_host);
+        assert_eq!(bob.rt.v3.member_count(), 3);
+    }
+
+    struct Talker {
+        encoder: OpusMediaEncoder,
+        next: u32,
+        phase: f32,
+    }
+
+    impl Talker {
+        fn new() -> Self {
+            Self {
+                encoder: OpusMediaEncoder::new(32_000).unwrap(),
+                next: 1,
+                phase: 0.0,
+            }
+        }
+
+        fn packet(&mut self, frames: u32) -> Vec<u8> {
+            let mut packet = vec![frames as u8];
+            packet.extend(self.next.to_be_bytes());
+            for _ in 0..frames {
+                let mut pcm = [0.0f32; VOICE_FRAME_SAMPLES];
+                for sample in &mut pcm {
+                    *sample = 0.3 * self.phase.sin();
+                    self.phase += std::f32::consts::TAU * 220.0 / 48_000.0;
+                }
+                let coded = self.encoder.encode_20ms(&pcm).unwrap();
+                packet.push(coded.len() as u8);
+                packet.extend(coded);
+                self.next += 1;
+            }
+            packet
+        }
+
+        fn sign_of_life(&mut self) -> Vec<u8> {
+            let mut packet = vec![0u8];
+            packet.extend(self.next.to_be_bytes());
+            self.next += 1;
+            packet
+        }
+    }
+
+    fn hear(rt: &mut ActiveRuntime, peer_id: u16, packet: Option<Vec<u8>>) -> bool {
+        if let Some(packet) = packet {
+            let tier = core_media::VOICE_BUNDLE_TIER;
+            for pcm in hear_voice(rt, peer_id, tier, &packet, Instant::now()) {
+                rt.playout.push((peer_id, 0), &pcm);
+            }
+        }
+        bridge_voice_gaps(rt);
+        frame_rms_f32(&rt.playout.next_frame()) > 0.05
+    }
+
+    #[test]
+    fn speech_after_a_pause_is_heard_at_once() {
+        let _alone = ONE_CALL_AT_A_TIME.lock();
+        let rt = &mut Side::host(1).rt;
+        for pause in [0, 1, 3, 8, 9, 14, 40] {
+            let peer_id = 300 + pause as u16;
+            let mut talker = Talker::new();
+            for step in 0..20 {
+                let packet = (step % 2 == 0).then(|| talker.packet(2));
+                hear(rt, peer_id, packet);
+            }
+            for _ in 0..20 {
+                hear(rt, peer_id, None);
+            }
+            hear(rt, peer_id, Some(talker.sign_of_life()));
+            talker.next += pause;
+            let waited = (0..30)
+                .position(|step| {
+                    let packet = (step % 2 == 0).then(|| talker.packet(2));
+                    hear(rt, peer_id, packet)
+                })
+                .unwrap();
+            assert!(waited <= 2, "{pause} frames of silence, {waited} late");
+            rt.playout.remove_peer(peer_id);
+        }
+    }
+
+    struct Line {
+        dice: u64,
+        lose_per_mille: u64,
+        bursts: bool,
+        losing: bool,
+    }
+
+    impl Line {
+        fn new(lose_per_mille: u64, bursts: bool) -> Self {
+            Self {
+                dice: 0x2545_f491_4f6c_dd1d,
+                lose_per_mille,
+                bursts,
+                losing: false,
+            }
+        }
+
+        fn roll(&mut self) -> u64 {
+            self.dice ^= self.dice << 13;
+            self.dice ^= self.dice >> 7;
+            self.dice ^= self.dice << 17;
+            self.dice % 1_000_000
+        }
+
+        fn loses(&mut self) -> bool {
+            let roll = self.roll();
+            if !self.bursts {
+                return roll < self.lose_per_mille * 1_000;
+            }
+            let lost = self.lose_per_mille as f64 / 1_000.0;
+            let ends = 1.0 / 3.0;
+            let starts = ends * lost / (1.0 - lost);
+            let chance = if self.losing { 1.0 - ends } else { starts };
+            self.losing = (roll as f64) < chance * 1_000_000.0;
+            self.losing
+        }
+    }
+
+    fn speech_missing(line: &mut Line, seconds: usize) -> (f64, f64) {
+        let rt = &mut Side::host(1).rt;
+        let peer_id = 777;
+        let source = (peer_id, 0);
+        let mut encoder = OpusMediaEncoder::new(32_000).unwrap();
+        let mut bundler = VoicePacketBundler::new();
+        let mut on_the_way: VecDeque<(usize, u32, Vec<u8>)> = VecDeque::new();
+        let mut now = Instant::now();
+        let mut quality = core_net::GccRateController::new(1_500);
+        let mut told: VecDeque<core_net::ReceiverTelemetry> = VecDeque::new();
+        let (mut phase, mut sent, mut waited, mut silent) = (0.0f32, 0, 0, 0);
+        let steps = seconds * 50;
+        for step in 0..steps {
+            now += Duration::from_millis(20);
+            let mut pcm = [0.0f32; VOICE_FRAME_SAMPLES];
+            for sample in &mut pcm {
+                *sample = 0.3 * phase.sin();
+                phase += std::f32::consts::TAU * 220.0 / 48_000.0;
+            }
+            bundler.set_profile(AudioCodecProfile::select(1_500, quality.line_loss_bps()));
+            let coded = encoder.encode_20ms(&pcm).unwrap();
+            if let Some(packet) = bundler.push_encoded_20ms(coded, true) {
+                sent += 1;
+                let shake = usize::from(line.roll() < 100_000);
+                if !line.loses() {
+                    on_the_way.push_back((step + 6 + shake, sent, packet));
+                }
+            }
+            let mut arrived = Vec::new();
+            on_the_way.retain(|(at, seq_num, packet)| {
+                if *at <= step {
+                    arrived.push((*seq_num, packet.clone()));
+                }
+                *at > step
+            });
+            for (seq_num, packet) in arrived {
+                rt.rx_monitor
+                    .on_packet(peer_id, 0, seq_num, packet.len(), now);
+                let tier = core_media::VOICE_BUNDLE_TIER;
+                for pcm in hear_voice(rt, peer_id, tier, &packet, now) {
+                    rt.playout.push(source, &pcm);
+                }
+            }
+            if step % 12 == 11 {
+                told.push_back(rt.rx_monitor.snapshot_and_reset(now));
+                for (peer_id, wait_ms) in rt.rx_monitor.voice_wait_ms() {
+                    rt.playout.expect_wait(peer_id, wait_ms);
+                }
+                if told.len() > 1 {
+                    quality.on_telemetry(now, told.pop_front().unwrap());
+                }
+            }
+            bridge_voice_gaps(rt);
+            let heard = frame_rms_f32(&rt.playout.next_frame());
+            silent += u64::from(step > 20 && heard < 0.05);
+            waited += rt.playout.delay_ms(source);
+        }
+        let replaced = rt.voice_unpackers[&peer_id].stats.plc_frames;
+        let missing = rt.playout.concealed_total() + replaced + silent;
+        (
+            missing as f64 * 100.0 / steps as f64,
+            f64::from(waited) / steps as f64,
+        )
+    }
+
+    #[test]
+    fn speech_stays_whole_on_a_bad_line() {
+        let _alone = ONE_CALL_AT_A_TIME.lock();
+        for (lose, bursts, most) in [
+            (0, false, 0.01),
+            (10, false, 0.8),
+            (50, false, 0.9),
+            (150, false, 1.2),
+            (10, true, 1.2),
+            (50, true, 2.0),
+            (150, true, 3.5),
+        ] {
+            let (missing, waited) = speech_missing(&mut Line::new(lose, bursts), 20);
+            println!(
+                "speech, {}% lost{}: {missing:.2}% missing, {waited:.0} ms waiting",
+                lose / 10,
+                if bursts { " in bursts" } else { "" }
+            );
+            assert!(missing <= most, "{lose} per mille, {bursts}: {missing}");
+        }
+    }
+
+    #[test]
+    fn lost_voice_packets_leave_no_lasting_delay() {
+        let _alone = ONE_CALL_AT_A_TIME.lock();
+        let rt = &mut Side::host(1).rt;
+        for lost in 1..=9 {
+            let peer_id = 400 + lost as u16;
+            let mut talker = Talker::new();
+            for _ in 0..30 {
+                let packet = talker.packet(1);
+                hear(rt, peer_id, Some(packet));
+            }
+            let mut silent = 0;
+            for _ in 0..lost {
+                let _ = talker.packet(1);
+                silent += u32::from(!hear(rt, peer_id, None));
+            }
+            let mut back = None;
+            for step in 0..12 {
+                let packet = talker.packet(1);
+                if hear(rt, peer_id, Some(packet)) {
+                    back.get_or_insert(step);
+                } else {
+                    silent += 1;
+                }
+            }
+            println!("{lost} lost: {silent} silent, back after {back:?}");
+            assert!(back.unwrap() <= 2, "{lost} lost: back after {back:?}");
+            assert!(lost > 3 || silent == 0, "{lost} lost: {silent} silent");
+            let delay = rt.playout.delay_ms((peer_id, 0));
+            assert!(delay <= 40, "{lost} lost: {delay} ms late");
+            rt.playout.remove_peer(peer_id);
+        }
+    }
+
+    #[test]
+    fn video_gets_through_after_a_long_silence() {
+        let _alone = ONE_CALL_AT_A_TIME.lock();
+        let mut host = Side::host(1);
+        let mut guest = Side::joining(2, CODE, &host);
+        connect(&mut [&mut host, &mut guest]);
+        let quiet_since = Instant::now();
+        until(
+            &mut [&mut host, &mut guest],
+            Duration::from_secs(20),
+            |_| quiet_since.elapsed() > Duration::from_millis(4_500),
+        );
+
+        guest.flags.camera_on.store(true, Ordering::Relaxed);
+        let mut profile = VideoProfile::low_restricted();
+        (profile.width, profile.height) = (96, 64);
+        let camera = Picture::Camera(guest.rt.session.local_sender_id);
+        let turned_on = Instant::now();
+        let mut shown = Vec::new();
+        let mut filmed = 0u8;
+        while turned_on.elapsed() < Duration::from_secs(2) {
+            if turned_on.elapsed() >= Duration::from_millis(40) * u32::from(filmed) {
+                filmed += 1;
+                let picture = core_dsp::YuvI420Frame {
+                    width: 96,
+                    height: 64,
+                    y: vec![40 + filmed * 3; 96 * 64],
+                    u: vec![120; 48 * 32],
+                    v: vec![130; 48 * 32],
+                };
+                guest.rt.cam_encode_worker.submit(
+                    picture,
+                    profile,
+                    ThermalTier::Nominal,
+                    false,
+                    true,
+                );
+            }
+            host.step();
+            guest.step();
+            if host.ui.take_waiting_pictures().contains(&camera) {
+                shown.push(turned_on.elapsed());
+            }
+            std::thread::sleep(CALL_STEP);
+        }
+        println!(
+            "first picture after {:?}, {} in two seconds",
+            shown[0],
+            shown.len()
+        );
+        assert!(shown[0] < Duration::from_millis(400), "{shown:?}");
+        assert!(shown.len() > 20, "{shown:?}");
+    }
+
+    #[test]
+    fn the_lowest_remaining_person_takes_over_as_host() {
+        assert_eq!(next_group_host(&[40, 7, 22], 22, &[7]), Some(7));
+        assert_eq!(next_group_host(&[40, 7, 22], 22, &[]), Some(22));
+        assert_eq!(next_group_host(&[40, 7, 22], 22, &[40]), Some(22));
+        assert_eq!(next_group_host(&[], 22, &[]), None);
+    }
+
+    #[test]
+    fn a_code_from_the_last_meeting_leads_back_to_it_first() {
+        let device = [3u8; 32];
+        let _alone = ONE_CALL_AT_A_TIME.lock();
+        let shown = PinCode::parse("Ab3$kP").unwrap();
+        let other = PinCode::parse("Zz9$kP").unwrap();
+        *LAST_MEETING.lock().unwrap() = Some(LastMeeting {
+            codes: vec![Zeroizing::new("Ab3$kP".to_owned())],
+            slot_id: [8; 8],
+            secret: Zeroizing::new([5; ORG_REJOIN_SECRET_LEN]),
+        });
+        let back = join_routes(&shown, &device);
+        let elsewhere = join_routes(&other, &device);
+        *LAST_MEETING.lock().unwrap() = None;
+
+        assert_eq!(back.len(), 3);
+        assert_eq!(back[0].slot_id, [8; 8]);
+        assert_eq!(back[0].secret.as_slice(), [5; ORG_REJOIN_SECRET_LEN]);
+        assert_eq!(back[1].slot_id, compute_slot_id(&shown));
+        assert_eq!(back[1].secret.as_slice(), b"Ab3$kP");
+        assert_eq!(elsewhere.len(), 2);
+        assert_eq!(elsewhere[0].slot_id, compute_slot_id(&other));
+        assert_eq!(
+            elsewhere[1].slot_id,
+            derive_organizer_rejoin(&device, &other).0
+        );
     }
 
     #[test]
@@ -4519,6 +5386,9 @@ mod tests {
         });
         let started = Instant::now();
         clear_copied_codes(Some(worker), &["As}tuW".to_string()]);
+        let waited = started.elapsed();
+        assert!(waited < CLIPBOARD_CLEAR_LIMIT / 4, "waited {waited:?}");
+        finish_clearing_codes();
         let waited = started.elapsed();
         drop(release);
         assert!(waited < CLIPBOARD_CLEAR_LIMIT * 3, "waited {waited:?}");

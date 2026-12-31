@@ -8,29 +8,36 @@ mod android {
     use jni::refs::Global;
     use jni::{Env, EnvUnowned};
     use std::path::Path;
-    use std::sync::OnceLock;
-    use std::sync::mpsc;
+    use std::sync::{Mutex, mpsc};
 
-    static APP: OnceLock<AndroidApp> = OnceLock::new();
+    static APP: Mutex<Option<AndroidApp>> = Mutex::new(None);
 
     pub fn initialize(app: AndroidApp) {
         if let Some(dir) = app.internal_data_path() {
             app_client::set_profile_root(dir);
         }
-        let _ = APP.set(app);
+        if let Ok(mut current) = APP.lock() {
+            *current = Some(app);
+        }
         app_client::set_media_permission_request(request_media_permissions);
         app_client::set_clipboard_writer(write_clipboard);
         app_client::set_clipboard_clearer(clear_clipboard);
+        app_client::set_call_listener(call_changed);
+        app_client::set_screen_turn_source(screen_turn);
         app_client::share::set_sharer(android_share);
         app_client::protection::set_protector(android_protection);
         app_client::set_android_update(android_fetch, android_download, install_apk);
+    }
+
+    fn current_app() -> Option<AndroidApp> {
+        APP.lock().ok()?.clone()
     }
 
     fn with_activity<F>(action: F)
     where
         F: FnOnce(&mut Env, &JObject) -> jni::errors::Result<()> + Send + 'static,
     {
-        let Some(app) = APP.get() else {
+        let Some(app) = current_app() else {
             return;
         };
         let vm = app.vm_as_ptr() as usize;
@@ -57,7 +64,7 @@ mod android {
     where
         F: FnOnce(&mut Env, &JObject) -> jni::errors::Result<R>,
     {
-        let app = APP.get()?;
+        let app = current_app()?;
         let vm = app.vm_as_ptr() as usize;
         run_with_activity(vm, app.activity_as_ptr() as usize, action)
     }
@@ -97,7 +104,7 @@ mod android {
     }
 
     fn install_apk(path: &Path) -> bool {
-        let Some(app) = APP.get() else {
+        let Some(app) = current_app() else {
             return false;
         };
         let path = path.to_string_lossy().into_owned();
@@ -131,6 +138,42 @@ mod android {
             )?;
             Ok(())
         });
+    }
+
+    fn call_changed(in_call: bool) {
+        with_activity(move |env, activity| {
+            env.call_method(
+                activity,
+                jni_str!("setInCall"),
+                jni_sig!("(Z)V"),
+                &[in_call.into()],
+            )?;
+            Ok(())
+        });
+    }
+
+    fn screen_turn() -> u16 {
+        let quarters = with_worker_activity(|env, activity| {
+            let manager = env
+                .call_method(
+                    activity,
+                    jni_str!("getWindowManager"),
+                    jni_sig!("()Landroid/view/WindowManager;"),
+                    &[],
+                )?
+                .l()?;
+            let display = env
+                .call_method(
+                    &manager,
+                    jni_str!("getDefaultDisplay"),
+                    jni_sig!("()Landroid/view/Display;"),
+                    &[],
+                )?
+                .l()?;
+            env.call_method(&display, jni_str!("getRotation"), jni_sig!("()I"), &[])?
+                .i()
+        });
+        quarters.unwrap_or(0).rem_euclid(4) as u16 * 90
     }
 
     fn write_clipboard(text: &str) {

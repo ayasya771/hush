@@ -370,7 +370,8 @@ component VideoTile inherits Rectangle {
         width: 100%;
         height: 100%;
         source: root.frame;
-        image-fit: cover;
+        image-fit: (root.frame.height > root.frame.width && root.width > root.height * 1.2)
+            || (root.frame.width > root.frame.height && root.height > root.width * 1.2) ? contain : cover;
     }
 
     screen-flick := Flickable {

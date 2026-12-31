@@ -1137,6 +1137,8 @@ dependencies = [
  "core-dsp",
  "core-net",
  "cpal",
+ "ndk 0.9.0",
+ "oboe",
  "ringbuf",
  "rusty-opus",
  "rusty_h264",

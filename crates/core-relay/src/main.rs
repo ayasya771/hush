@@ -588,12 +588,12 @@ fn handle_control(
         } => {
             if let Some(entry) = slots.get_mut(&slot_id)
                 && entry.room_id == room_id
-                && let Some(pending) = entry.pending_joiners.get(&target_sender_id)
+                && let Some(pending) = entry.pending_joiners.get_mut(&target_sender_id)
                 && pending.broker_answered
                 && src == pending.broker_addr
             {
                 let joiner_addr = pending.joiner_addr;
-                entry.pending_joiners.remove(&target_sender_id);
+                pending.seen_at = now;
                 entry.guard = AttemptGuard::new();
                 let room = room_mut(rooms, room_id, now);
                 add_member(room, target_sender_id, joiner_addr, now);
