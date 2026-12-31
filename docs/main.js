@@ -66,7 +66,7 @@ addEventListener('click', event => {
   setTimeout(() => {
     control.classList.remove('pressed');
     control.click();
-  }, 250);
+  }, control === lights ? 150 : 250);
 }, true);
 
 const seen = new IntersectionObserver(entries => {
