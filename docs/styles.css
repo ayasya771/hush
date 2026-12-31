@@ -16,8 +16,10 @@
   --glow: .6;
   --button: #1E4A3A;
   --on-button: #F2F8F2;
-  --face: #F8FCF8;
-  --ring: #107055;
+  --rim: rgba(255, 255, 255, .85);
+  --sheen: rgba(255, 255, 255, .5);
+  --edge: rgba(12, 40, 28, .18);
+  --cast: rgba(8, 28, 20, .28);
   --night: #10231B;
   --app-ink: #231E17;
   --app-on-ink: #FAF8F3;
@@ -61,8 +63,10 @@
     --glow: .95;
     --button: #9FC3AB;
     --on-button: #10211A;
-    --face: #2C463A;
-    --ring: #56C09D;
+    --rim: rgba(214, 240, 225, .4);
+    --sheen: rgba(214, 240, 225, .1);
+    --edge: rgba(0, 0, 0, .45);
+    --cast: rgba(0, 0, 0, .55);
     --night: #0A1611;
     --app-ink: #EFE7DB;
     --app-on-ink: #181512;
@@ -92,8 +96,10 @@
     --glow: .95;
     --button: #9FC3AB;
     --on-button: #10211A;
-    --face: #2C463A;
-    --ring: #56C09D;
+    --rim: rgba(214, 240, 225, .4);
+    --sheen: rgba(214, 240, 225, .1);
+    --edge: rgba(0, 0, 0, .45);
+    --cast: rgba(0, 0, 0, .55);
     --night: #0A1611;
     --app-ink: #EFE7DB;
     --app-on-ink: #181512;
@@ -188,31 +194,34 @@ header a { padding-block: .65rem; font-size: .9375rem; text-decoration: none; wh
   isolation: isolate;
   display: flex;
   align-items: center;
-  gap: .625rem;
+  gap: .875rem;
   min-height: 4.25rem;
   margin: 1.25rem 0 0;
-  padding: 0 3rem;
-  border: 2px solid transparent;
-  border-radius: 50%;
-  background: linear-gradient(rgba(255, 255, 255, .1), rgba(0, 0, 0, .25)) border-box var(--ring);
-  box-shadow: -.25rem -.375rem 1rem var(--face), .25rem .625rem 1.125rem rgba(8, 28, 20, .35);
+  padding: 0 min(2.5rem, 8vw);
+  border-radius: 999px;
+  background: linear-gradient(var(--sheen), transparent 45% 70%, var(--sheen));
+  box-shadow: inset 0 0 0 1px var(--rim), inset 0 -.375rem .75rem var(--sheen), 0 0 0 1px var(--edge), 0 .875rem 1.5rem -.5rem var(--cast), 0 .25rem .5rem -.25rem var(--cast);
   color: var(--ink);
-  font-size: 1.1875rem;
+  font-size: 1.3125rem;
   font-weight: 600;
+  letter-spacing: .04em;
+  text-transform: uppercase;
   text-decoration: none;
 }
-.button::before {
-  content: "";
-  position: absolute;
-  inset: .3125rem;
-  z-index: -1;
-  border-radius: inherit;
-  background: linear-gradient(var(--floor), var(--face) 65%);
-  box-shadow: 0 .125rem .25rem rgba(0, 0, 0, .3), inset 0 0 0 1px var(--face), inset 0 0 0 transparent;
+.button::before, .button::after { content: ""; position: absolute; border-radius: inherit; }
+.button::before { inset: .3125rem; z-index: -1; box-shadow: inset 0 1px 2px var(--edge), inset 0 -1px 1px var(--rim), 0 0 0 1px var(--rim); }
+.button::after {
+  inset: 0;
+  padding: 2px;
+  background: conic-gradient(from var(--glint, 242deg), var(--edge), var(--rim) 12%, var(--edge) 26% 50%, var(--rim) 62%, var(--edge) 76%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
 }
 .button svg {
-  width: 1.625rem;
-  height: 1.625rem;
+  order: 1;
+  width: 1.75rem;
+  height: 1.75rem;
   fill: none;
   stroke: currentColor;
   stroke-width: 2.25;
@@ -270,6 +279,13 @@ section > .lead { margin-top: 1rem; }
 
 .system > div { max-width: 46rem; padding-bottom: .75rem; }
 .system h3 { display: inline; font-size: 1.5rem; line-height: 1.4; }
+.system summary { display: grid; grid-template-columns: auto 1fr; align-items: center; column-gap: .875rem; list-style: none; }
+.system summary::-webkit-details-marker { display: none; }
+.system summary::before, .system summary::after { content: ""; grid-area: 1 / 1; box-sizing: border-box; width: .875rem; height: 1.25rem; border-radius: 1rem 1rem 0 0; }
+.system summary::before { background: var(--lamp); box-shadow: 0 0 0 2px var(--frame); }
+.system summary::after { border: solid var(--lamp); border-width: 1.5px 1.5px 0; background: var(--leaf); transform-origin: left; }
+.system[open] > summary::before { box-shadow: 0 0 0 2px var(--frame), 0 .25rem .875rem var(--lamp); }
+.system[open] > summary::after { transform: perspective(3rem) rotateY(64deg); }
 .system p { margin-top: .625rem; }
 .system a[download] { display: flex; align-items: baseline; justify-content: space-between; gap: 0 1rem; margin-inline: -.875rem; padding: .75rem .875rem; border-radius: .375rem; text-decoration: none; }
 .system a[download] b { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: .2em; }
@@ -348,7 +364,7 @@ footer p { font-size: 1rem; }
 
 @media (min-width: 40em) and (max-height: 30em), (min-width: 40em) and (max-width: 60em) and (max-height: 35em) {
   .hero h1 { font-size: min(4.5 * var(--x), 10.5 * var(--y)); }
-  .button { min-height: 3.25rem; padding: 0 2.375rem; }
+  .button { min-height: 3.25rem; padding: 0 1.875rem; font-size: 1.125rem; }
 }
 
 @media (min-width: 60em) {
@@ -365,13 +381,15 @@ footer p { font-size: 1rem; }
   a:hover { text-decoration-thickness: 2px; }
   header a:hover { text-decoration: underline; }
   #lights:hover { border-color: var(--ink); }
-  .button:hover { box-shadow: -.375rem -.5rem 1.25rem var(--face), .375rem .875rem 1.5rem rgba(8, 28, 20, .4); }
-  .system a[download]:hover { background: var(--floor); }
+  .button:hover { box-shadow: inset 0 0 0 1px var(--rim), inset 0 -.375rem .75rem var(--sheen), 0 0 0 1px var(--edge), 0 1.25rem 2rem -.5rem var(--cast), 0 .375rem .75rem -.25rem var(--cast); }
+  .system summary:hover::after { transform: perspective(3rem) rotateY(32deg); }
+  .system a[download]:hover { background: var(--floor); box-shadow: inset .1875rem 0 0 var(--lamp); }
   .system a.yours:hover { background: var(--lamp); }
 }
 
 @property --open { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
 @property --tx { syntax: "<angle>"; inherits: true; initial-value: 0deg; }
+@property --glint { syntax: "<angle>"; inherits: false; initial-value: 242deg; }
 
 @media screen and (prefers-reduced-motion: no-preference) {
   @view-transition { navigation: auto; }
@@ -379,15 +397,19 @@ footer p { font-size: 1rem; }
   ::view-transition-old(root) { animation: .3s ease both recede; }
   ::view-transition-new(root) { animation: .45s ease both approach; }
   :root.switching::view-transition-old(root) { animation: none; mix-blend-mode: normal; }
-  :root.switching::view-transition-new(root) { animation: .7s ease-in both spread; mix-blend-mode: normal; }
+  :root.switching::view-transition-new(root) { animation: .45s ease-in both spread; mix-blend-mode: normal; }
 
   a { transition: text-decoration-thickness .25s ease .05s; }
-  #lights, summary, .system a[download] { transition: transform .4s cubic-bezier(.3, 1.6, .5, 1), box-shadow .35s ease, background-color .35s ease, border-color .35s ease; }
-  .button, .button::before, .button path { transition: box-shadow .4s ease, transform .4s cubic-bezier(.3, 1.6, .5, 1); }
+  #lights { transition: transform .4s cubic-bezier(.3, 1.6, .5, 1), box-shadow .35s ease, border-color .35s ease; }
+  .system a[download] { transition: background-color .4s ease, box-shadow .4s ease; }
+  .system summary::before { transition: box-shadow .55s ease; }
+  .system summary::after { transition: transform .55s cubic-bezier(.2, .7, .2, 1); }
+  .button, .button path { transition: box-shadow .4s ease, transform .4s cubic-bezier(.3, 1.6, .5, 1); }
+  .button::after { transition: --glint .8s cubic-bezier(.3, 0, .2, 1); }
   .button { animation: rise 1s .6s ease backwards; }
 
-  details::details-content { block-size: 0; overflow-y: clip; transition: block-size .5s ease, content-visibility .5s allow-discrete; }
-  details[open]::details-content { block-size: auto; }
+  details::details-content { block-size: 0; opacity: 0; overflow-y: clip; transition: block-size .4s cubic-bezier(.2, .7, .2, 1), opacity .4s ease, content-visibility .4s allow-discrete; }
+  details[open]::details-content { block-size: auto; opacity: 1; }
 
   .door { --tx: calc(var(--mx, 0) * 16deg); transition: --tx .5s ease-out; }
   .door > div { transform: rotateY(var(--tx)); }
@@ -408,18 +430,18 @@ footer p { font-size: 1rem; }
   .js :is(.corridor li, .verify, .street > div):not(.seen) * { animation-play-state: paused; }
 
   @media (hover: hover) and (pointer: fine) {
-    .button:hover, #lights:hover, .system a[download]:hover { transform: translateY(-.1875rem); }
+    .button:hover, #lights:hover { transform: translateY(-.1875rem); }
     .button:hover path:first-child { transform: translateY(1.5px); }
+    .button:hover::after { --glint: 300deg; }
     .button:hover ~ .door > .hinge { --open: 32deg; }
-    .system a[download]:hover { box-shadow: 0 .75rem 1rem -.75rem rgba(8, 28, 20, .55); }
   }
 
-  .button:active, .button.pressed, #lights:active, #lights.pressed, summary:active, summary.pressed, .system a[download]:active, .system a[download].pressed { transform: scale(.965); transition-duration: .09s; }
-  .button:active::before, .button.pressed::before { transition-duration: .09s; }
+  .button:active, .button.pressed, #lights:active, #lights.pressed { transform: scale(.965); transition-duration: .09s; }
+  .button:active::after, .button.pressed::after { --glint: 420deg; }
   .button:active ~ .door > .hinge, .button.pressed ~ .door > .hinge { --open: 58deg; }
 }
 
-@keyframes rise { from { box-shadow: 0 0 0 transparent, 0 0 0 transparent; } }
+@keyframes rise { from { scale: .9; translate: 0 .625rem; } }
 @keyframes swung { from { --open: 72deg; } }
 @keyframes shut { from { transform: scaleX(var(--from, .3)); } }
 @keyframes near { from { transform: scale(.8); } }
@@ -432,12 +454,11 @@ footer p { font-size: 1rem; }
 @keyframes approach { from { opacity: 0; transform: scale(1.04); } }
 @keyframes spread { from { clip-path: circle(0 at var(--px) var(--py)); } to { clip-path: circle(150vmax at var(--px) var(--py)); } }
 
-.button:active, .button.pressed { box-shadow: -.125rem -.125rem .5rem var(--face), .125rem .125rem .5rem rgba(8, 28, 20, .3); }
-.button:active::before, .button.pressed::before { box-shadow: 0 0 0 transparent, inset 0 0 0 1px transparent, inset 0 .25rem .5rem rgba(0, 0, 0, .45); }
-#lights:active, #lights.pressed, .system a[download]:active, .system a[download].pressed { box-shadow: inset 0 .1875rem .5rem rgba(0, 0, 0, .35); }
+.button:active, .button.pressed { box-shadow: inset 0 0 0 1px var(--rim), inset 0 .25rem .625rem var(--cast), 0 0 0 1px var(--edge), 0 .25rem .5rem -.25rem var(--cast); }
+#lights:active, #lights.pressed { box-shadow: inset 0 .1875rem .5rem rgba(0, 0, 0, .35); }
 
 @media print {
   .hall { --ink: #15261F; --soft: #3A4F45; color: var(--ink); }
-  .button { border-color: currentColor; background: none; box-shadow: none; }
-  .button::before { content: none; }
+  .button { border: 2px solid; background: none; box-shadow: none; }
+  .button::before, .button::after { content: none; }
 }

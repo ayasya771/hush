@@ -18,13 +18,16 @@ const flip = () => {
 
 const still = matchMedia('(prefers-reduced-motion: reduce)');
 
+let latest;
+
 lights.addEventListener('click', () => {
   if (still.matches || !document.startViewTransition) return flip();
   const box = lights.getBoundingClientRect();
   root.style.setProperty('--px', `${box.x + box.width / 2}px`);
   root.style.setProperty('--py', `${box.y + box.height / 2}px`);
   root.classList.add('switching');
-  document.startViewTransition(flip).finished.finally(() => root.classList.remove('switching'));
+  const turn = latest = document.startViewTransition(flip);
+  turn.finished.finally(() => turn === latest && root.classList.remove('switching'));
 });
 dark.addEventListener('change', show);
 show();
@@ -54,7 +57,7 @@ if (system === 'Android') {
 }
 
 addEventListener('click', event => {
-  const control = event.target.closest('.button, #lights, summary, a[download]');
+  const control = event.target.closest('.button, #lights');
   if (!control || !event.isTrusted || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || still.matches) return;
   event.preventDefault();
   event.stopPropagation();
