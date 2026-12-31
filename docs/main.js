@@ -31,6 +31,11 @@ lights.addEventListener('click', () => {
 });
 dark.addEventListener('change', show);
 show();
+addEventListener('pageshow', event => {
+  if (!event.persisted) return;
+  try { root.dataset.lights = { dark: 'off', light: 'on' }[localStorage.getItem('hush-theme')] ?? ''; } catch {}
+  show();
+});
 
 const ua = navigator.userAgent;
 const system = ['Android', 'Windows', 'Linux', 'CrOS'].find(name => ua.includes(name));
