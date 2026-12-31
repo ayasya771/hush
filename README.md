@@ -117,8 +117,9 @@ Press **Leave**. The call closes for you and the people stay connected. When
 everyone leaves, the call is gone.
 
 To come back while the call is still going, type its code again. On the device
-you left with, any code you saw in that call works until you close hush. On
-another device, the code that was showing when you left works for five minutes.
+you left with, any code you saw in that call works until you leave another call
+or close hush. On another device, the code that was showing when you left works
+for five minutes.
 
 If the person who started the call leaves, someone who stays takes over letting
 people in. Without a relay, that first person also passes the others' sound and

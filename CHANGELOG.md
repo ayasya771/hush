@@ -34,7 +34,7 @@ Protocol version 3.
 - Screenshots and screen recordings of the hush window are blocked on Windows 10 (2004 or later) and Android. The lobby carries no capture notice; a screenshot or screen-recording attempt during a meeting shows a separate short warning for that action while the call stays connected.
 - A mobile permission request that asks the operating system for camera and
   microphone access while the application is in use.
-- You can come back to a call you left by typing its code again. On the same device every code you saw in that call works until hush is closed; on another device the code that was showing when you left works for five minutes, with three wrong tries at most.
+- You can come back to a call you left by typing its code again. On the same device every code you saw in that call works until you leave another call or close hush; on another device the code that was showing when you left works for five minutes, with three wrong tries at most.
 - When the person who started a call leaves, someone who stays takes over letting people in. Until now nobody could join any more, not even the person who had started it.
 
 ### Changed
