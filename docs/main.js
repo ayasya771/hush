@@ -38,7 +38,8 @@ addEventListener('pageshow', event => {
 });
 
 const ua = navigator.userAgent;
-const system = ['Android', 'Windows', 'Linux', 'CrOS'].find(name => ua.includes(name));
+const ipad = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+const system = ipad ? undefined : ['Android', 'Macintosh', 'Windows', 'Linux', 'CrOS'].find(name => ua.includes(name));
 
 const offer = key => {
   const row = document.querySelector(`[data-for="${key}"]`);
@@ -52,6 +53,11 @@ const offer = key => {
 
 if (system === 'Android') {
   offer('android');
+} else if (system === 'Macintosh') {
+  offer('macos-arm64');
+  navigator.userAgentData?.getHighEntropyValues(['architecture']).then(({ architecture }) => {
+    if (architecture === 'x86') document.querySelector('[data-for="macos-arm64"]')?.classList.remove('yours');
+  });
 } else if (system) {
   const family = system === 'Windows' ? 'windows' : 'linux';
   offer(`${family}-${/aarch64|arm64/i.test(ua) ? 'arm64' : 'x64'}`);

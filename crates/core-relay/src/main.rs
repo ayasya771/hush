@@ -15,6 +15,9 @@ const MEMBER_ALIVE_WINDOW: Duration = Duration::from_secs(12);
 const ROOM_IDLE_TTL: Duration = Duration::from_secs(18);
 const MEMBER_FORWARD_WINDOW: Duration = Duration::from_secs(15);
 const MAX_LIVE_SLOTS: usize = 4_096;
+const MAX_ROOM_MEMBERS: usize = 256;
+const MAX_SLOT_REGISTRANTS: usize = 256;
+const MAX_PENDING_JOINERS: usize = 256;
 const RELAY_VERSION: &str = env!("CARGO_PKG_VERSION");
 const RELAY_KEY_LEN: usize = 32;
 
@@ -90,7 +93,28 @@ fn room_mut(rooms: &mut HashMap<u32, RoomState>, room_id: u32, now: Instant) -> 
     })
 }
 
-fn add_member(room: &mut RoomState, member_id: u16, addr: SocketAddr, now: Instant) {
+fn room_has_capacity(rooms: &HashMap<u32, RoomState>, room_id: u32, member_id: u16) -> bool {
+    rooms.get(&room_id).is_none_or(|room| {
+        room.members.contains_key(&member_id) || room.members.len() < MAX_ROOM_MEMBERS
+    })
+}
+
+fn room_member_at(
+    rooms: &HashMap<u32, RoomState>,
+    room_id: u32,
+    member_id: u16,
+    addr: SocketAddr,
+) -> bool {
+    rooms
+        .get(&room_id)
+        .and_then(|room| room.members.get(&member_id))
+        .is_some_and(|member| member.addr == addr)
+}
+
+fn add_member(room: &mut RoomState, member_id: u16, addr: SocketAddr, now: Instant) -> bool {
+    if !room.members.contains_key(&member_id) && room.members.len() >= MAX_ROOM_MEMBERS {
+        return false;
+    }
     room.members.insert(
         member_id,
         MemberEntry {
@@ -99,6 +123,7 @@ fn add_member(room: &mut RoomState, member_id: u16, addr: SocketAddr, now: Insta
         },
     );
     room.last_active = now;
+    true
 }
 
 fn best_addr(
@@ -470,12 +495,29 @@ fn handle_control(
             sender_id,
             version,
         } => {
+            if !room_has_capacity(rooms, room_id, sender_id) {
+                send_signal(socket, key, src, ControlSignal::SlotLocked { slot_id });
+                return;
+            }
             match slots.get_mut(&slot_id) {
-                Some(existing) if existing.room_id == room_id => {
+                Some(existing)
+                    if existing.room_id == room_id
+                        && (existing
+                            .registrants
+                            .get(&sender_id)
+                            .is_some_and(|&(addr, _)| addr == src)
+                            || room_member_at(rooms, room_id, sender_id, src))
+                        && (existing.registrants.contains_key(&sender_id)
+                            || existing.registrants.len() < MAX_SLOT_REGISTRANTS) =>
+                {
                     existing.host_addr = src;
                     existing.last_refreshed = now;
                     existing.version = version;
                     existing.registrants.insert(sender_id, (src, now));
+                }
+                Some(existing) if existing.room_id == room_id => {
+                    send_signal(socket, key, src, ControlSignal::SlotTaken { slot_id });
+                    return;
                 }
                 Some(existing) if slot_is_alive(existing, rooms.get(&existing.room_id), now) => {
                     send_signal(socket, key, src, ControlSignal::SlotTaken { slot_id });
@@ -483,6 +525,12 @@ fn handle_control(
                 }
                 _ => {
                     if slots.len() >= slot_cap {
+                        return;
+                    }
+                    if rooms.contains_key(&room_id)
+                        && !room_member_at(rooms, room_id, sender_id, src)
+                    {
+                        send_signal(socket, key, src, ControlSignal::SlotTaken { slot_id });
                         return;
                     }
                     if !guards.allow_new_slot(src, now) {
@@ -505,7 +553,7 @@ fn handle_control(
                 }
             }
             let room = room_mut(rooms, room_id, now);
-            add_member(room, sender_id, src, now);
+            let _ = add_member(room, sender_id, src, now);
         }
         ControlSignal::JoinSlot {
             slot_id,
@@ -531,6 +579,13 @@ fn handle_control(
                     return;
                 }
                 if entry.guard.check().is_err() {
+                    send_signal(socket, key, src, ControlSignal::SlotLocked { slot_id });
+                    return;
+                }
+                if !room_has_capacity(rooms, entry.room_id, sender_id)
+                    || (!entry.pending_joiners.contains_key(&sender_id)
+                        && entry.pending_joiners.len() >= MAX_PENDING_JOINERS)
+                {
                     send_signal(socket, key, src, ControlSignal::SlotLocked { slot_id });
                     return;
                 }
@@ -594,10 +649,22 @@ fn handle_control(
                 && src == pending.broker_addr
             {
                 let joiner_addr = pending.joiner_addr;
+                if !room_has_capacity(rooms, room_id, target_sender_id) {
+                    entry.pending_joiners.remove(&target_sender_id);
+                    send_signal(
+                        socket,
+                        key,
+                        joiner_addr,
+                        ControlSignal::SlotLocked { slot_id },
+                    );
+                    return;
+                }
                 pending.seen_at = now;
                 entry.guard = AttemptGuard::new();
                 let room = room_mut(rooms, room_id, now);
-                add_member(room, target_sender_id, joiner_addr, now);
+                if !add_member(room, target_sender_id, joiner_addr, now) {
+                    return;
+                }
                 send_authenticated(socket, key, joiner_addr, raw);
             }
         }
@@ -650,6 +717,13 @@ fn handle_control(
                 return;
             };
             if entry.guard.check().is_err() {
+                send_signal(socket, key, src, ControlSignal::SlotLocked { slot_id });
+                return;
+            }
+            if !room_has_capacity(rooms, entry.room_id, sender_id)
+                || (!entry.pending_joiners.contains_key(&sender_id)
+                    && entry.pending_joiners.len() >= MAX_PENDING_JOINERS)
+            {
                 send_signal(socket, key, src, ControlSignal::SlotLocked { slot_id });
                 return;
             }
@@ -812,5 +886,20 @@ mod tests {
         );
         let (n, _) = peer.recv_from(&mut buf).unwrap();
         assert_eq!(&buf[..n], raw.as_slice());
+    }
+
+    #[test]
+    fn room_member_limit_is_enforced() {
+        let now = Instant::now();
+        let mut room = RoomState {
+            members: HashMap::new(),
+            last_active: now,
+        };
+        let addr = "127.0.0.1:3478".parse().unwrap();
+        for id in 0..MAX_ROOM_MEMBERS as u16 {
+            assert!(add_member(&mut room, id, addr, now));
+        }
+        assert!(!add_member(&mut room, MAX_ROOM_MEMBERS as u16, addr, now));
+        assert_eq!(room.members.len(), MAX_ROOM_MEMBERS);
     }
 }

@@ -106,10 +106,9 @@ impl SourceLimiter {
 
     pub fn allow(&mut self, key: SourceKey, now: Instant) -> bool {
         if self.buckets.len() >= MAX_TRACKED_SOURCES && !self.buckets.contains_key(&key) {
-            self.forget_full(now);
-            if self.buckets.len() >= MAX_TRACKED_SOURCES {
-                return true;
-            }
+            // Sweeps happen on the relay's bounded GC cadence. Fail closed here so
+            // an attacker cannot force a full-table scan for every new source.
+            return false;
         }
         let burst = self.burst;
         let every = self.refill_every;
@@ -278,7 +277,7 @@ mod tests {
     }
 
     #[test]
-    fn the_source_table_stays_bounded_and_lets_unknown_sources_through_when_full() {
+    fn the_source_table_fails_closed_when_full_and_recovers_after_expiry() {
         let t0 = Instant::now();
         let mut limiter = SourceLimiter::new(1, Duration::from_secs(3600));
         for i in 0..MAX_TRACKED_SOURCES as u32 {
@@ -287,10 +286,11 @@ mod tests {
         }
         assert_eq!(limiter.tracked(), MAX_TRACKED_SOURCES);
         let newcomer = SourceKey::of(v6("2001:db8:ffff::1", 1));
-        assert!(limiter.allow(newcomer, t0));
-        assert!(limiter.allow(newcomer, t0));
+        assert!(!limiter.allow(newcomer, t0));
         assert_eq!(limiter.tracked(), MAX_TRACKED_SOURCES);
         assert!(!limiter.allow(SourceKey::V4([0, 0, 0, 5]), t0));
+        limiter.forget_full(t0 + Duration::from_secs(3600));
+        assert!(limiter.allow(newcomer, t0 + Duration::from_secs(3600)));
     }
 
     #[test]

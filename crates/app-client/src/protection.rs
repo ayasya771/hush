@@ -28,15 +28,6 @@ fn windows_protection(window: &slint::Window) -> bool {
     unsafe { SetWindowDisplayAffinity(win32.hwnd.get() as *mut core::ffi::c_void, 0x11) != 0 }
 }
 
-#[cfg(all(target_os = "linux", not(target_os = "android")))]
-fn linux_protection(_window: &slint::Window) -> bool {
-    use std::process::Command;
-    Command::new("sh")
-        .args(["-c", "xset s off; xset -dpms; xset s noblank"])
-        .status()
-        .is_ok_and(|s| s.success())
-}
-
 #[cfg(target_os = "android")]
 pub fn install_protector() {}
 
@@ -46,9 +37,7 @@ pub fn install_protector() {
 }
 
 #[cfg(all(target_os = "linux", not(target_os = "android")))]
-pub fn install_protector() {
-    set_protector(linux_protection);
-}
+pub fn install_protector() {}
 
 #[cfg(not(any(target_os = "android", target_os = "windows", target_os = "linux")))]
 pub fn install_protector() {}

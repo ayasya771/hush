@@ -162,5 +162,8 @@ hush-release*
 !/docs/downloads/hush-app.apk
 !/docs/downloads/hush-1.0.0-linux-*.AppImage
 !/docs/downloads/hush_1.0.0-1_amd64.deb
+!/docs/downloads/hush-1.0.0-macos-*.zip
+!/docs/downloads/hush-1.0.0-macos-*.dmg
+!/docs/downloads/hush-1.0.0-macos-*.pkg
 
 /_*.ps1

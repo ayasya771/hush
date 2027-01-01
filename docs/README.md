@@ -25,7 +25,7 @@ Then open <http://127.0.0.1:8787/>. There is no build step, framework, analytics
 | Hero | Signature, **Private calls. Nothing kept.**, the short subtitle `Encrypted video calls without the clutter. No accounts, no chat, no feed. Just you and your loved ones.`, and one centred **Download** button that jumps to the download section. |
 | 01 · The room | Three steps (open hush, share the code, join), the "when everyone leaves" line, a Verify reminder, and a drawn lobby plate. |
 | 02 · Privacy Policies | Four privacy facts with small print on the relay and the local profile, and the app-icon plate. |
-| 03 · Download | Beta v1.0.0 artifacts, with the SHA-256 checksum link and unsigned-Windows/sideload notes. |
+| 03 · Download | Beta v1.0.0 artifacts for Windows, macOS, Linux/ChromeOS and Android, with the SHA-256 checksum link and unsigned-Windows/Gatekeeper/sideload notes. |
 | Footer | On-seal signature, relay guide, licence, security policy, copyright and Back to top. It sits outside `<main>` so it is exposed as a `contentinfo` landmark. |
 
 The page is deliberately short: no feature grid, FAQ, pricing, testimonials, stock photography or
@@ -45,7 +45,7 @@ is disabled under `prefers-reduced-motion`).
 | `assets/fonts/` | WOFF2 subsets: Bodoni Moda roman + italic, Manrope, IBM Plex Mono 400/500, plus the three SIL OFL licence files. |
 | `assets/favicon/` | Favicon, Apple touch icon and manifest icons from the kit. |
 | `assets/og-image.png` | 1200 × 630 social card, built from the page's own type and palette. |
-| `downloads/` | The seven beta v1.0.0 artifacts, copied from `dist/`, and `SHA256SUMS.txt`. |
+| `downloads/` | The eight beta v1.0.0 artifacts, copied from `dist/`, and `SHA256SUMS.txt`. |
 | `preview-desktop.png`, `preview-mobile.png` | Full-page reference screenshots. |
 
 ## Brand & assets
@@ -79,14 +79,19 @@ is disabled under `prefers-reduced-motion`).
 | `hush-setup-x64.exe` | 6.8 MB | Most Windows PCs, 64-bit |
 | `hush-setup-arm64.exe` | 6.4 MB | Windows on ARM |
 | `hush-setup-x86.exe` | 6.5 MB | Older 32-bit Windows |
+| `hush-1.0.0-macos-arm64.zip` | 7.1 MB | Apple Silicon Macs (M1 or later), macOS 14+; zipped `hush.app` bundle, drag to Applications |
 | `hush-app.apk` | 36.3 MB | Android 7.0+, arm64-v8a and x86_64; 64-bit only |
 | `hush-1.0.0-linux-x86_64.AppImage` | 9.1 MB | Linux x86_64 (Intel/AMD), ChromeOS |
 | `hush-1.0.0-linux-aarch64.AppImage` | 8.7 MB | Linux ARM64 (Chromebooks, Pi 4/5) |
 | `hush_1.0.0-1_amd64.deb` | 7.1 MB | Debian/Ubuntu/Fedora (installed) |
 
 All links are relative, so the page and `downloads/` must be deployed together (or the hrefs updated).
-`SHA256SUMS.txt` is recomputed from the files present and matches all seven artifacts: the three
-Windows installers, the Android APK, the two AppImages and the amd64 `.deb`. The `.rpm` and `.tar.gz`
+`SHA256SUMS.txt` is recomputed from the files present and matches all eight artifacts: the three
+Windows installers, the macOS app zip, the Android APK, the two AppImages and the amd64 `.deb`.
+`scripts/build-macos-app.sh` also produces a drag-to-Applications `.dmg` and an installer
+`.pkg` (and `SHA256SUMS-macos.txt`) under `dist/macos/`; those are attached to GitHub Releases.
+When a Mac installer is copied into `downloads/`, add its row to the page and recompute
+`SHA256SUMS.txt`. The `.rpm` and `.tar.gz`
 builds live under `dist/linux/` and are not linked from the page. The release workflows attach every
 artifact to a GitHub Release on a `v*` tag; no tag has been published yet, so the page does not link to
 a Releases page. When a release is published, point the rows at the release assets and update this
@@ -94,14 +99,16 @@ README if needed.
 
 The Downloads section labels these builds **beta**, links `SHA256SUMS.txt`, and tells testers to verify
 the checksums before installing; it also warns that the Windows installers are unsigned (SmartScreen
-may warn) and Android installs by sideloading. The root `.gitignore` still excludes other installer
+may warn), that the Mac app is not notarized (macOS Gatekeeper may warn: Open Anyway in System
+Settings, Privacy & Security), and that Android installs by sideloading. The root `.gitignore` still excludes other installer
 types and the remaining `dist/` builds, but the seven published artifacts and `SHA256SUMS.txt` are
 tracked in `docs/downloads/` so GitHub Pages serves them with the page. Recompute
 `SHA256SUMS.txt` and update the download rows whenever artifacts change.
 
 Expectations stated on the page: the downloads are beta v1.0.0 builds for testing and should be
 verified against `SHA256SUMS.txt` before installing; Windows installers are unsigned and may trigger
-SmartScreen; Android installs by sideloading; the relay sees addresses, traffic sizes and timing; the
+SmartScreen; the Mac build is arm64 only, needs macOS 14 or later, is not notarized and may trigger
+Gatekeeper; Android installs by sideloading; the relay sees addresses, traffic sizes and timing; the
 local profile is readable by anyone with access to your files; the Android app has no relay setting.
 These come from the v1.0.0 source and packaging, not device tests.
 
@@ -155,8 +162,8 @@ The social card's source is not shipped; it was rendered at 1200 × 630 from the
   body sizes; mono is reserved for labels and data.
 - **Behaviour:** no-JS (all content visible because JS adds the reveal classes), reduced motion,
   file:// preview, the hero Download button lands on `#download` at the 24 px scroll offset, the
-  Downloads beta note and SHA-256 link render, all seven download links resolve to tracked artifacts
-  matching `downloads/SHA256SUMS.txt`, internal anchors and external links (licence, relay guide in
+  Downloads beta note and SHA-256 link render, all eight download links resolve to tracked artifacts
+  matching `downloads/SHA256SUMS.txt` (a Mac user agent opens the macOS block and marks the arm64 row; iPhone/iPad are not offered it), internal anchors and external links (licence, relay guide in
   `DEPLOYMENT.md`, security policy).
 - **Assets:** all local images and fonts load; fonts are small (about 85 KB total); no external requests.
 

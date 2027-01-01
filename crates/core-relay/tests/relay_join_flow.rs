@@ -577,6 +577,25 @@ fn a_retried_join_stays_with_the_host_that_answered() {
     let relay = Relay::start();
     let first = registered_host(&relay);
     let second = relay.peer();
+
+    second.send(&join(3));
+    assert!(matches!(
+        first.expect("the first host receives the join"),
+        ControlSignal::JoinSlot { sender_id: 3, .. }
+    ));
+    first.send(&reply(3, 0x11));
+    assert_eq!(second.expect("the first host's reply"), reply(3, 0x11));
+    second.send(&key_confirm(3, 0x22));
+    assert_eq!(
+        first.expect("the second member's key confirm"),
+        key_confirm(3, 0x22)
+    );
+    first.send(&host_confirm(3, 0x33));
+    assert_eq!(
+        second.expect("the first host's confirm"),
+        host_confirm(3, 0x33)
+    );
+
     second.send(&ControlSignal::RegisterSlot {
         slot_id: SLOT,
         room_id: ROOM,
@@ -605,6 +624,59 @@ fn a_retried_join_stays_with_the_host_that_answered() {
         key_confirm(JOINER, 0x22)
     );
     first.expect_silence("a key confirm sent to another host");
+}
+
+#[test]
+fn a_cookie_holder_cannot_register_or_replace_an_existing_room_member() {
+    let relay = Relay::start();
+    let host = registered_host(&relay);
+    let outsider = relay.peer();
+
+    outsider.send(&ControlSignal::RegisterSlot {
+        slot_id: numbered_slot(0xee, 1),
+        room_id: ROOM,
+        sender_id: HOST,
+        version: PROTOCOL_VERSION,
+    });
+    assert_eq!(
+        outsider.expect("a registration from an unknown endpoint"),
+        ControlSignal::SlotTaken {
+            slot_id: numbered_slot(0xee, 1)
+        }
+    );
+
+    outsider.send(&ControlSignal::RegisterSlot {
+        slot_id: SLOT,
+        room_id: ROOM,
+        sender_id: 0x7777,
+        version: PROTOCOL_VERSION,
+    });
+    assert_eq!(
+        outsider.expect("an unregistered sender ID cannot claim the slot"),
+        ControlSignal::SlotTaken { slot_id: SLOT }
+    );
+
+    let joiner = pending_joiner(&relay, &host, JOINER);
+    host.send(&reply(JOINER, 0x11));
+    assert_eq!(
+        joiner.expect("the legitimate host remains the broker"),
+        reply(JOINER, 0x11)
+    );
+    joiner.send(&key_confirm(JOINER, 0x22));
+    assert_eq!(host.expect("the joiner's key confirm"), key_confirm(JOINER, 0x22));
+    host.send(&host_confirm(JOINER, 0x33));
+    assert_eq!(joiner.expect("the legitimate host's confirm"), host_confirm(JOINER, 0x33));
+    host.send(&ControlSignal::PunchProbe {
+        room_id: ROOM,
+        sender_id: HOST,
+    });
+    assert_eq!(
+        joiner.expect("the host remains in the room"),
+        ControlSignal::PunchProbe {
+            room_id: ROOM,
+            sender_id: HOST
+        }
+    );
 }
 
 #[test]

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>hush: encrypted video calls</title>
-  <meta name="description" content="A small app for encrypted video calls on Windows, Linux, ChromeOS and Android. No account, just a six-character code. Works on the same Wi-Fi, or between homes through your own relay.">
+  <meta name="description" content="A small app for encrypted video calls on Windows, macOS, Linux, ChromeOS and Android. No account, just a six-character code. Works on the same Wi-Fi, or between homes through your own relay.">
   <meta name="color-scheme" content="light dark">
   <meta name="tdm-reservation" content="1">
   <meta name="theme-color" content="#13261E" media="(prefers-color-scheme: dark)">
@@ -168,7 +168,7 @@
 
     <section id="download" aria-labelledby="download-title">
       <h2 id="download-title">Download</h2>
-      <p class="lead">1.0.0 beta, for personal, non-commercial use. No iPhone, iPad or Mac version. Verify hashes in <a href="downloads/SHA256SUMS.txt">SHA256SUMS.txt</a>.</p>
+      <p class="lead">1.0.0 beta, for personal, non-commercial use. No iPhone or iPad version. Verify hashes in <a href="downloads/SHA256SUMS.txt">SHA256SUMS.txt</a>.</p>
 
       <details class="system" id="windows">
         <summary><h3>Windows</h3></summary>
@@ -179,6 +179,16 @@
             <li><a href="downloads/hush-setup-x86.exe" download data-for="windows-x86"><b>Older 32-bit PCs</b> <span><span class="file">hush-setup-x86.exe, </span>7 MB</span></a></li>
           </ul>
           <p>The installer isn’t signed, so Windows may warn you. Choose <b>More info</b>, then <b>Run anyway</b>.</p>
+        </div>
+      </details>
+
+      <details class="system" id="macos">
+        <summary><h3>macOS</h3></summary>
+        <div>
+          <ul>
+            <li><a href="downloads/hush-1.0.0-macos-arm64.zip" download data-for="macos-arm64"><b>Apple Silicon (M1 or later)</b> <span><span class="file">hush-1.0.0-macos-arm64.zip, </span>7 MB</span></a></li>
+          </ul>
+          <p>Requires macOS 14 or later. Open the zip, then drag <b>hush</b> into <b>Applications</b>. The app isn’t notarized, so macOS may warn you. Open <b>System Settings</b>, then <b>Privacy &amp; Security</b>, then <b>Open Anyway</b>.</p>
         </div>
       </details>
 

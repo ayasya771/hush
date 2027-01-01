@@ -40,7 +40,8 @@ and the call happens.
 The current version is 1.0.0 beta. Get it from
 **[the hush website](https://ayasya771.github.io/hush/#download)**. Tagged releases
 are also listed on the [releases page](https://github.com/ayasya771/hush/releases).
-There is no iPhone, iPad or Mac version.
+There is no iPhone or iPad version. The Mac app is for Apple Silicon Macs (M1
+or later) running macOS 14 or later.
 
 Every release has its own download. Choose the one that matches the computer
 or phone you want to install on:
@@ -50,6 +51,7 @@ or phone you want to install on:
 | `hush-setup-x64.exe` | Most Windows computers (64-bit) |
 | `hush-setup-x86.exe` | Older or 32-bit Windows computers |
 | `hush-setup-arm64.exe` | Windows computers with an ARM processor |
+| `hush-1.0.0-macos-arm64.zip` | Apple Silicon Macs (M1 or later) |
 | `hush-1.0.0-linux-x86_64.AppImage` | Linux x86_64 (Intel/AMD) and ChromeOS |
 | `hush-1.0.0-linux-aarch64.AppImage` | Linux ARM64 (Chromebooks, Pi 4/5) |
 | `hush_1.0.0-1_amd64.deb` | Debian 12+ and Ubuntu 22.04+ (installed) |
@@ -58,8 +60,10 @@ or phone you want to install on:
 
 The Windows downloads are installers: double-click the file, follow the steps,
 and Hush is ready to use. They are not signed, so Windows may warn you: choose
-**More info**, then **Run anyway**. The Linux packages install hush and
-hush-relay. The AppImage runs without installing: make the file executable
+**More info**, then **Run anyway**. On a Mac, open the zip, then drag
+**hush** into **Applications**. The app is not notarized, so macOS may warn
+you: open **System Settings**, then **Privacy & Security**, then **Open
+Anyway**. The Linux packages install hush and hush-relay. The AppImage runs without installing: make the file executable
 (`chmod +x ~/Downloads/hush-*.AppImage`), then open it. If it says FUSE is
 missing, run `sudo apt install libfuse2` once. It also works on ChromeOS; follow
 the [ChromeOS guide](installer/chromeos/INSTALL.md). The Android file is an app
@@ -85,6 +89,12 @@ On Linux:
 
 ```sh
 sha256sum ~/Downloads/hush-1.0.0-linux-x86_64.AppImage
+```
+
+On a Mac:
+
+```sh
+shasum -a 256 ~/Downloads/hush-1.0.0-macos-arm64.zip
 ```
 
 ## How to use it
@@ -160,8 +170,8 @@ Hush connects people directly only when they are on the same local network. A
 call between different networks always needs a relay, which forwards the
 encrypted meeting traffic. It cannot read the call or recover the meeting keys.
 
-The **hush-relay** program is included in the Windows installer and the Linux
-packages. It listens on UDP 3478 by default. For Internet calls, run it on a
+The **hush-relay** program is included in the Windows installer, the Linux
+packages, and inside the Mac app (`hush.app/Contents/MacOS/hush-relay`). It listens on UDP 3478 by default. For Internet calls, run it on a
 computer with a reachable numeric public IP address and allow UDP 3478 through
 the firewall.
 

@@ -27,6 +27,7 @@ Protocol version 3.
   upgrades.
 - Three Windows installers, one per processor family, and an Android package.
 - Linux packages for x86_64 and aarch64 (AppImage, .deb, tar.gz), an x86_64 `.rpm`, and a ChromeOS install guide.
+- A macOS app for Apple Silicon (macOS 14 or later), shipped as a zipped `hush.app`, a drag-to-Applications `.dmg`, and an installer `.pkg`, with `hush-relay` inside the app bundle.
 - `HUSH_RELAY_KEY` for authenticated, encrypted relay datagrams using ChaCha20-Poly1305.
 - A bounded missed-call check: the client retries the join a few times and then reports "Call was missed" instead of waiting forever.
 - The Edition VI logo kit in the application: the lobby and in-call header carry the light or dark signature for the active theme, and the window icon follows the theme too.

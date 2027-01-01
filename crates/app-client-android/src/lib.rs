@@ -167,12 +167,7 @@ mod android {
 
     fn stop_screen_share() {
         with_activity(|env, activity| {
-            env.call_method(
-                activity,
-                jni_str!("stopScreenShare"),
-                jni_sig!("()V"),
-                &[],
-            )?;
+            env.call_method(activity, jni_str!("stopScreenShare"), jni_sig!("()V"), &[])?;
             Ok(())
         });
     }
@@ -412,11 +407,7 @@ mod android {
             .with_env(|env| -> jni::errors::Result<()> {
                 if width > 0 && height > 0 {
                     let bytes = env.convert_byte_array(&rgba)?;
-                    app_client::push_android_screen_frame(
-                        &bytes,
-                        width as usize,
-                        height as usize,
-                    );
+                    app_client::push_android_screen_frame(&bytes, width as usize, height as usize);
                 }
                 Ok(())
             })

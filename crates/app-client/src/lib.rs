@@ -635,17 +635,56 @@ fn profile_body(profile: &LocalProfile) -> String {
     )
 }
 
-fn save_profile(path: &Path, profile: &LocalProfile) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+#[cfg(unix)]
+fn create_profile_dir(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true).mode(0o700).create(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(not(unix))]
+fn create_profile_dir(path: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(path)
+}
+
+#[cfg(unix)]
+fn write_profile_temp(path: &Path, body: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    if let Err(error) = file.write_all(body.as_bytes()) {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(error);
     }
-    let temporary = path.with_extension(format!("tmp{}", random_u32()));
-    let result =
-        fs::write(&temporary, profile_body(profile)).and_then(|()| fs::rename(&temporary, path));
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn write_profile_temp(path: &Path, body: &str) -> std::io::Result<()> {
+    let result = fs::write(path, body);
     if result.is_err() {
-        let _ = fs::remove_file(&temporary);
+        let _ = fs::remove_file(path);
     }
     result
+}
+
+fn save_profile(path: &Path, profile: &LocalProfile) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        create_profile_dir(parent)?;
+    }
+    let temporary = path.with_extension(format!("tmp{}", random_u32()));
+    write_profile_temp(&temporary, &profile_body(profile))?;
+    if let Err(error) = fs::rename(&temporary, path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn sync_pin_boxes(ui: &AppWindow, code: &str) {
@@ -5445,7 +5484,9 @@ mod tests {
         for byte in key {
             text.push_str(&format!("{byte:02x}"));
         }
-        std::env::temp_dir().join(format!("hush-profile-{text}.txt"))
+        let directory = std::env::temp_dir().join(format!("hush-profile-{text}"));
+        fs::create_dir_all(&directory).expect("scratch profile directory");
+        directory.join("profile.txt")
     }
 
     #[test]
@@ -5456,7 +5497,23 @@ mod tests {
         let second = load_profile(&path);
         assert_eq!(first.device_key, second.device_key);
         assert_ne!(first.device_key, [0u8; 32]);
-        let _ = fs::remove_file(&path);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(path.parent().unwrap())
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o700
+            );
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
@@ -5471,7 +5528,7 @@ mod tests {
         assert_eq!(restored.name, "hush tester");
         assert!(restored.dark_mode);
         assert!(restored.license_accepted);
-        let _ = fs::remove_file(&path);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
@@ -5482,7 +5539,7 @@ mod tests {
         let profile = load_profile(&path);
         assert_ne!(profile.device_key, [0u8; 32]);
         assert!(profile.license_accepted);
-        let _ = fs::remove_file(&path);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]

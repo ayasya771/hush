@@ -80,15 +80,19 @@ jobs:
         run: cargo install cargo-ndk --locked
       - name: build package
         env:
-          HUSH_KEYSTORE_BASE64: ${{ secrets.HUSH_KEYSTORE_BASE64 }}
-          HUSH_KEYSTORE_PASSWORD: ${{ secrets.HUSH_KEYSTORE_PASSWORD }}
-          HUSH_KEYSTORE_ALIAS: ${{ secrets.HUSH_KEYSTORE_ALIAS }}
+          HUSH_KEYSTORE_BASE64: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.HUSH_KEYSTORE_BASE64 || '' }}
+          HUSH_KEYSTORE_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.HUSH_KEYSTORE_PASSWORD || '' }}
+          HUSH_KEYSTORE_ALIAS: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.HUSH_KEYSTORE_ALIAS || '' }}
         run: |
-          if [ -n "$HUSH_KEYSTORE_BASE64" ]; then
-            echo "$HUSH_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/hush-release.jks"
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            [[ -n "$HUSH_KEYSTORE_BASE64" && -n "$HUSH_KEYSTORE_PASSWORD" && -n "$HUSH_KEYSTORE_ALIAS" ]] || { echo "Release APK signing secrets are required for tagged releases" >&2; exit 1; }
+            printf '%s' "$HUSH_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/hush-release.jks"
             export HUSH_KEYSTORE_PATH="$RUNNER_TEMP/hush-release.jks"
           fi
           bash scripts/build-android-package.sh
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose dist/android/hush-app.apk
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: hush-android-package
@@ -127,12 +131,18 @@ jobs:
           name: hush-macos-app
           path: dist/macos/*
           if-no-files-found: error
+      - name: check installers
+        run: |
+          hdiutil verify dist/macos/hush-*-arm64.dmg
+          pkgutil --payload-files dist/macos/hush-*-arm64.pkg > "$RUNNER_TEMP/pkg-files.txt"
+          grep -q 'Applications/hush.app/Contents/MacOS/hush$' "$RUNNER_TEMP/pkg-files.txt"
+          grep -q 'Applications/hush.app/Contents/MacOS/hush-relay$' "$RUNNER_TEMP/pkg-files.txt"
       - name: try the app
         run: |
           mkdir trial
           log="$PWD/trial/hush.log"
           touch "$log"
-          ditto -x -k dist/macos/*.zip "$RUNNER_TEMP/trial"
+          ditto -x -k dist/macos/hush-*-arm64.zip "$RUNNER_TEMP/trial"
           app="$RUNNER_TEMP/trial/hush.app"
           codesign --verify --deep --strict --verbose=2 "$app"
           "$app/Contents/MacOS/hush" --version
