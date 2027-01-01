@@ -53,6 +53,12 @@ device identity.
   client and relay endpoints, packet sizes, and timing.
 - A nonempty malformed relay key is rejected instead of silently selecting the
   unauthenticated mode.
+- The relay binds slot registration to the exact UDP endpoint already recorded
+  for that sender, or to an endpoint already admitted to the room. The current
+  relay protocol has no per-device proof for migrating an active registration
+  after a network or socket change; another admitted room member must keep or
+  re-register the slot. Room membership, slot registrants, and pending joins per
+  slot are capped at 256 entries each to bound relay state and forwarding work.
 - A missed call is reported after a few bounded retries inside the join window.
   No call history is kept and no callback is attempted later.
 - Screen-capture protection works on Android and on Windows 10 (2004 or later),

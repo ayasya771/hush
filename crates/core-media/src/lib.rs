@@ -126,72 +126,72 @@ pub fn list_screen_sources() -> Vec<ScreenSourceInfo> {
     {
         let mut sources = Vec::new();
 
-    if let Ok(mut monitors) = Monitor::all() {
-        monitors.sort_by_key(|m| !m.is_primary().unwrap_or(false));
-        for (idx, m) in monitors.into_iter().enumerate() {
-            let Ok(id) = m.id() else { continue };
-            let w = m.width().unwrap_or(0);
-            let h = m.height().unwrap_or(0);
-            let primary = m.is_primary().unwrap_or(false);
-            let label = format!("Screen {}", idx + 1);
-            let detail = if primary {
-                format!("{w}x{h} · Primary")
-            } else {
-                format!("{w}x{h}")
-            };
-            sources.push(ScreenSourceInfo {
-                id,
-                kind: ScreenSourceKind::Monitor,
-                label,
-                detail,
-            });
+        if let Ok(mut monitors) = Monitor::all() {
+            monitors.sort_by_key(|m| !m.is_primary().unwrap_or(false));
+            for (idx, m) in monitors.into_iter().enumerate() {
+                let Ok(id) = m.id() else { continue };
+                let w = m.width().unwrap_or(0);
+                let h = m.height().unwrap_or(0);
+                let primary = m.is_primary().unwrap_or(false);
+                let label = format!("Screen {}", idx + 1);
+                let detail = if primary {
+                    format!("{w}x{h} · Primary")
+                } else {
+                    format!("{w}x{h}")
+                };
+                sources.push(ScreenSourceInfo {
+                    id,
+                    kind: ScreenSourceKind::Monitor,
+                    label,
+                    detail,
+                });
+            }
         }
-    }
 
-    if let Ok(windows) = Window::all() {
-        let mut seen_ids = HashSet::new();
-        for w in windows {
-            if w.is_minimized().unwrap_or(false) {
-                continue;
+        if let Ok(windows) = Window::all() {
+            let mut seen_ids = HashSet::new();
+            for w in windows {
+                if w.is_minimized().unwrap_or(false) {
+                    continue;
+                }
+                let Ok(id) = w.id() else { continue };
+                if !seen_ids.insert(id) {
+                    continue;
+                }
+                let width = w.width().unwrap_or(0);
+                let height = w.height().unwrap_or(0);
+                if width < 120 || height < 80 {
+                    continue;
+                }
+                let title = w.title().unwrap_or_default().trim().to_string();
+                if title.is_empty()
+                    || matches!(
+                        title.as_str(),
+                        "Call"
+                            | "Program Manager"
+                            | "Default IME"
+                            | "MSCTFIME UI"
+                            | "Windows Input Experience"
+                    )
+                {
+                    continue;
+                }
+                let app = w.app_name().unwrap_or_default().trim().to_string();
+                let detail = if app.is_empty() || app.eq_ignore_ascii_case(&title) {
+                    format!("{width}x{height}")
+                } else {
+                    format!("{} · {width}x{height}", truncate_chars(&app, 24))
+                };
+                sources.push(ScreenSourceInfo {
+                    id,
+                    kind: ScreenSourceKind::Window,
+                    label: truncate_chars(&title, 44),
+                    detail,
+                });
             }
-            let Ok(id) = w.id() else { continue };
-            if !seen_ids.insert(id) {
-                continue;
-            }
-            let width = w.width().unwrap_or(0);
-            let height = w.height().unwrap_or(0);
-            if width < 120 || height < 80 {
-                continue;
-            }
-            let title = w.title().unwrap_or_default().trim().to_string();
-            if title.is_empty()
-                || matches!(
-                    title.as_str(),
-                    "Call"
-                        | "Program Manager"
-                        | "Default IME"
-                        | "MSCTFIME UI"
-                        | "Windows Input Experience"
-                )
-            {
-                continue;
-            }
-            let app = w.app_name().unwrap_or_default().trim().to_string();
-            let detail = if app.is_empty() || app.eq_ignore_ascii_case(&title) {
-                format!("{width}x{height}")
-            } else {
-                format!("{} · {width}x{height}", truncate_chars(&app, 24))
-            };
-            sources.push(ScreenSourceInfo {
-                id,
-                kind: ScreenSourceKind::Window,
-                label: truncate_chars(&title, 44),
-                detail,
-            });
         }
-    }
 
-    sources
+        sources
     }
 }
 
@@ -1455,118 +1455,120 @@ impl ScreenCapture {
 
         #[cfg(not(target_os = "android"))]
         {
-        let latest_bg = Arc::clone(&latest);
-        let target_bg = Arc::clone(&target_cfg);
-        let active_bg = Arc::clone(&active);
-        let ended_bg = Arc::clone(&ended);
-        let force_bg = Arc::clone(&force_next);
-        let stop_bg = Arc::clone(&stop);
+            let latest_bg = Arc::clone(&latest);
+            let target_bg = Arc::clone(&target_cfg);
+            let active_bg = Arc::clone(&active);
+            let ended_bg = Arc::clone(&ended);
+            let force_bg = Arc::clone(&force_next);
+            let stop_bg = Arc::clone(&stop);
 
-        thread::spawn(move || {
-            let mut source = match target {
-                CaptureTarget::Monitor(mon_id) => match find_monitor(mon_id) {
-                    Some(m) => ActiveSource::Monitor(m),
-                    None => {
-                        ended_bg.store(true, Ordering::Relaxed);
-                        return;
-                    }
-                },
-                CaptureTarget::Window(win_id) => match find_window(win_id) {
-                    Some(w) => ActiveSource::Window(w, win_id),
-                    None => {
-                        ended_bg.store(true, Ordering::Relaxed);
-                        return;
-                    }
-                },
-            };
-
-            active_bg.store(true, Ordering::Relaxed);
-            let mut row_scratch = Vec::new();
-            let mut x_lut = Vec::new();
-            let mut last_hash: Option<u64> = None;
-            let mut last_pushed = Instant::now() - Duration::from_secs(5);
-            let mut miss_count = 0u8;
-
-            while !stop_bg.load(Ordering::Relaxed) {
-                let tick_start = Instant::now();
-                let (dst_w, dst_h, fps) = target_bg.lock().map(|g| *g).unwrap_or((1280, 720, 12));
-                let frame_interval = Duration::from_millis(1000 / fps.max(1) as u64);
-
-                let captured = match &mut source {
-                    ActiveSource::Monitor(m) => m.capture_image().ok(),
-                    ActiveSource::Window(w, win_id) => {
-                        if w.is_minimized().unwrap_or(false) {
-                            sleep_interruptible(frame_interval, &stop_bg);
-                            continue;
+            thread::spawn(move || {
+                let mut source = match target {
+                    CaptureTarget::Monitor(mon_id) => match find_monitor(mon_id) {
+                        Some(m) => ActiveSource::Monitor(m),
+                        None => {
+                            ended_bg.store(true, Ordering::Relaxed);
+                            return;
                         }
-                        match w.capture_image() {
-                            Ok(img) => {
-                                miss_count = 0;
-                                Some(img)
-                            }
-                            Err(_) => {
-                                miss_count = miss_count.saturating_add(1);
-                                if miss_count >= 3 {
-                                    if let Some(refreshed) = find_window(*win_id) {
-                                        *w = refreshed;
-                                        miss_count = 0;
-                                    } else {
-                                        ended_bg.store(true, Ordering::Relaxed);
-                                        break;
-                                    }
-                                }
-                                None
-                            }
+                    },
+                    CaptureTarget::Window(win_id) => match find_window(win_id) {
+                        Some(w) => ActiveSource::Window(w, win_id),
+                        None => {
+                            ended_bg.store(true, Ordering::Relaxed);
+                            return;
                         }
-                    }
+                    },
                 };
 
-                if let Some(img) = captured {
-                    let src_w = img.width() as usize;
-                    let src_h = img.height() as usize;
-                    let raw = img.into_raw();
-                    if src_w >= 2 && src_h >= 2 && raw.len() >= src_w * src_h * 4 {
-                        let hash = fast_sample_hash(&raw) ^ ((src_w as u64) << 32) ^ (src_h as u64);
-                        let forced = force_bg.swap(false, Ordering::AcqRel);
-                        let changed = last_hash != Some(hash);
-                        let periodic =
-                            tick_start.duration_since(last_pushed) >= Duration::from_millis(1_100);
+                active_bg.store(true, Ordering::Relaxed);
+                let mut row_scratch = Vec::new();
+                let mut x_lut = Vec::new();
+                let mut last_hash: Option<u64> = None;
+                let mut last_pushed = Instant::now() - Duration::from_secs(5);
+                let mut miss_count = 0u8;
 
-                        if forced || changed || periodic {
-                            let yuv = rgba8_fit_bilinear_to_yuv_i420_scratch(
-                                &raw,
-                                src_w,
-                                src_h,
-                                dst_w,
-                                dst_h,
-                                &mut row_scratch,
-                                &mut x_lut,
-                            );
-                            if let Ok(mut slot) = latest_bg.lock() {
-                                *slot = Some(yuv);
+                while !stop_bg.load(Ordering::Relaxed) {
+                    let tick_start = Instant::now();
+                    let (dst_w, dst_h, fps) =
+                        target_bg.lock().map(|g| *g).unwrap_or((1280, 720, 12));
+                    let frame_interval = Duration::from_millis(1000 / fps.max(1) as u64);
+
+                    let captured = match &mut source {
+                        ActiveSource::Monitor(m) => m.capture_image().ok(),
+                        ActiveSource::Window(w, win_id) => {
+                            if w.is_minimized().unwrap_or(false) {
+                                sleep_interruptible(frame_interval, &stop_bg);
+                                continue;
                             }
-                            last_hash = Some(hash);
-                            last_pushed = tick_start;
+                            match w.capture_image() {
+                                Ok(img) => {
+                                    miss_count = 0;
+                                    Some(img)
+                                }
+                                Err(_) => {
+                                    miss_count = miss_count.saturating_add(1);
+                                    if miss_count >= 3 {
+                                        if let Some(refreshed) = find_window(*win_id) {
+                                            *w = refreshed;
+                                            miss_count = 0;
+                                        } else {
+                                            ended_bg.store(true, Ordering::Relaxed);
+                                            break;
+                                        }
+                                    }
+                                    None
+                                }
+                            }
+                        }
+                    };
+
+                    if let Some(img) = captured {
+                        let src_w = img.width() as usize;
+                        let src_h = img.height() as usize;
+                        let raw = img.into_raw();
+                        if src_w >= 2 && src_h >= 2 && raw.len() >= src_w * src_h * 4 {
+                            let hash =
+                                fast_sample_hash(&raw) ^ ((src_w as u64) << 32) ^ (src_h as u64);
+                            let forced = force_bg.swap(false, Ordering::AcqRel);
+                            let changed = last_hash != Some(hash);
+                            let periodic = tick_start.duration_since(last_pushed)
+                                >= Duration::from_millis(1_100);
+
+                            if forced || changed || periodic {
+                                let yuv = rgba8_fit_bilinear_to_yuv_i420_scratch(
+                                    &raw,
+                                    src_w,
+                                    src_h,
+                                    dst_w,
+                                    dst_h,
+                                    &mut row_scratch,
+                                    &mut x_lut,
+                                );
+                                if let Ok(mut slot) = latest_bg.lock() {
+                                    *slot = Some(yuv);
+                                }
+                                last_hash = Some(hash);
+                                last_pushed = tick_start;
+                            }
                         }
                     }
-                }
 
-                let elapsed = tick_start.elapsed();
-                if elapsed < frame_interval {
-                    sleep_interruptible(frame_interval - elapsed, &stop_bg);
+                    let elapsed = tick_start.elapsed();
+                    if elapsed < frame_interval {
+                        sleep_interruptible(frame_interval - elapsed, &stop_bg);
+                    }
                 }
+                active_bg.store(false, Ordering::Relaxed);
+            });
+
+            Self {
+                latest,
+                target_cfg,
+                active,
+                ended,
+                force_next,
+                stop,
             }
-            active_bg.store(false, Ordering::Relaxed);
-        });
-
-        Self {
-            latest,
-            target_cfg,
-            active,
-            ended,
-            force_next,
-            stop,
-        }
         }
     }
 

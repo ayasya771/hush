@@ -164,6 +164,15 @@ impl Peer {
     }
 }
 
+fn recv_signal(peer: &Peer) -> ControlSignal {
+    ControlSignal::decode(
+        &peer
+            .recv_plain_within(WAIT)
+            .expect("a relayed control signal"),
+    )
+    .expect("the relayed control signal decodes")
+}
+
 fn register(sender_id: u16) -> ControlSignal {
     ControlSignal::RegisterSlot {
         slot_id: SLOT,
@@ -194,6 +203,33 @@ fn keyed_media_forwarded_by_the_relay_opens_with_the_shared_key() {
     host.send(&register(HOST));
     sleep(SETTLE);
     let joiner = Peer::connect(&relay, 0x7002);
+    let init = ControlSignal::PakeInit {
+        slot_id: SLOT,
+        room_id: ROOM,
+        sender_id: JOINER,
+        target_sender_id: HOST,
+        payload: vec![1],
+    };
+    joiner.send(&init);
+    assert_eq!(recv_signal(&host), init);
+    let response = ControlSignal::PakeResp {
+        slot_id: SLOT,
+        room_id: ROOM,
+        sender_id: HOST,
+        target_sender_id: JOINER,
+        payload: vec![2],
+    };
+    host.send(&response);
+    assert_eq!(recv_signal(&joiner), response);
+    let welcome = ControlSignal::Welcome {
+        slot_id: SLOT,
+        room_id: ROOM,
+        sender_id: HOST,
+        target_sender_id: JOINER,
+        payload: vec![3],
+    };
+    host.send(&welcome);
+    assert_eq!(recv_signal(&joiner), welcome);
     joiner.send(&register(JOINER));
     sleep(SETTLE);
     let original = media(HOST, 7);

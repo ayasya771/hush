@@ -663,9 +663,15 @@ fn a_cookie_holder_cannot_register_or_replace_an_existing_room_member() {
         reply(JOINER, 0x11)
     );
     joiner.send(&key_confirm(JOINER, 0x22));
-    assert_eq!(host.expect("the joiner's key confirm"), key_confirm(JOINER, 0x22));
+    assert_eq!(
+        host.expect("the joiner's key confirm"),
+        key_confirm(JOINER, 0x22)
+    );
     host.send(&host_confirm(JOINER, 0x33));
-    assert_eq!(joiner.expect("the legitimate host's confirm"), host_confirm(JOINER, 0x33));
+    assert_eq!(
+        joiner.expect("the legitimate host's confirm"),
+        host_confirm(JOINER, 0x33)
+    );
     host.send(&ControlSignal::PunchProbe {
         room_id: ROOM,
         sender_id: HOST,

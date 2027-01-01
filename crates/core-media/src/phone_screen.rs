@@ -26,7 +26,10 @@ struct ActiveShare {
 }
 
 pub fn set_screen_size(width: u16, height: u16) {
-    SCREEN_SIZE.store((u32::from(width) << 16) | u32::from(height), Ordering::Release);
+    SCREEN_SIZE.store(
+        (u32::from(width) << 16) | u32::from(height),
+        Ordering::Release,
+    );
 }
 
 pub fn set_capture_hooks(start: fn(u16, u16), stop: fn()) {
@@ -88,7 +91,11 @@ pub fn push_frame(rgba: &[u8], width: usize, height: usize) {
     let Some(share) = guard.as_mut() else {
         return;
     };
-    let (mut dst_w, mut dst_h, fps) = share.target_cfg.lock().map(|g| *g).unwrap_or((1280, 720, 12));
+    let (mut dst_w, mut dst_h, fps) = share
+        .target_cfg
+        .lock()
+        .map(|g| *g)
+        .unwrap_or((1280, 720, 12));
     if height > width && dst_w > dst_h {
         std::mem::swap(&mut dst_w, &mut dst_h);
     }
@@ -99,7 +106,10 @@ pub fn push_frame(rgba: &[u8], width: usize, height: usize) {
         return;
     }
     let hash = fast_sample_hash(rgba) ^ ((width as u64) << 32) ^ (height as u64);
-    if !forced && share.last_hash == Some(hash) && now.duration_since(share.last_pushed) < Duration::from_millis(1_100) {
+    if !forced
+        && share.last_hash == Some(hash)
+        && now.duration_since(share.last_pushed) < Duration::from_millis(1_100)
+    {
         return;
     }
     let yuv = rgba8_fit_bilinear_to_yuv_i420_scratch(
