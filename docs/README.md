@@ -80,7 +80,7 @@ is disabled under `prefers-reduced-motion`).
 | `hush-setup-arm64.exe` | 6.4 MB | Windows on ARM |
 | `hush-setup-x86.exe` | 6.5 MB | Older 32-bit Windows |
 | `hush-1.0.0-macos-arm64.zip` | 7.1 MB | Apple Silicon Macs (M1 or later), macOS 14+; zipped `hush.app` bundle, drag to Applications |
-| `hush-app.apk` | 36.3 MB | Android 7.0+, arm64-v8a and x86_64; 64-bit only |
+| `hush-app.apk` | 40.6 MB | Android 7.0+, arm64-v8a and x86_64; 64-bit only |
 | `hush-1.0.0-linux-x86_64.AppImage` | 9.1 MB | Linux x86_64 (Intel/AMD), ChromeOS |
 | `hush-1.0.0-linux-aarch64.AppImage` | 8.7 MB | Linux ARM64 (Chromebooks, Pi 4/5) |
 | `hush_1.0.0-1_amd64.deb` | 7.1 MB | Debian/Ubuntu/Fedora (installed) |
