@@ -73,51 +73,24 @@
 
     <section id="call" aria-labelledby="call-title">
       <h2 id="call-title">How a call works</h2>
-      <ol class="corridor">
-        <li>
-          <div class="scene" aria-hidden="true">
-            <svg viewBox="20 40 80 98"><path class="spill" d="M20 126h60l18 12H26z"/><use class="lamp" href="#way"/><g class="swing"><path class="leaf" d="M20 126V72.13Q20 57.36 28.09 49.43 30 47.6 32 46.2 35.6 56 36 74V120.5z"/><circle class="knob" cx="32.6" cy="94" r="1.7"/></g></svg>
-            <span class="app-button"><svg viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></svg>New meeting</span>
+      <figure class="film-frame">
+        <div class="film-stage">
+          <video class="film" controls poster="assets/video/poster.png" preload="auto" muted loop playsinline aria-label="Launch film showing how a hush call works: starting a call, sending the six-character code, joining, talking end to end, and leaving with nothing recorded.">
+            <source src="assets/video/hush-launch.mp4" type="video/mp4">
+          </video>
+          <div class="film-controls">
+            <button class="film-toggle" type="button" aria-label="Pause film" aria-pressed="true">
+              <svg class="icon-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 6.5v11M15.5 6.5v11"/></svg>
+              <svg class="icon-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 6.5 17.5 12l-9 5.5z"/></svg>
+            </button>
+            <button class="film-sound" type="button" aria-pressed="false">
+              <svg class="icon-sound-off" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 6.5 7 9.75H4.25v4.5H7l4 3.25zM16 9.5l4 5M20 9.5l-4 5"/></svg>
+              <svg class="icon-sound-on" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 6.5 7 9.75H4.25v4.5H7l4 3.25zM15.25 9.25a4.25 4.25 0 0 1 0 5.5M18 6.75a7.5 7.5 0 0 1 0 10.5"/></svg>
+              <span>Sound</span>
+            </button>
           </div>
-          <h3>Start</h3>
-          <p>Type your name and press <b>New meeting</b>.</p>
-        </li>
-        <li>
-          <div class="scene" aria-hidden="true">
-            <svg viewBox="20 40 80 98"><path class="spill" d="M62 126h18l18 12H70z"/><use class="lamp" href="#way"/><g class="swing"><path class="leaf" d="M20 126V72.13Q20 57.36 28.09 49.43 33.5 44.2 42 43.1 54 43 61 50.4 68 58 68 73.2V122.5z"/><circle class="knob" cx="60" cy="94" r="2.8"/></g></svg>
-            <span class="app-pill"><small>CODE</small>Xk#•••<svg viewBox="0 0 24 24"><path d="M9 9h10v11H9zM5 15V5h10"/></svg></span>
-          </div>
-          <h3>Send the code</h3>
-          <p>Copy it into a message.</p>
-        </li>
-        <li>
-          <div class="scene" aria-hidden="true">
-            <svg viewBox="20 40 80 98"><path class="spill" d="M20 126h60l10 12H22z"/><use class="lamp" href="#way"/><g class="swing"><use class="leaf" href="#shut"/><circle class="knob" cx="69" cy="94" r="3"/></g></svg>
-            <span class="app-boxes"><i>X</i><i>k</i><i>#</i><i>•</i><i>•</i><i>•</i></span>
-          </div>
-          <h3>They join</h3>
-          <p>They open hush and type it in. Then the code changes.</p>
-        </li>
-        <li>
-          <div class="scene" aria-hidden="true">
-            <svg viewBox="20 40 80 98"><use class="gone" href="#way"/></svg>
-            <span class="app-leave"><svg viewBox="0 0 24 24"><path d="M3 14C6.5 10.2 17.5 10.2 21 14l1 1.2L19 18l-2.8-2.5-.2-2C13.5 12.7 10.5 12.7 8 13.5l-.2 2L5 18l-3-2.8z"/></svg></span>
-          </div>
-          <h3>Leave</h3>
-          <p>Nothing is recorded.</p>
-        </li>
-      </ol>
-      <div class="verify">
-        <div>
-          <h3>Check it’s really them</h3>
-          <p>Everyone opens <b>Verify</b> and compares the numbers. If they differ, leave and start again.</p>
         </div>
-        <div class="app-card" aria-hidden="true">
-          <b>Verify Security Code</b>
-          <span class="app-numbers">48213 90571 ••••• •••••<br>60422 18957 ••••• •••••</span>
-          <span class="app-match"><svg viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6zM9 12l2 2 4-4"/></svg>They match</span>
-        </div>
-      </div>
+      </figure>
     </section>
 
     <section id="reach" aria-labelledby="reach-title">

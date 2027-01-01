@@ -21,16 +21,8 @@
   --edge: rgba(12, 40, 28, .18);
   --cast: rgba(8, 28, 20, .28);
   --night: #10231B;
-  --app-ink: #231E17;
-  --app-on-ink: #FAF8F3;
   --app-card: #FAF8F3;
-  --app-box: #EAE5D9;
   --app-border: #D6CFC0;
-  --app-muted: #675E50;
-  --app-danger: #B23B2B;
-  --app-sage: #E6F2E9;
-  --app-sage-border: #9CC7A8;
-  --app-sage-ink: #24683E;
   --bar: 0px;
   --x: calc((100vw - var(--bar)) / 100);
   --y: 1vh;
@@ -68,16 +60,8 @@
     --edge: rgba(0, 0, 0, .45);
     --cast: rgba(0, 0, 0, .55);
     --night: #0A1611;
-    --app-ink: #EFE7DB;
-    --app-on-ink: #181512;
     --app-card: #1F1C18;
-    --app-box: #181613;
     --app-border: #36312B;
-    --app-muted: #928879;
-    --app-danger: #C84C3B;
-    --app-sage: #1D2E23;
-    --app-sage-border: #3B6E4C;
-    --app-sage-ink: #6AD08A;
   }
 }
 
@@ -101,16 +85,8 @@
     --edge: rgba(0, 0, 0, .45);
     --cast: rgba(0, 0, 0, .55);
     --night: #0A1611;
-    --app-ink: #EFE7DB;
-    --app-on-ink: #181512;
     --app-card: #1F1C18;
-    --app-box: #181613;
     --app-border: #36312B;
-    --app-muted: #928879;
-    --app-danger: #C84C3B;
-    --app-sage: #1D2E23;
-    --app-sage-border: #3B6E4C;
-    --app-sage-ink: #6AD08A;
   }
 }
 
@@ -124,7 +100,7 @@ body {
   overflow-wrap: break-word;
 }
 
-h1, h2, h3, p, ul, ol { margin: 0; padding: 0; }
+h1, h2, h3, p, ul, ol, figure { margin: 0; padding: 0; }
 h1, h2, h3 { font-family: var(--display); font-weight: 500; text-wrap: balance; }
 h1 { line-height: .98; letter-spacing: -.018em; }
 h2 { font-size: clamp(2rem, 3.6 * var(--x), 3rem); line-height: 1.06; letter-spacing: -.012em; }
@@ -233,36 +209,83 @@ header a { padding-block: .65rem; font-size: .9375rem; text-decoration: none; wh
 .door > div { grid-area: 1 / 1; transform-origin: 50% 90%; }
 .door svg { display: block; width: 100%; }
 .swing { transform-origin: 20px 0; }
-.button, #lights, summary { -webkit-tap-highlight-color: transparent; }
+.button, #lights, summary, .film-controls button { -webkit-tap-highlight-color: transparent; }
 
 section { padding: clamp(3.5rem, 7.5 * var(--x), 7rem) var(--side) 0; overflow-x: hidden; overflow-x: clip; }
 section > .lead { margin-top: 1rem; }
 
-.corridor { --tall: 5.5rem; --foot: calc(var(--tall) * .1224); isolation: isolate; display: grid; gap: 1.75rem 0; margin-top: 1.75rem; }
-.corridor li { position: relative; display: grid; grid-template: "door name" "door text" "door tool" / auto minmax(0, 1fr); align-content: start; }
-.corridor li::before { content: ""; position: absolute; z-index: -1; inset: auto -50vw var(--foot); grid-row: door; border-top: .1875rem solid var(--line); }
-.corridor h3 { grid-area: name; }
-.corridor p { grid-area: text; margin-top: .25rem; }
-.scene { display: contents; }
-.scene > svg { grid-area: door; align-self: end; height: var(--tall); }
-.scene > span { grid-area: tool; justify-self: start; margin: .75rem 0 calc(var(--foot) + 1rem); }
-
-[class^="app-"] { line-height: 1; }
-[class^="app-"] svg { width: .875rem; height: .875rem; fill: none; stroke: currentColor; stroke-width: 2; }
-.app-button { display: inline-flex; align-items: center; gap: .5rem; height: 2.5rem; padding: 0 .9375rem; border-radius: .5625rem; background: var(--app-ink); color: var(--app-on-ink); font-size: .875rem; font-weight: 600; white-space: nowrap; }
-.app-pill { display: inline-flex; align-items: center; gap: .5rem; height: 2.25rem; padding: 0 .6875rem; border: 1px solid var(--app-border); border-radius: .625rem; background: var(--app-card); color: var(--app-ink); font: 500 .9375rem var(--mono); letter-spacing: .08em; }
-.app-pill small { font-size: .6875rem; color: var(--app-muted); }
-.app-boxes { display: flex; gap: .25rem; }
-.app-boxes i { display: grid; place-items: center; width: 1.375rem; height: 1.75rem; border: 1px solid var(--app-border); border-radius: .375rem; background: var(--app-box); color: var(--app-ink); font: 500 .875rem var(--mono); }
-.app-leave { display: grid; place-items: center; width: 2.875rem; height: 2.5rem; border-radius: .6875rem; background: var(--app-danger); }
-.app-leave svg { width: 1.25rem; height: 1.25rem; fill: #FAF8F3; stroke: none; }
-.app-card { display: grid; gap: .75rem; width: 100%; max-width: 24rem; padding: 1.125rem; border: 1px solid var(--app-border); border-radius: .875rem; background: var(--app-card); color: var(--app-ink); font-size: .9375rem; }
-.app-card b { color: inherit; }
-.app-numbers { padding: .875rem 0; border: 1px solid var(--app-border); border-radius: .625rem; background: var(--app-box); font: 500 .9375rem/1.5 var(--mono); text-align: center; }
-.app-match { display: flex; align-items: center; justify-content: center; gap: .5rem; height: 2.375rem; border: 1px solid var(--app-sage-border); border-radius: .5625rem; background: var(--app-sage); color: var(--app-sage-ink); font-size: .875rem; font-weight: 600; }
-.scene > span, .app-card { box-shadow: 0 .875rem 1.25rem -.625rem rgba(8, 28, 20, .5); }
-
-.verify { display: grid; align-items: center; gap: 1.75rem 0; margin-top: 2.5rem; }
+.film-frame {
+  --mat: clamp(.4375rem, .85 * var(--x), .75rem);
+  --inner: .625rem;
+  position: relative;
+  isolation: isolate;
+  width: 100%;
+  max-width: min(100%, calc(76 * var(--y) * 16 / 9));
+  margin: clamp(1.5rem, 3.2 * var(--x), 2.5rem) 0 0;
+  padding: var(--mat);
+  border: 1px solid var(--app-border);
+  border-radius: calc(var(--inner) + var(--mat));
+  background: linear-gradient(180deg, var(--sheen), transparent 36% 72%, var(--sheen)), var(--app-card);
+  box-shadow: inset 0 0 0 1px var(--rim), inset 0 -.375rem .75rem var(--sheen), 0 0 0 1px var(--edge), 0 1.25rem 2.25rem -.625rem var(--cast), 0 .375rem .75rem -.25rem var(--cast);
+}
+.film-frame::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  padding: 1.5px;
+  border-radius: inherit;
+  background: conic-gradient(from var(--glint, 242deg), var(--edge), var(--rim) 12%, var(--edge) 26% 50%, var(--rim) 62%, var(--edge) 76%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+  opacity: .75;
+}
+.film-stage {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  width: 100%;
+  overflow: hidden;
+  border: 1px solid var(--app-border);
+  border-radius: var(--inner);
+  background: var(--night);
+  box-shadow: inset 0 1px 2px var(--edge);
+}
+.film { display: block; width: 100%; height: 100%; object-fit: cover; cursor: pointer; }
+.js .film::-webkit-media-controls-enclosure { display: none; }
+.film-controls {
+  display: none;
+  position: absolute;
+  right: .75rem;
+  bottom: .75rem;
+  z-index: 2;
+  gap: .375rem;
+}
+.js .film-controls { display: flex; }
+.film-controls button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .375rem;
+  min-width: 2.25rem;
+  height: 2.25rem;
+  padding: 0 .625rem;
+  border: 1px solid var(--app-border);
+  border-radius: 999px;
+  background: var(--app-card);
+  color: var(--ink);
+  font: 500 .8125rem/1 Manrope, "Segoe UI", system-ui, sans-serif;
+  box-shadow: inset 0 0 0 1px var(--rim), 0 0 0 1px var(--edge), 0 .375rem .75rem -.25rem var(--cast);
+  cursor: pointer;
+}
+.film-controls .film-toggle { width: 2.25rem; padding: 0; }
+.film-controls svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.film-controls .icon-play,
+.film-frame.is-paused .film-controls .icon-pause,
+.film-controls .icon-sound-on,
+.film-frame.is-audible .film-controls .icon-sound-off { display: none; }
+.film-frame.is-paused .film-controls .icon-play,
+.film-frame.is-audible .film-controls .icon-sound-on { display: block; }
 
 .street { display: grid; gap: 3rem clamp(2rem, 6 * var(--x), 6rem); margin-top: 1.5rem; }
 .street svg { display: block; width: 100%; border-bottom: .1875rem solid var(--line); }
@@ -308,8 +331,10 @@ footer p { font-size: 1rem; }
 .slint img { display: block; width: 6.5625rem; height: auto; }
 
 @media (max-width: 39.99em) {
-  .scene > span, .app-card { display: none; }
-  .corridor p { margin-bottom: calc(var(--foot) + .75rem); }
+  .film-controls { right: .4375rem; bottom: .375rem; }
+  .film-controls button, .film-controls .film-toggle { width: 1.75rem; min-width: 1.75rem; height: 1.75rem; padding: 0; }
+  .film-controls svg { width: .875rem; height: .875rem; }
+  .film-sound span { display: none; }
 }
 
 @media (max-width: 19.99em) {
@@ -320,8 +345,6 @@ footer p { font-size: 1rem; }
   .button svg { width: 1.333em; height: 1.333em; }
   .system a[download] { flex-wrap: wrap; }
   .system h3 { font-size: min(1.5rem, 11vw); }
-  .corridor li { grid-template: "door" "tool" "name" "text" / minmax(0, 1fr); }
-  .scene > span { margin: .25rem 0 .75rem; }
 }
 
 @media (min-width: 40em) {
@@ -345,15 +368,6 @@ footer p { font-size: 1rem; }
   .hero h1 { margin: 0; font-size: clamp(2.5rem, min(9.4 * var(--x), 13 * var(--y)), 6.5rem); }
   .button { margin: clamp(1rem, 5.5 * var(--y), 3rem) 0 0; }
 
-  .corridor, .verify { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .corridor { --tall: 9.375rem; gap: 2.5rem 0; }
-  .corridor li { grid-template: "door tool" "name name" "text text" / auto minmax(0, 1fr); }
-  .corridor h3 { margin-top: 1.25rem; }
-  .corridor p { margin-top: .5rem; }
-  .corridor h3, .corridor p, .verify > div:first-child { padding-right: 2rem; }
-  .scene > span { align-self: center; margin: 0 0 0 -.5rem; }
-  .verify { margin-top: 4rem; }
-  .app-card { max-width: 20.625rem; }
   .file { display: inline; }
   .system a[download] { flex-direction: column; align-items: stretch; }
 
@@ -379,7 +393,6 @@ footer p { font-size: 1rem; }
 }
 
 @media (min-width: 73.75em) {
-  .corridor { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .system a[download] { flex-direction: row; align-items: baseline; }
 }
 
@@ -387,7 +400,11 @@ footer p { font-size: 1rem; }
   :root { --bar: 17px; }
   a:hover { text-decoration-thickness: 2px; }
   header a:hover { text-decoration: underline; }
-  #lights:hover { border-color: var(--ink); }
+  #lights:hover, .film-controls button:hover { border-color: var(--ink); }
+  .film-controls { opacity: .72; transition: opacity .35s ease; }
+  .film-stage:hover .film-controls,
+  .film-stage:focus-within .film-controls,
+  .film-frame.is-paused .film-controls { opacity: 1; }
   .button:hover { box-shadow: inset 0 0 0 1px var(--rim), inset 0 -.375rem .75rem var(--sheen), 0 0 0 1px var(--edge), 0 1.25rem 2rem -.5rem var(--cast), 0 .375rem .75rem -.25rem var(--cast); }
   .system:not([open]) > summary:hover::after { transform: perspective(3rem) rotateY(32deg); }
   .system a[download]:hover { background: var(--floor); box-shadow: inset .1875rem 0 0 var(--lamp); }
@@ -434,7 +451,10 @@ footer p { font-size: 1rem; }
   .app-card { animation: tip 1.1s .25s ease backwards; }
   .street .lamp { animation: kindle 1s .35s ease backwards; }
   .street .wire { animation: send 1.6s .6s ease backwards; }
-  .js :is(.corridor li, .verify, .street > div):not(.seen) * { animation-play-state: paused; }
+  .film-frame { animation: rise .9s cubic-bezier(.2, .7, .2, 1) backwards; }
+  .film-controls button { transition: transform .35s cubic-bezier(.3, 1.6, .5, 1), border-color .35s ease; }
+  .js :is(.film-frame, .street > div):not(.seen) { animation-play-state: paused; }
+  .js .street > div:not(.seen) * { animation-play-state: paused; }
 
   @media (hover: hover) and (pointer: fine) {
     .button:hover path:first-child { transform: translateY(1.5px); }
@@ -450,11 +470,6 @@ footer p { font-size: 1rem; }
 
 @keyframes rise { from { scale: .9; translate: 0 .625rem; } }
 @keyframes swung { from { --open: 72deg; } }
-@keyframes shut { from { transform: scaleX(var(--from, .3)); } }
-@keyframes near { from { transform: scale(.8); } }
-@keyframes float { from { translate: 0 1.25rem; box-shadow: 0 0 0 0 transparent; } }
-@keyframes trace { from { stroke-dashoffset: 36; opacity: .15; } }
-@keyframes tip { from { transform: perspective(50rem) rotateX(22deg) translateY(1.5rem); box-shadow: 0 0 0 0 transparent; } }
 @keyframes kindle { from { opacity: .08; } }
 @keyframes send { from { stroke-dashoffset: 48; } }
 @keyframes recede { to { opacity: 0; transform: scale(.96); } }
@@ -468,11 +483,12 @@ footer p { font-size: 1rem; }
   .hall { --ink: #15261F; --soft: #3A4F45; color: var(--ink); }
   .button { border: 2px solid; background: none; box-shadow: none; }
   .button::before, .button::after { content: none; }
+  .film-controls { display: none; }
 }
 
 @media (forced-colors: active) {
-  .button { border: 2px solid; }
-  .logo, .street text, .app-leave svg { fill: CanvasText; }
+  .button, .film-frame, .film-stage { border: 2px solid; }
+  .logo, .street text { fill: CanvasText; }
   .wire { stroke: CanvasText; }
   .system summary::before { border: 1.5px solid; }
 }

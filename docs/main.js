@@ -87,7 +87,56 @@ const seen = new IntersectionObserver(entries => {
     seen.unobserve(target);
   }
 }, { threshold: .35 });
-for (const part of document.querySelectorAll('.corridor li, .verify, .street > div')) seen.observe(part);
+for (const part of document.querySelectorAll('.film-frame, .street > div')) seen.observe(part);
+
+const frame = document.querySelector('.film-frame');
+const film = frame?.querySelector('.film');
+if (frame && film) {
+  film.controls = false;
+  const below = frame.closest('section')?.nextElementSibling?.querySelector('h2, h3, p, div');
+  const [toggleBtn, soundBtn] = frame.querySelectorAll('.film-controls button');
+  let pausedByUser = false;
+  let raf = 0;
+
+  const paint = () => {
+    frame.classList.toggle('is-paused', film.paused);
+    frame.classList.toggle('is-audible', !film.muted);
+    toggleBtn.setAttribute('aria-pressed', !film.paused);
+    toggleBtn.setAttribute('aria-label', film.paused ? 'Play film' : 'Pause film');
+    soundBtn.setAttribute('aria-pressed', !film.muted);
+  };
+
+  const sync = () => {
+    raf = 0;
+    const vh = innerHeight, r = frame.getBoundingClientRect(), n = below?.getBoundingClientRect();
+    if (r.bottom <= 0 || r.top >= vh) pausedByUser = false;
+    const vis = (Math.min(r.bottom, vh) - Math.max(r.top, 0)) / (r.height || 1);
+    const small = r.height < vh * .35;
+    const past = n && n.top <= vh * .56 && (r.top <= (small ? 24 : vh * .12) || r.bottom <= vh * .34);
+    const want = !still.matches && !document.hidden && !pausedByUser && vis >= (film.paused ? .52 : .38) && !past;
+    if (want && film.paused) film.play().catch(() => {});
+    else if (!want && !film.paused) film.pause();
+  };
+
+  const queue = () => { raf ||= requestAnimationFrame(sync); };
+  const toggle = () => {
+    pausedByUser = !film.paused;
+    if (film.paused) film.play().catch(() => {});
+    else film.pause();
+  };
+  toggleBtn.addEventListener('click', toggle);
+  film.addEventListener('click', toggle);
+  soundBtn.addEventListener('click', () => { film.muted = !film.muted; });
+  for (const e of ['play', 'pause', 'volumechange']) film.addEventListener(e, paint);
+  const io = new IntersectionObserver(queue, { threshold: [0, .4, .55, 1] });
+  io.observe(frame);
+  if (below) io.observe(below);
+  for (const e of ['scroll', 'resize', 'pageshow']) addEventListener(e, queue, { passive: true });
+  document.addEventListener('visibilitychange', queue);
+  still.addEventListener('change', queue);
+  paint();
+  sync();
+}
 
 const hero = document.querySelector('.hero');
 hero?.addEventListener('pointermove', ({ pointerType, clientX }) => {
