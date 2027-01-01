@@ -965,7 +965,7 @@ export component AppWindow inherits Window {
     in property <int> share-screens-rows: 0;
     in property <int> share-windows-rows: 0;
     in-out property <bool> license-gate-open: false;
-    in property <string> license-text: "";
+    in property <styled-text> license-text;
     in property <string> app-version: "";
     in property <bool> update-available: false;
     in property <string> update-label: "Update now";
@@ -1007,6 +1007,7 @@ export component AppWindow inherits Window {
         HorizontalLayout {
             x: parent.width - self.width - root.safe-area-insets.right - (root.is-mobile ? 14px : 20px);
             y: root.safe-area-insets.top + (root.is-mobile ? 14px : 18px);
+            width: self.preferred-width;
             spacing: 10px;
 
             Rectangle {
@@ -1243,7 +1244,7 @@ export component AppWindow inherits Window {
         height: 100%;
         background: Theme.scrim;
 
-        Rectangle {
+        license-card := Rectangle {
             width: min(680px, parent.width - 32px);
             height: min(520px, parent.height - 32px);
             x: (parent.width - self.width) / 2;
@@ -1252,6 +1253,12 @@ export component AppWindow inherits Window {
             background: Theme.card;
             border-width: 1px;
             border-color: Theme.card-border;
+
+            property <bool> at-end: license-scroll.visible-height > 0px && license-scroll.viewport-height > 0px
+                && license-scroll.visible-height - license-scroll.viewport-y >= license-scroll.viewport-height - 4px;
+            property <bool> seen-end: false;
+            property <bool> can-accept: self.seen-end || self.at-end;
+            changed at-end => { if (self.at-end) { self.seen-end = true; } }
 
             VerticalLayout {
                 padding: 18px;
@@ -1271,13 +1278,11 @@ export component AppWindow inherits Window {
                     VerticalLayout {
                         spacing: 2px;
 
-                        Text {
-                            width: license-scroll.width;
+                        StyledText {
+                            width: license-scroll.visible-width - 4px;
                             text: root.license-text;
-                            wrap: TextWrap.word-wrap;
-                            font-size: 10.5px;
-                            font-weight: 700;
-                            color: Theme.text-secondary;
+                            default-font-size: 11.5px;
+                            default-color: Theme.text-primary;
                         }
                     }
                 }
@@ -1286,13 +1291,16 @@ export component AppWindow inherits Window {
                     width: 100%;
                     height: 42px;
                     border-radius: 9px;
-                    background: accept-hit.has-hover ? Theme.btn-primary-hover : Theme.btn-primary-bg;
+                    background: !license-card.can-accept ? Theme.input-bg
+                        : accept-hit.has-hover ? Theme.btn-primary-hover : Theme.btn-primary-bg;
+                    border-width: license-card.can-accept ? 0px : 1px;
+                    border-color: Theme.input-border;
 
                     animate background { duration: 120ms; easing: ease-out; }
 
                     Text {
-                        text: "I Accept";
-                        color: Theme.btn-primary-fg;
+                        text: license-card.can-accept ? "I Accept" : "Scroll to the end to accept";
+                        color: license-card.can-accept ? Theme.btn-primary-fg : Theme.text-muted;
                         font-size: 14px;
                         font-weight: 600;
                         horizontal-alignment: center;
@@ -1302,6 +1310,7 @@ export component AppWindow inherits Window {
                     accept-hit := TouchArea {
                         width: 100%;
                         height: 100%;
+                        enabled: license-card.can-accept;
                         clicked => { root.license-accepted(); }
                     }
                 }

@@ -17,6 +17,15 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: version check
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1 | tr -d '\r')
+          if [ "${GITHUB_REF_NAME#v}" != "${version}" ]; then
+            echo "tag ${GITHUB_REF_NAME} does not match version ${version}"
+            exit 1
+          fi
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1
@@ -44,6 +53,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: version check
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1 | tr -d '\r')
+          if [ "${GITHUB_REF_NAME#v}" != "${version}" ]; then
+            echo "tag ${GITHUB_REF_NAME} does not match version ${version}"
+            exit 1
+          fi
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1
@@ -199,7 +216,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p bundle
-          cp LICENSE bundle/
+          cp LICENSE "bundle/LICENSE-${{ matrix.artifact }}"
           cp target/${{ matrix.target }}/release/app-client${{ matrix.ext }} bundle/app-client-${{ matrix.artifact }}${{ matrix.ext }}
           cp target/${{ matrix.target }}/release/core-relay${{ matrix.ext }} bundle/core-relay-${{ matrix.artifact }}${{ matrix.ext }}
           cargo tree --locked --prefix none > bundle/dependencies-${{ matrix.artifact }}.txt

@@ -3,9 +3,8 @@
 hush is proprietary software. It is distributed under the personal-use license
 in [LICENSE](LICENSE). The components below remain under their own licenses.
 
-The complete dependency graph for a release is produced by the release
-pipeline and shipped as `dependencies.txt` beside the binaries, together with
-a `SHA256SUMS` file.
+The release pipeline lists the complete dependency graph in
+`dependencies-*.txt` files attached to tagged releases.
 
 ## Slint
 
@@ -36,16 +35,29 @@ reproduced in the Slint source tree under `LICENSES`.
 | rusty-opus | 1.2.1 | BSD-3-Clause |
 | rusty_h264 | 0.17.4 | BSD-2-Clause |
 | nnnoiseless | 0.5.2 | BSD-3-Clause |
+| mls-rs | 0.58.0 | Apache-2.0 or MIT |
+| mls-rs-core | 0.27.0 | Apache-2.0 or MIT |
+| mls-rs-crypto-rustcrypto | 0.24.0 | Apache-2.0 or MIT |
+| mls-rs-crypto-traits | 0.22.0 | Apache-2.0 or MIT |
 | p384 | 0.14.0 | Apache-2.0 or MIT |
 | chacha20poly1305 | 0.10.1 | Apache-2.0 or MIT |
 | hkdf | 0.12.4 | MIT or Apache-2.0 |
 | sha2 | 0.10.9 | MIT or Apache-2.0 |
-| subtle | 2.6.3 | BSD-3-Clause |
+| subtle | 2.6.1 | BSD-3-Clause |
 | zeroize | 1.9.2 | Apache-2.0 or MIT |
 | getrandom | 0.3.4 | MIT or Apache-2.0 |
 | ringbuf | 0.5.3 | MIT or Apache-2.0 |
 | socket2 | 0.5.10 | MIT or Apache-2.0 |
 | thiserror | 2.0.21 | MIT or Apache-2.0 |
+| raw-window-handle | 0.6.2 | MIT, Apache-2.0 or Zlib |
+| cameras | 0.3.2 | MIT or Apache-2.0 |
+| android-activity (Android) | 0.6.1 | MIT or Apache-2.0 |
+| jni (Android) | 0.22.4 | MIT or Apache-2.0 |
+| ndk (Android) | 0.9.0 | MIT or Apache-2.0 |
+| oboe (Android) | 0.6.1 | Apache-2.0 |
+
+The website uses the Bodoni Moda, Manrope and IBM Plex Mono fonts, each under
+the SIL Open Font License 1.1.
 
 ## Transitive dependencies
 

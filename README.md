@@ -73,6 +73,8 @@ or hear you.
 
 Its SHA-256 should match the one in
 [SHA256SUMS.txt](https://ayasya771.github.io/hush/downloads/SHA256SUMS.txt).
+That list covers the downloads from the website. For a file from the releases
+page, compare it with the SHA-256 that GitHub shows beside the file.
 In Windows PowerShell:
 
 ```powershell
@@ -186,7 +188,8 @@ Self-hosting is for personal, non-commercial calls with invited people. See
 
 Hush is personal-use software for individuals. Read the
 [Hush Personal-Use License](LICENSE) before you install it. The first time
-you open Hush, it shows the license and asks you to accept it.
+you open Hush, it shows the license and asks you to accept it. The button
+works once you have scrolled to the end.
 
 ## Reporting a problem
 

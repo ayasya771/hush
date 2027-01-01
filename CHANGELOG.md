@@ -52,7 +52,8 @@ Protocol version 3.
 - The client no longer opens a console window when it is started from the
   desktop.
 - The profile folder is named `hush` instead of the old project name.
-- The agreement text is shown without hash markers and in a bold face.
+- The agreement text is shown without hash markers, with headings and key terms in bold.
+- The license was revised on 31 December 2026, with notices about emergency calls, your responsibility for a call, screen capture and privacy. hush asks you to accept it again, and the button works once you have scrolled to the end.
 - The relay address variable is `HUSH_RELAY_ADDR` and the network simulator
   variable is `HUSH_NET_SIM`.
 - Reduced allocation and copying in chunking, relay decryption, voice bundling,
@@ -61,6 +62,7 @@ Protocol version 3.
 
 ### Fixed
 
+- The light and dark switch sits at the top right of the start screen. It was drawn at the top left.
 - The relay no longer accepts forged or tampered datagrams when `HUSH_RELAY_KEY` is set; it seals replies and forwarded packets and drops unauthenticated input.
 - A call that never connects now ends with a clear "Call was missed" notice after bounded retries instead of hanging in the join state.
 - The Windows ARM64 build now embeds the application icon, matching the x64 and x86 installers.

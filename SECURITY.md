@@ -58,7 +58,8 @@ device identity.
 - Screen-capture protection works on Android and on Windows 10 (2004 or later),
   not on Linux. It covers the hush window only; other windows, notifications, and the system UI remain capturable. hush cannot detect every recording tool or device camera; during a meeting it shows a separate warning for screenshot attempts (Print Screen, Win+Shift+S, screenshots placed on the clipboard, screenshot tools) and for recording attempts it can observe (Win+Alt+R/G, known recording tools started or brought forward, and Android 15+ screen-recording callbacks), while its window stays hidden from capture; Android 14+ reports screenshots through the system screen-capture callback.
 - The first launch shows the license and requires acceptance before the client
-  will create or join a meeting.
+  will create or join a meeting. It can be accepted only after it has been
+  scrolled to the end.
 - The profile file under the platform configuration directory holds your name,
   theme, device key and license agreement. On a shared machine, another user
   with filesystem access to that directory can read it.

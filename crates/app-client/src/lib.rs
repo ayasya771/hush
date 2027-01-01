@@ -92,7 +92,7 @@ const CALL_STEP: Duration = Duration::from_millis(3);
 const VIEW_STEP: Duration = Duration::from_millis(15);
 const ENDING_LIMIT: Duration = Duration::from_millis(400);
 const DEFAULT_RELAY_ADDR: &str = "127.0.0.1:3478";
-const LICENSE_VERSION: &str = "2026-12-14";
+const LICENSE_VERSION: &str = "2026-12-31";
 const LICENSE_TEXT: &str = include_str!("../../../LICENSE");
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 static DIRECT_CONTROL_MESSAGE_ID: AtomicU32 = AtomicU32::new(1);
@@ -187,13 +187,19 @@ fn agreement_text() -> String {
     LICENSE_TEXT
         .lines()
         .map(|line| {
-            line.strip_prefix('#').map_or(line, |rest| {
-                let rest = rest.trim_start_matches('#');
-                rest.strip_prefix(' ').unwrap_or(rest)
-            })
+            line.strip_prefix('#').map_or_else(
+                || line.to_string(),
+                |rest| format!("**{}**", rest.trim_start_matches('#').trim()),
+            )
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn agreement_styled() -> slint::StyledText {
+    let text = agreement_text();
+    slint::StyledText::from_markdown(&text)
+        .unwrap_or_else(|_| slint::StyledText::from_plain_text(&text))
 }
 
 fn resolve_relay_addr() -> Result<SocketAddr, String> {
@@ -2580,7 +2586,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     let _ = save_profile(&profile_path, &profile.borrow());
     ui.set_local_name(profile.borrow().name.clone().into());
     ui.set_app_version(APP_VERSION.into());
-    ui.set_license_text(agreement_text().into());
+    ui.set_license_text(agreement_styled());
     ui.set_license_gate_open(!profile.borrow().license_accepted);
     #[cfg(target_os = "macos")]
     if profile.borrow().license_accepted {
@@ -5433,7 +5439,8 @@ mod tests {
     #[test]
     fn a_malformed_identity_is_replaced_rather_than_kept() {
         let path = scratch_profile();
-        fs::write(&path, "name=someone\ndevice=not-hex\nlicense=2026-12-14\n").expect("write");
+        let stored = format!("name=someone\ndevice=not-hex\nlicense={LICENSE_VERSION}\n");
+        fs::write(&path, stored).expect("write");
         let profile = load_profile(&path);
         assert_ne!(profile.device_key, [0u8; 32]);
         assert!(profile.license_accepted);
@@ -5468,6 +5475,7 @@ mod tests {
         let text = agreement_text();
         assert!(text.contains("Hush Personal-Use Proprietary License (EULA)"));
         assert!(!text.lines().any(|line| line.trim_start().starts_with('#')));
+        assert!(slint::StyledText::from_markdown(&text).is_ok());
     }
 
     #[test]
