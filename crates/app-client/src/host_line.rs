@@ -90,7 +90,7 @@ pub struct HostLine {
 
 impl HostLine {
     pub fn hear(&mut self, peer_id: u16, loss_bps: u16, received_kbps: u32, now: Instant) {
-        let newest = f32::from(loss_bps) / 10_000.0;
+        let newest = f32::from(loss_bps.min(10_000)) / 10_000.0;
         let (old, part) = match self.reports.get(&peer_id) {
             Some(before) => {
                 let time = now.duration_since(before.at).as_secs_f32();
@@ -560,6 +560,23 @@ mod tests {
             }
         }
         assert_eq!(line.allowed(), Some(8));
+    }
+
+    #[test]
+    fn an_impossible_loss_report_is_survived() {
+        let start = Instant::now();
+        let mut line = HostLine::default();
+        let load = Load {
+            video_kbps: 1_800.0,
+            other_kbps: 360.0,
+        };
+        for step in 0..8 {
+            let now = start + Duration::from_millis(500) * step;
+            line.hear(1, u16::MAX, 900, now);
+            line.hear(2, u16::MAX, 900, now);
+            line.steer(3, 2, load, true, now);
+        }
+        assert!(line.allowed().is_some());
     }
 
     #[test]

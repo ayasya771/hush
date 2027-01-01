@@ -80,7 +80,7 @@ The Software is licensed, not sold. All rights not expressly granted to You unde
 
 6.5 Screenshot Warnings. During a call on Windows, the Software checks certain key combinations, whether a picture has been put on the clipboard and which programs are running, only to warn You about screenshots and recording. None of this is stored or sent.
 
-6.6 Calls to People Far Away. An invitation lets people outside Your network connect to You directly, without any server. **If You choose "Quick invitation", a few computers run by strangers on the public BitTorrent network help the devices find each other; they can see Your internet address and the other person's, and when each of them asks, but nothing of the call.** "Only through my chat" uses none of them. To let people in, the Software may ask Your router to open a network port for the call.
+6.6 Calls to People Far Away. An invitation lets people outside Your network connect to You directly, without any server. **If You choose "Quick invitation", computers run by strangers on the public BitTorrent network help the devices find each other. Your device asks several of them, and the inviting device keeps asking until the call ends; they can see the internet addresses of both sides and when each asks, but nothing of the call.** "Only through my chat" asks none of them, but a "Quick invitation" already made in the same call keeps working until the call ends. Whether You invite or join, Your device may ask Your router to open a network port for the call.
 
 ## 7. SECURITY TESTING AND INFRASTRUCTURE
 
