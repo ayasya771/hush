@@ -38,10 +38,10 @@ def inline(text, key, path):
     codes = []
 
     def keep(match):
-        codes.append(f'<code>{html.escape(match[1], False)}</code>')
+        codes.append(f'<code>{html.escape(match[1], True)}</code>')
         return f'\0{len(codes) - 1}\0'
 
-    text = html.escape(re.sub(r'`([^`]+)`', keep, text), False)
+    text = html.escape(re.sub(r'`([^`]+)`', keep, text), True)
     text = re.sub(r'\[([^\]]+)\]\(([^)]+)\)', lambda m: f'<a href="{link(m[2], key, path)}">{m[1]}</a>', text)
     text = re.sub(r'\*\*(.+?)\*\*', r'<b>\1</b>', text)
     text = re.sub(r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+', r'<a href="mailto:\g<0>">\g<0></a>', text)

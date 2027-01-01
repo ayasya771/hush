@@ -547,6 +547,8 @@ class MainActivity : NativeActivity() {
         var connection: HttpsURLConnection? = null
         return try {
             val target = File(path)
+            val updateDir = File(cacheDir, "updates").canonicalFile
+            if (!target.canonicalFile.path.startsWith(updateDir.path + File.separator)) return false
             target.parentFile?.mkdirs()
             val secure = URL(url).openConnection() as HttpsURLConnection
             connection = secure

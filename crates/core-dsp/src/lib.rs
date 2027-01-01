@@ -582,7 +582,10 @@ impl YuvI420Frame {
         {
             return Err(DspError::InvalidYuvDimensions);
         }
-        let y_len = self.width * self.height;
+        let y_len = self
+            .width
+            .checked_mul(self.height)
+            .ok_or(DspError::InvalidYuvDimensions)?;
         let uv_len = y_len / 4;
         if self.y.len() != y_len || self.u.len() != uv_len || self.v.len() != uv_len {
             return Err(DspError::InvalidYuvDimensions);
@@ -860,6 +863,24 @@ mod tests {
         let cleaned = enhancer.process_20ms(&frame);
         assert!(cleaned.iter().all(|v| v.is_finite() && v.abs() <= 1.0));
         assert!(enhancer.is_speech_active());
+    }
+
+    #[test]
+    fn overflowing_yuv_dimensions_are_rejected_without_panicking() {
+        let mut enhancer = LocalCameraEnhancer::new();
+        let mut frame = YuvI420Frame {
+            width: usize::MAX,
+            height: 2,
+            y: Vec::new(),
+            u: Vec::new(),
+            v: Vec::new(),
+        };
+        assert!(matches!(frame.validate(), Err(DspError::InvalidYuvDimensions)));
+        assert!(
+            enhancer
+                .process_in_place(&mut frame, 0, ThermalTier::Nominal)
+                .is_err()
+        );
     }
 
     #[test]

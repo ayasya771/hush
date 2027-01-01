@@ -982,6 +982,7 @@ export component AppWindow inherits Window {
     callback pin-participant(int);
     callback toggle-mic();
     callback toggle-camera();
+    callback switch-camera();
     callback toggle-screen();
     callback refresh-share-sources();
     callback select-share-source(int, bool, bool);
@@ -2089,6 +2090,35 @@ export component AppWindow inherits Window {
                         width: 100%;
                         height: 100%;
                         clicked => { root.toggle-camera(); }
+                    }
+                }
+
+                if Platform.os == OperatingSystemType.android && root.camera-enabled : Rectangle {
+                    width: root.dock-btn;
+                    height: root.dock-btn;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 11px;
+                    background: flip-touch.has-hover ? Theme.pill-btn-hover : transparent;
+
+                    animate background { duration: 110ms; easing: ease-out; }
+
+                    Path {
+                        width: 18px;
+                        height: 18px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        stroke: Theme.text-primary;
+                        stroke-width: 1.9px;
+                        fill: transparent;
+                        commands: "M 4.5 9 C 6.2 5.6 10 3.9 14 5.3 M 14 5.3 L 11.7 5.9 M 14 5.3 L 13.4 3 M 19.5 15 C 17.8 18.4 14 20.1 10 18.7 M 10 18.7 L 12.3 18.1 M 10 18.7 L 10.6 21";
+                    }
+
+                    flip-touch := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        clicked => { root.switch-camera(); }
                     }
                 }
 

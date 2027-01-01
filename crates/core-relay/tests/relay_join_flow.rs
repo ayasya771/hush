@@ -373,6 +373,24 @@ fn the_join_flow_still_works_through_the_relay() {
 }
 
 #[test]
+fn a_different_endpoint_cannot_replace_a_pending_joiner() {
+    let relay = Relay::start();
+    let host = registered_host(&relay);
+    let joiner = pending_joiner(&relay, &host, JOINER);
+    let intruder = relay.peer();
+
+    intruder.send(&join(JOINER));
+    host.expect_silence("a replaced pending joiner");
+
+    host.send(&reply(JOINER, 0x11));
+    assert_eq!(
+        joiner.expect("the original joiner's reply"),
+        reply(JOINER, 0x11)
+    );
+    intruder.expect_silence("the reply to the intruder");
+}
+
+#[test]
 fn only_the_broker_can_answer_a_joiner() {
     let relay = Relay::start();
     let host = registered_host(&relay);

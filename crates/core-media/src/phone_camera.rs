@@ -29,6 +29,12 @@ const SENSOR_ORIENTATION: u32 = (14 << 16) + 14;
 const FACES_USER: u8 = 0;
 const FACES_AWAY: u8 = 1;
 
+static AWAY: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn request_switch() {
+    AWAY.fetch_xor(true, Ordering::AcqRel);
+}
+
 macro_rules! opaque {
     ($($name:ident),*) => {
         $(
@@ -261,7 +267,7 @@ struct Choice {
     frame_rates: Option<[i32; 2]>,
 }
 
-fn choose_camera(manager: &Manager) -> Option<Choice> {
+fn choose_camera(manager: &Manager, away: bool) -> Option<Choice> {
     let mut list = ptr::null_mut();
     let status = unsafe { ACameraManager_getCameraIdList(manager.0, &mut list) };
     if status != CAMERA_OK || list.is_null() {
@@ -282,14 +288,16 @@ fn choose_camera(manager: &Manager) -> Option<Choice> {
             let configurations = about.values::<i32>(SCALER_AVAILABLE_STREAM_CONFIGURATIONS);
             let turn = about.values::<i32>(SENSOR_ORIENTATION).first().copied();
             let rates = about.values::<i32>(CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
-            let preference = match facing {
-                FACES_USER => 0,
-                FACES_AWAY => 2,
-                _ => 1,
+            let preference = if (facing == FACES_AWAY) == away {
+                0
+            } else if facing == FACES_USER || facing == FACES_AWAY {
+                2
+            } else {
+                1
             };
             let choice = Choice {
                 id,
-                faces_user: facing != FACES_AWAY,
+                faces_user: facing == FACES_USER,
                 sensor_turn: turn.unwrap_or(0).rem_euclid(360) as u16,
                 size: choose_size(&configurations, YUV_420_888),
                 frame_rates: choose_frame_rates(&rates),
@@ -316,12 +324,12 @@ struct PhoneCamera {
 }
 
 impl PhoneCamera {
-    fn open() -> Option<Self> {
+    fn open(away: bool) -> Option<Self> {
         let manager = Manager(unsafe { ACameraManager_create() });
         if manager.0.is_null() {
             return None;
         }
-        let choice = choose_camera(&manager)?;
+        let choice = choose_camera(&manager, away)?;
         let wake = Arc::new(Wake::default());
         let mut reader = ImageReader::new(
             choice.size.0,
@@ -485,9 +493,13 @@ pub(crate) fn run(
     stop: &AtomicBool,
 ) {
     while !stop.load(Ordering::Relaxed) {
-        if let Some(camera) = PhoneCamera::open() {
-            film(&camera, latest, wanted, active, stop);
+        let away = AWAY.load(Ordering::Acquire);
+        if let Some(camera) = PhoneCamera::open(away) {
+            film(&camera, latest, wanted, active, stop, away);
             active.store(false, Ordering::Relaxed);
+        }
+        if AWAY.load(Ordering::Acquire) != away {
+            continue;
         }
         sleep_interruptible(REOPEN_AFTER, stop);
     }
@@ -499,12 +511,16 @@ fn film(
     wanted: &Mutex<(usize, usize, u8)>,
     active: &AtomicBool,
     stop: &AtomicBool,
+    away: bool,
 ) {
     let mut last_news = Instant::now();
     let mut pacer = crate::PicturePacer::new();
     let mut turn = screen_turn();
     let mut turn_read = Instant::now();
-    while !stop.load(Ordering::Relaxed) && last_news.elapsed() < SILENCE_LIMIT {
+    while !stop.load(Ordering::Relaxed)
+        && AWAY.load(Ordering::Acquire) == away
+        && last_news.elapsed() < SILENCE_LIMIT
+    {
         let news = camera.wake.wait(Duration::from_millis(40));
         if news.lost {
             return;

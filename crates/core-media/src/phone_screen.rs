@@ -82,7 +82,10 @@ pub(crate) fn start(
 }
 
 pub fn push_frame(rgba: &[u8], width: usize, height: usize) {
-    if width < 2 || height < 2 || rgba.len() < width * height * 4 {
+    let Some(expected) = width.checked_mul(height).and_then(|n| n.checked_mul(4)) else {
+        return;
+    };
+    if width < 2 || height < 2 || rgba.len() < expected {
         return;
     }
     let Ok(mut guard) = ACTIVE.lock() else {

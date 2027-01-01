@@ -455,6 +455,9 @@ fn forward_join(
             }
             return true;
         }
+        if pending.joiner_addr != src {
+            return true;
+        }
         prev_broker = Some(pending.broker_addr);
     }
     let Some(broker_addr) =

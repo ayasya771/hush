@@ -10,6 +10,7 @@ use core_crypto::pq_mlkem1024::{EntropySource, OsEntropy, shake256_fill};
 use core_crypto::{
     CryptoError, EpochMediaCipher, MediaV3Header, SessionKey, derive_security_code_from_material,
 };
+use std::collections::HashSet;
 use mls_rs::client_builder::{BaseConfig, WithCryptoProvider, WithIdentityProvider};
 use mls_rs::error::MlsError;
 use mls_rs::group::{CommitEffect, ReceivedMessage};
@@ -398,8 +399,12 @@ impl MeetingGroup {
         let mut ctx = [0u8; 12];
         ctx[..8].copy_from_slice(&group.current_epoch().to_be_bytes());
         let mut keys = Vec::with_capacity(group.roster().member_identities_iter().count());
+        let mut seen_sender_ids = HashSet::new();
         for member in group.roster().members_iter() {
             let sender_id = sender_id_of(&member.signing_identity)?;
+            if !seen_sender_ids.insert(sender_id) {
+                return Err(GroupCryptoError::Identity);
+            }
             ctx[8..12].copy_from_slice(&member.index.to_be_bytes());
             keys.push((
                 sender_id,
@@ -474,6 +479,17 @@ impl MeetingGroup {
         key_package_bytes: &[u8],
     ) -> Result<(Vec<u8>, Vec<u8>), GroupCryptoError> {
         let kp = MlsMessage::from_bytes(key_package_bytes)?;
+        if let Some(key_package) = kp.as_key_package() {
+            let sender_id = sender_id_of(key_package.signing_identity())?;
+            if self
+                .group
+                .roster()
+                .member_identities_iter()
+                .any(|identity| sender_id_of(identity).ok() == Some(sender_id))
+            {
+                return Err(GroupCryptoError::Identity);
+            }
+        }
         let commit = self.group.commit_builder().add_member(kp)?.build()?;
         self.group.apply_pending_commit()?;
         self.rotate_media()?;

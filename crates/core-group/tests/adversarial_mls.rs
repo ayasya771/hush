@@ -85,6 +85,19 @@ fn hostile_and_mutated_mls_and_v3_frames_never_panic_or_corrupt_state() {
 }
 
 #[test]
+fn a_duplicate_sender_id_key_package_is_refused() {
+    let mut alice = MeetingPeer::new(ALICE_ID)
+        .unwrap()
+        .create_meeting()
+        .unwrap();
+    let bob = MeetingPeer::new(BOB_ID).unwrap();
+    let impostor = MeetingPeer::new(BOB_ID).unwrap();
+    alice.add_member(&bob.key_package_bytes().unwrap()).unwrap();
+    assert!(alice.add_member(&impostor.key_package_bytes().unwrap()).is_err());
+    assert_eq!(alice.member_count(), 2);
+}
+
+#[test]
 fn pake_payload_aead_enforces_key_slot_sender_direction_and_integrity() {
     let key = SessionKey::from_bytes([0x33; 32]);
     let other_key = SessionKey::from_bytes([0x44; 32]);

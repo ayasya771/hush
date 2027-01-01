@@ -891,6 +891,7 @@ enum CallCommand {
     Rename(String),
     Microphone { muted: bool },
     Camera { on: bool },
+    SwitchCamera,
     ShareScreen { target: CaptureTarget, sound: bool },
     StopSharing,
 }
@@ -3009,6 +3010,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
         });
     }
 
+    ui.on_switch_camera(|| tell_call(CallCommand::SwitchCamera));
+
     {
         let ui_weak = ui.as_weak();
         let flags = flags.clone();
@@ -3340,6 +3343,11 @@ fn obey(
             send_peer_meta_now(rt, on, sharing, muted, &profile.device_key, &profile.name);
             rt.meta_burst_remaining = 3;
             rt.last_meta_burst = now;
+        }
+        CallCommand::SwitchCamera => {
+            if let Some(ref cam) = rt.camera {
+                cam.switch_camera();
+            }
         }
         CallCommand::ShareScreen { target, sound } => {
             start_screen_share(rt, target, sound, cam_on, muted, now);

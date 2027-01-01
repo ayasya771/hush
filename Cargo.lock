@@ -227,7 +227,7 @@ checksum = "fb5dfbc6d8d2675589ccbe4d0fd61df2419075625f8c1a62325e718e2b0049f9"
 
 [[package]]
 name = "app-client"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "arboard",
  "core-crypto",
@@ -245,7 +245,7 @@ dependencies = [
 
 [[package]]
 name = "app-client-android"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "android-activity 0.6.1",
  "app-client",
@@ -1048,7 +1048,7 @@ checksum = "9885fa71e26b8ab7855e2ec7cae6e9b380edff76cd052e07c683a0319d51b3a2"
 
 [[package]]
 name = "core-crypto"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "chacha20poly1305 0.10.1",
  "getrandom 0.3.4",
@@ -1067,7 +1067,7 @@ dependencies = [
 
 [[package]]
 name = "core-dsp"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "nnnoiseless",
  "ringbuf",
@@ -1116,7 +1116,7 @@ dependencies = [
 
 [[package]]
 name = "core-group"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "core-crypto",
  "mls-rs",
@@ -1130,7 +1130,7 @@ dependencies = [
 
 [[package]]
 name = "core-media"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "cameras",
  "core-crypto",
@@ -1159,7 +1159,7 @@ dependencies = [
 
 [[package]]
 name = "core-net"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "chacha20poly1305 0.10.1",
  "core-crypto",
@@ -1175,7 +1175,7 @@ dependencies = [
 
 [[package]]
 name = "core-relay"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "core-crypto",
  "core-group",

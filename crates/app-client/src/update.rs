@@ -167,7 +167,9 @@ fn curl(args: &[&str]) -> std::process::Command {
 
 #[cfg(target_os = "windows")]
 fn windows_fetch(url: &str) -> Option<String> {
-    let output = curl(&["-sSL", "--max-time", "25", url]).output().ok()?;
+    let output = curl(&["-sSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "25", url])
+        .output()
+        .ok()?;
     if !output.status.success() {
         return None;
     }
@@ -178,6 +180,10 @@ fn windows_fetch(url: &str) -> Option<String> {
 fn windows_download(url: &str, dest: &Path) -> bool {
     curl(&[
         "-fsSL",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
         "--max-time",
         "1800",
         "-o",
@@ -190,11 +196,7 @@ fn windows_download(url: &str, dest: &Path) -> bool {
 
 #[cfg(target_os = "windows")]
 fn windows_install(dest: &Path) -> bool {
-    std::process::Command::new("cmd")
-        .raw_arg(format!(
-            "/C ping -n 4 127.0.0.1 >nul & start \"\" \"{}\"",
-            dest.display()
-        ))
+    std::process::Command::new(dest)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .is_ok()

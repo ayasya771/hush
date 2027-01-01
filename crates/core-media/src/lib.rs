@@ -1352,6 +1352,11 @@ impl CameraCapture {
         }
     }
 
+    pub fn switch_camera(&self) {
+        #[cfg(target_os = "android")]
+        phone_camera::request_switch();
+    }
+
     pub fn is_hardware_active(&self) -> bool {
         self.hardware_active.load(Ordering::Relaxed)
     }
