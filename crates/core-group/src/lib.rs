@@ -10,7 +10,6 @@ use core_crypto::pq_mlkem1024::{EntropySource, OsEntropy, shake256_fill};
 use core_crypto::{
     CryptoError, EpochMediaCipher, MediaV3Header, SessionKey, derive_security_code_from_material,
 };
-use std::collections::HashSet;
 use mls_rs::client_builder::{BaseConfig, WithCryptoProvider, WithIdentityProvider};
 use mls_rs::error::MlsError;
 use mls_rs::group::{CommitEffect, ReceivedMessage};
@@ -26,6 +25,7 @@ use mls_rs_crypto_rustcrypto::aead::Aead;
 use mls_rs_crypto_rustcrypto::kdf::Kdf;
 use mls_rs_crypto_rustcrypto::{RustCryptoCipherSuite, RustCryptoError};
 use mls_rs_crypto_traits::{KemResult, KemType};
+use std::collections::HashSet;
 use thiserror::Error;
 use zeroize::{Zeroize, Zeroizing};
 

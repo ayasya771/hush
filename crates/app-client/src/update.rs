@@ -167,9 +167,18 @@ fn curl(args: &[&str]) -> std::process::Command {
 
 #[cfg(target_os = "windows")]
 fn windows_fetch(url: &str) -> Option<String> {
-    let output = curl(&["-sSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "25", url])
-        .output()
-        .ok()?;
+    let output = curl(&[
+        "-sSL",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--max-time",
+        "25",
+        url,
+    ])
+    .output()
+    .ok()?;
     if !output.status.success() {
         return None;
     }

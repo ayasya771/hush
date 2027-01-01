@@ -21,6 +21,7 @@ export ANDROID_D8_JAR="${ANDROID_D8_JAR:-$ANDROID_HOME/build-tools/$ANDROID_BUIL
 
 printf 'sdk.dir=%s\n' "${ANDROID_HOME//\\//}" > android/local.properties
 
+rm -f android/app/build/outputs/apk/release/app-release*.apk
 ( cd android && ./gradlew --no-daemon assembleRelease )
 
 mkdir -p dist/android

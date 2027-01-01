@@ -875,7 +875,10 @@ mod tests {
             u: Vec::new(),
             v: Vec::new(),
         };
-        assert!(matches!(frame.validate(), Err(DspError::InvalidYuvDimensions)));
+        assert!(matches!(
+            frame.validate(),
+            Err(DspError::InvalidYuvDimensions)
+        ));
         assert!(
             enhancer
                 .process_in_place(&mut frame, 0, ThermalTier::Nominal)

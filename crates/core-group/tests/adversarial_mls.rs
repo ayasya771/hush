@@ -93,7 +93,11 @@ fn a_duplicate_sender_id_key_package_is_refused() {
     let bob = MeetingPeer::new(BOB_ID).unwrap();
     let impostor = MeetingPeer::new(BOB_ID).unwrap();
     alice.add_member(&bob.key_package_bytes().unwrap()).unwrap();
-    assert!(alice.add_member(&impostor.key_package_bytes().unwrap()).is_err());
+    assert!(
+        alice
+            .add_member(&impostor.key_package_bytes().unwrap())
+            .is_err()
+    );
     assert_eq!(alice.member_count(), 2);
 }
 

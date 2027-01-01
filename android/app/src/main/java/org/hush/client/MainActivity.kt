@@ -326,6 +326,7 @@ class MainActivity : NativeActivity() {
 
     fun startScreenShare(maxWidth: Int, maxHeight: Int) {
         shareCancelled = false
+        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         requestedMaxLong = maxOf(maxWidth, maxHeight).coerceAtLeast(320)
         ScreenShareService.stop(this)
         val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
@@ -335,6 +336,7 @@ class MainActivity : NativeActivity() {
 
     fun stopScreenShare() {
         shareCancelled = true
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         ScreenShareService.stop(this)
     }
 
@@ -345,6 +347,7 @@ class MainActivity : NativeActivity() {
         if (requestCode != SCREEN_SHARE_REQUEST_CODE) return
         if (shareCancelled || resultCode != Activity.RESULT_OK || data == null) {
             shareCancelled = false
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
             ScreenShareNative.nativeScreenShareStopped()
             return
         }
