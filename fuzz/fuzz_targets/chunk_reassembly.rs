@@ -16,7 +16,7 @@ enum Step {
         slot: u8,
         kind: u8,
         message_id: u8,
-        len: u16,
+        len: u32,
         fill: u8,
         deliver: u8,
     },
@@ -50,7 +50,7 @@ fuzz_target!(|steps: Vec<Step>| {
                 fill,
                 deliver,
             } => {
-                let total = 1 + usize::from(len) % MAX_MESSAGE_BYTES;
+                let total = 1 + len as usize % MAX_MESSAGE_BYTES;
                 let message = vec![fill; total];
                 let route = Route {
                     slot_id: [slot; 8],
@@ -83,7 +83,7 @@ fuzz_target!(|steps: Vec<Step>| {
                 bytes,
             } => {
                 if let Ok(chunk) = Chunk::decode(&bytes) {
-                    let total = usize::from(chunk.total_len);
+                    let total = chunk.message_len();
                     if let Some(done) = reassembler.accept(source(from), chunk, now) {
                         assert_eq!(done.len(), total);
                     }

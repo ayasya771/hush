@@ -116,6 +116,10 @@ impl HushMeeting {
         Ok(self.require_group_mut()?.add_member(key_package)?)
     }
 
+    pub fn commit_epoch(commit: &[u8]) -> Option<u64> {
+        MeetingGroup::commit_epoch(commit)
+    }
+
     pub fn process_commit(&mut self, commit: &[u8]) -> Result<bool, HushMeetingError> {
         Ok(self.require_group_mut()?.process_commit(commit)?)
     }

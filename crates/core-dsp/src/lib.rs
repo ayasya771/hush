@@ -562,6 +562,15 @@ impl AudioCodecProfile {
             label,
         }
     }
+
+    pub fn lean(mut self) -> Self {
+        self.bitrate_bps = self.bitrate_bps.min(24_000);
+        self.frames_per_packet = self.frames_per_packet.max(2);
+        self.frame_ms = self.frame_ms.max(40);
+        self.red_frames = self.red_frames.min(1);
+        self.dtx = true;
+        self
+    }
 }
 
 #[derive(Clone)]

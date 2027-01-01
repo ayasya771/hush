@@ -40,6 +40,7 @@ pub(crate) struct PersonView {
 
 #[derive(Clone, Default, PartialEq, Debug)]
 pub(crate) struct CallView {
+    pub hosting: bool,
     pub people: Vec<PersonView>,
     pub me: PersonView,
     pub on_stage: u16,
@@ -53,7 +54,7 @@ enum Presenter {
 
 impl CallView {
     fn presenter(&self) -> Option<Presenter> {
-        if self.me.screen_on {
+        if self.me.screen_on && !cfg!(target_os = "android") {
             return Some(Presenter::Me);
         }
         self.people
@@ -261,6 +262,7 @@ impl CallScreen {
         pictures: HashMap<Picture, SharedPixelBuffer<Rgba8Pixel>>,
     ) {
         if let Some(view) = view {
+            ui.set_hosting(view.hosting);
             let presenter = view.presenter();
             if presenter != self.view.presenter() {
                 ui.set_screen_zoom(1.0);
@@ -572,6 +574,7 @@ mod tests {
     #[test]
     fn a_picture_is_shown_only_while_its_camera_is_on() {
         let mut view = CallView {
+            hosting: false,
             people: vec![person(7), person(9)],
             ..CallView::default()
         };
@@ -591,6 +594,7 @@ mod tests {
     #[test]
     fn my_own_screen_comes_before_someone_elses() {
         let mut view = CallView {
+            hosting: false,
             people: vec![person(7), person(9)],
             ..CallView::default()
         };

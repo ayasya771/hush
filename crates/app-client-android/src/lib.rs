@@ -4,7 +4,7 @@ mod android {
     use android_activity::AndroidApp;
     use jni::jni_sig;
     use jni::jni_str;
-    use jni::objects::{JByteArray, JObject, JString};
+    use jni::objects::{JByteBuffer, JObject, JString};
     use jni::refs::Global;
     use jni::{Env, EnvUnowned};
     use std::path::Path;
@@ -21,10 +21,12 @@ mod android {
         }
         app_client::set_media_permission_request(request_media_permissions);
         app_client::set_clipboard_writer(write_clipboard);
+        app_client::set_clipboard_reader(read_clipboard);
         app_client::set_clipboard_clearer(clear_clipboard);
         app_client::set_call_listener(call_changed);
         app_client::set_screen_turn_source(screen_turn);
-        app_client::set_android_screen_capture(start_screen_share, stop_screen_share);
+        app_client::set_screen_asker(ask_for_screen);
+        app_client::phone_screen::set_closer(close_screen);
         app_client::share::set_sharer(android_share);
         app_client::protection::set_protector(android_protection);
         app_client::set_android_update(android_fetch, android_download, install_apk);
@@ -141,6 +143,36 @@ mod android {
         });
     }
 
+    fn ask_for_screen() {
+        with_activity(|env, activity| {
+            env.call_method(activity, jni_str!("askForScreen"), jni_sig!("()V"), &[])?;
+            Ok(())
+        });
+    }
+
+    fn close_screen() {
+        with_activity(|env, activity| {
+            env.call_method(activity, jni_str!("closeScreen"), jni_sig!("()V"), &[])?;
+            Ok(())
+        });
+    }
+
+    pub fn screen_from_jni<'local>(
+        mut env: EnvUnowned<'local>,
+        pixels: JByteBuffer<'local>,
+        [width, height, stride]: [i32; 3],
+    ) {
+        env.with_env(|env| -> jni::errors::Result<()> {
+            let start = env.get_direct_buffer_address(&pixels)?;
+            let len = env.get_direct_buffer_capacity(&pixels)?;
+            let pixels = unsafe { std::slice::from_raw_parts(start, len) };
+            let [width, height, stride] = [width, height, stride].map(|side| side.max(0) as usize);
+            app_client::phone_screen::offer(pixels, width, height, stride);
+            Ok(())
+        })
+        .resolve::<jni::errors::LogErrorAndDefault>();
+    }
+
     fn call_changed(in_call: bool) {
         with_activity(move |env, activity| {
             env.call_method(
@@ -149,25 +181,6 @@ mod android {
                 jni_sig!("(Z)V"),
                 &[in_call.into()],
             )?;
-            Ok(())
-        });
-    }
-
-    fn start_screen_share(width: u16, height: u16) {
-        with_activity(move |env, activity| {
-            env.call_method(
-                activity,
-                jni_str!("startScreenShare"),
-                jni_sig!("(II)V"),
-                &[i32::from(width).into(), i32::from(height).into()],
-            )?;
-            Ok(())
-        });
-    }
-
-    fn stop_screen_share() {
-        with_activity(|env, activity| {
-            env.call_method(activity, jni_str!("stopScreenShare"), jni_sig!("()V"), &[])?;
             Ok(())
         });
     }
@@ -194,6 +207,24 @@ mod android {
                 .i()
         });
         quarters.unwrap_or(0).rem_euclid(4) as u16 * 90
+    }
+
+    fn read_clipboard() -> Option<String> {
+        with_worker_activity(|env, activity| {
+            let text = env
+                .call_method(
+                    activity,
+                    jni_str!("clipboardText"),
+                    jni_sig!("()Ljava/lang/String;"),
+                    &[],
+                )?
+                .l()?;
+            if text.is_null() {
+                return Ok(None);
+            }
+            Ok(Some(env.cast_local::<JString>(text)?.try_to_string(env)?))
+        })
+        .flatten()
     }
 
     fn write_clipboard(text: &str) {
@@ -396,23 +427,6 @@ mod android {
         })
         .resolve::<jni::errors::LogErrorAndDefault>()
     }
-
-    pub fn screen_frame_from_jni<'local>(
-        mut env: EnvUnowned<'local>,
-        rgba: JByteArray<'local>,
-        width: jni::sys::jint,
-        height: jni::sys::jint,
-    ) {
-        let _ = env
-            .with_env(|env| -> jni::errors::Result<()> {
-                if width > 0 && height > 0 {
-                    let bytes = env.convert_byte_array(&rgba)?;
-                    app_client::push_android_screen_frame(&bytes, width as usize, height as usize);
-                }
-                Ok(())
-            })
-            .resolve::<jni::errors::LogErrorAndDefault>();
-    }
 }
 
 #[unsafe(no_mangle)]
@@ -442,33 +456,29 @@ pub extern "system" fn Java_org_hush_client_MainActivity_installApk<'local>(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_org_hush_client_ScreenShareNative_nativeScreenMetrics(
+pub extern "system" fn Java_org_hush_client_ScreenService_screenOpened(
     _env: *mut std::ffi::c_void,
-    _obj: *mut std::ffi::c_void,
-    width: jni::sys::jint,
-    height: jni::sys::jint,
+    _service: *mut std::ffi::c_void,
 ) {
-    app_client::set_android_screen_size(
-        width.clamp(0, i32::from(u16::MAX)) as u16,
-        height.clamp(0, i32::from(u16::MAX)) as u16,
-    );
+    app_client::phone_screen::opened();
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_org_hush_client_ScreenShareNative_nativeScreenFrame<'local>(
+pub extern "system" fn Java_org_hush_client_ScreenService_screenClosed(
+    _env: *mut std::ffi::c_void,
+    _service: *mut std::ffi::c_void,
+) {
+    app_client::phone_screen::closed();
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_hush_client_ScreenService_screenPicture<'local>(
     env: jni::EnvUnowned<'local>,
-    _obj: jni::objects::JObject<'local>,
-    rgba: jni::objects::JByteArray<'local>,
+    _service: jni::objects::JObject<'local>,
+    pixels: jni::objects::JByteBuffer<'local>,
     width: jni::sys::jint,
     height: jni::sys::jint,
+    stride: jni::sys::jint,
 ) {
-    android::screen_frame_from_jni(env, rgba, width, height);
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_org_hush_client_ScreenShareNative_nativeScreenShareStopped(
-    _env: *mut std::ffi::c_void,
-    _obj: *mut std::ffi::c_void,
-) {
-    app_client::stop_android_screen_capture();
+    android::screen_from_jni(env, pixels, [width, height, stride]);
 }

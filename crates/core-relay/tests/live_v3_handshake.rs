@@ -80,6 +80,7 @@ impl Relay {
             socket,
             relay: self.addr,
             link: RefCell::new(RelayLink::new(self.addr, 0x7000)),
+            together: std::cell::RefCell::default(),
         }
     }
 
@@ -110,6 +111,7 @@ struct Peer {
     socket: UdpSocket,
     relay: SocketAddr,
     link: RefCell<RelayLink>,
+    together: std::cell::RefCell<core_net::chunk::Reassembler>,
 }
 
 impl Peer {
@@ -144,7 +146,15 @@ impl Peer {
                 .set_read_timeout(Some(left))
                 .expect("read timeout");
             match self.socket.recv_from(&mut buf) {
-                Ok((len, from)) if from == self.relay => return Some(buf[..len].to_vec()),
+                Ok((len, from)) if from == self.relay => {
+                    let Ok(chunk) = core_net::chunk::Chunk::decode(&buf[..len]) else {
+                        return Some(buf[..len].to_vec());
+                    };
+                    let mut together = self.together.borrow_mut();
+                    if let Some(whole) = together.accept(from, chunk, Instant::now()) {
+                        return Some(whole);
+                    }
+                }
                 Ok(_) => {}
                 Err(_) => return None,
             }

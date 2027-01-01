@@ -1,7 +1,7 @@
 use crate::upright::{
     Plane, SensorPicture, choose_frame_rates, choose_size, turn_for_upright, upright_yuv_i420,
 };
-use crate::{screen_turn, sleep_interruptible};
+use crate::{screen_turn, sleep_interruptible, wants_back_camera};
 use core_dsp::YuvI420Frame;
 use ndk::media::image_reader::{AcquireResult, Image, ImageFormat, ImageReader};
 use ndk::native_window::NativeWindow;
@@ -28,12 +28,6 @@ const SENSOR_ORIENTATION: u32 = (14 << 16) + 14;
 
 const FACES_USER: u8 = 0;
 const FACES_AWAY: u8 = 1;
-
-static AWAY: AtomicBool = AtomicBool::new(false);
-
-pub(crate) fn request_switch() {
-    AWAY.fetch_xor(true, Ordering::AcqRel);
-}
 
 macro_rules! opaque {
     ($($name:ident),*) => {
@@ -267,33 +261,49 @@ struct Choice {
     frame_rates: Option<[i32; 2]>,
 }
 
-fn choose_camera(manager: &Manager, away: bool) -> Option<Choice> {
+fn camera_ids(manager: &Manager) -> Vec<CString> {
     let mut list = ptr::null_mut();
     let status = unsafe { ACameraManager_getCameraIdList(manager.0, &mut list) };
     if status != CAMERA_OK || list.is_null() {
-        return None;
+        return Vec::new();
     }
-    let ids: Vec<CString> = unsafe {
+    unsafe {
         let count = (*list).count.max(0) as usize;
         let ids = (0..count)
             .map(|i| CStr::from_ptr(*(*list).ids.add(i)).to_owned())
             .collect();
         ACameraManager_deleteCameraIdList(list);
         ids
-    };
-    ids.into_iter()
+    }
+}
+
+pub(crate) fn has_both_sides() -> bool {
+    let manager = Manager(unsafe { ACameraManager_create() });
+    if manager.0.is_null() {
+        return false;
+    }
+    let ids = camera_ids(&manager);
+    let sides: Vec<u8> = ids
+        .iter()
+        .filter_map(|id| Characteristics::read(&manager, id))
+        .filter_map(|about| about.values::<u8>(LENS_FACING).first().copied())
+        .collect();
+    sides.contains(&FACES_USER) && sides.contains(&FACES_AWAY)
+}
+
+fn choose_camera(manager: &Manager, wants_back: bool) -> Option<Choice> {
+    camera_ids(manager)
+        .into_iter()
         .filter_map(|id| {
             let about = Characteristics::read(manager, &id)?;
             let facing = about.values::<u8>(LENS_FACING).first().copied()?;
             let configurations = about.values::<i32>(SCALER_AVAILABLE_STREAM_CONFIGURATIONS);
             let turn = about.values::<i32>(SENSOR_ORIENTATION).first().copied();
             let rates = about.values::<i32>(CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
-            let preference = if (facing == FACES_AWAY) == away {
-                0
-            } else if facing == FACES_USER || facing == FACES_AWAY {
-                2
-            } else {
-                1
+            let preference = match (facing, wants_back) {
+                (FACES_USER, false) | (FACES_AWAY, true) => 0,
+                (FACES_USER | FACES_AWAY, _) => 2,
+                _ => 1,
             };
             let choice = Choice {
                 id,
@@ -324,12 +334,12 @@ struct PhoneCamera {
 }
 
 impl PhoneCamera {
-    fn open(away: bool) -> Option<Self> {
+    fn open(wants_back: bool) -> Option<Self> {
         let manager = Manager(unsafe { ACameraManager_create() });
         if manager.0.is_null() {
             return None;
         }
-        let choice = choose_camera(&manager, away)?;
+        let choice = choose_camera(&manager, wants_back)?;
         let wake = Arc::new(Wake::default());
         let mut reader = ImageReader::new(
             choice.size.0,
@@ -493,15 +503,16 @@ pub(crate) fn run(
     stop: &AtomicBool,
 ) {
     while !stop.load(Ordering::Relaxed) {
-        let away = AWAY.load(Ordering::Acquire);
-        if let Some(camera) = PhoneCamera::open(away) {
-            film(&camera, latest, wanted, active, stop, away);
+        let wants_back = wants_back_camera();
+        if let Some(camera) = PhoneCamera::open(wants_back) {
+            film(&camera, latest, wanted, active, || {
+                stop.load(Ordering::Relaxed) || wants_back_camera() != wants_back
+            });
             active.store(false, Ordering::Relaxed);
         }
-        if AWAY.load(Ordering::Acquire) != away {
-            continue;
+        if wants_back_camera() == wants_back {
+            sleep_interruptible(REOPEN_AFTER, stop);
         }
-        sleep_interruptible(REOPEN_AFTER, stop);
     }
 }
 
@@ -510,17 +521,13 @@ fn film(
     latest: &Mutex<Option<YuvI420Frame>>,
     wanted: &Mutex<(usize, usize, u8)>,
     active: &AtomicBool,
-    stop: &AtomicBool,
-    away: bool,
+    is_done: impl Fn() -> bool,
 ) {
     let mut last_news = Instant::now();
     let mut pacer = crate::PicturePacer::new();
     let mut turn = screen_turn();
     let mut turn_read = Instant::now();
-    while !stop.load(Ordering::Relaxed)
-        && AWAY.load(Ordering::Acquire) == away
-        && last_news.elapsed() < SILENCE_LIMIT
-    {
+    while !is_done() && last_news.elapsed() < SILENCE_LIMIT {
         let news = camera.wake.wait(Duration::from_millis(40));
         if news.lost {
             return;

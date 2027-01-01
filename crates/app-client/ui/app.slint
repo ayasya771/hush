@@ -241,6 +241,45 @@ component CodeBox inherits Rectangle {
     }
 }
 
+component PanelButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    callback clicked();
+
+    height: 38px;
+    border-radius: 9px;
+    background: root.primary
+        ? (hit.has-hover ? Theme.btn-primary-hover : Theme.btn-primary-bg)
+        : (hit.has-hover ? Theme.pill-btn-hover : Theme.input-bg);
+    border-width: root.primary ? 0px : 1px;
+    border-color: Theme.input-border;
+
+    animate background { duration: 120ms; easing: ease-out; }
+
+    Text {
+        width: 100%;
+        height: 100%;
+        text: root.label;
+        color: root.primary ? Theme.btn-primary-fg : Theme.text-primary;
+        font-size: 13px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    hit := TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.clicked(); }
+    }
+}
+
+component PanelNote inherits Text {
+    color: Theme.text-secondary;
+    font-size: 12px;
+    wrap: word-wrap;
+}
+
 component CodePinInput inherits Rectangle {
     in-out property <string> text;
     in property <string> c0: "";
@@ -937,9 +976,22 @@ export component AppWindow inherits Window {
     in property <string> security-code-line-2: "";
     in-out property <bool> security-modal-open: false;
     in property <string> status-banner: "";
+    in property <bool> hosting: false;
+    in property <bool> sends-text: false;
+    in-out property <bool> invite-open: false;
+    in-out property <int> invite-state: 0;
+    in-out property <string> invite-text: "";
+    in-out property <string> invite-note: "";
+    in-out property <string> invite-left: "";
+    in-out property <string> reply-note: "";
+    in-out property <bool> invite-copied: false;
+    in-out property <int> far-state: 0;
+    in-out property <string> far-reply: "";
+    in-out property <bool> far-reply-copied: false;
     in property <bool> status-is-error: false;
     in property <bool> mic-muted: false;
     in property <bool> camera-enabled: false;
+    in property <bool> can-switch-camera: false;
     in property <bool> screen-sharing: false;
     in property <bool> local-speaking: false;
     property <bool> mic-live: root.local-speaking && !root.mic-muted;
@@ -977,6 +1029,12 @@ export component AppWindow inherits Window {
     callback join-pin-edited(string);
     callback copy-active-code();
     callback confirm-security-match();
+    callback invite(bool);
+    callback hand-out-invitation();
+    callback paste-reply();
+    callback paste-invitation();
+    callback join-far(bool);
+    callback hand-out-reply();
     callback share-active-code();
     callback cycle-view-mode();
     callback pin-participant(int);
@@ -1217,8 +1275,65 @@ export component AppWindow inherits Window {
                         }
                     }
 
+                    if root.far-state == 0 && root.far-reply == "" : Rectangle {
+                        height: 18px;
+
+                        paste-text := Text {
+                            width: 100%;
+                            height: 100%;
+                            text: "Got an invitation? Paste it here";
+                            color: paste-hit.has-hover ? Theme.text-primary : Theme.text-secondary;
+                            font-size: 12.5px;
+                            font-weight: 500;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        paste-hit := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            mouse-cursor: pointer;
+                            clicked => { root.paste-invitation(); }
+                        }
+                    }
+
+                    if root.far-state == 1 : VerticalLayout {
+                        spacing: 10px;
+
+                        PanelNote {
+                            text: "A few strangers' computers on the BitTorrent network help your device find the host. They see your internet address, but nothing of the call.";
+                            horizontal-alignment: center;
+                        }
+
+                        PanelButton {
+                            label: "Join";
+                            primary: true;
+                            clicked => { root.join-far(true); }
+                        }
+
+                        PanelButton {
+                            label: "Join without strangers";
+                            clicked => { root.join-far(false); }
+                        }
+                    }
+
+                    if root.far-reply != "" : VerticalLayout {
+                        spacing: 10px;
+
+                        PanelNote {
+                            text: "Taking long? Send this reply to your host in your chat.";
+                            horizontal-alignment: center;
+                        }
+
+                        PanelButton {
+                            label: root.far-reply-copied ? "Copied" : root.sends-text ? "Send reply" : "Copy reply";
+                            clicked => { root.hand-out-reply(); }
+                        }
+                    }
+
                     if root.status-banner != "" : Text {
                         width: 100%;
+                        wrap: word-wrap;
                         text: root.status-banner;
                         color: root.status-is-error ? Theme.danger : Theme.text-secondary;
                         font-size: 12.5px;
@@ -1245,6 +1360,8 @@ export component AppWindow inherits Window {
         height: 100%;
         background: Theme.scrim;
 
+        TouchArea { }
+
         license-card := Rectangle {
             width: min(680px, parent.width - 32px);
             height: min(520px, parent.height - 32px);
@@ -1255,10 +1372,13 @@ export component AppWindow inherits Window {
             border-width: 1px;
             border-color: Theme.card-border;
 
-            property <bool> at-end: license-scroll.visible-height > 0px && license-scroll.content-height > 0px
+            property <length> scrolled-width;
+            property <bool> fits: license-scroll.content-height > 0px
+                && license-scroll.content-height <= license-scroll.visible-height;
+            property <bool> at-end: license-scroll.visible-width == self.scrolled-width
                 && license-scroll.visible-height - license-scroll.content-y >= license-scroll.content-height - 4px;
             property <bool> seen-end: false;
-            property <bool> can-accept: self.seen-end || self.at-end;
+            property <bool> can-accept: self.seen-end || self.fits;
             changed at-end => { if (self.at-end) { self.seen-end = true; } }
 
             VerticalLayout {
@@ -1275,12 +1395,14 @@ export component AppWindow inherits Window {
 
                 license-scroll := ScrollView {
                     vertical-stretch: 1;
+                    scrolled => { license-card.scrolled-width = self.visible-width; }
+                    changed visible-width => { if (!license-card.seen-end) { self.content-y = 0px; } }
 
                     VerticalLayout {
                         spacing: 2px;
 
                         StyledText {
-                            width: license-scroll.visible-width - 4px;
+                            width: license-scroll.visible-width - 12px;
                             text: root.license-text;
                             default-font-size: 11.5px;
                             default-color: Theme.text-primary;
@@ -1686,6 +1808,43 @@ export component AppWindow inherits Window {
                             clicked => { root.share-active-code(); }
                         }
                     }
+
+                    if root.hosting : Rectangle {
+                        width: 24px;
+                        height: 24px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 6px;
+                        background: root.invite-open || invite-touch.has-hover ? Theme.pill-btn-hover : transparent;
+                        accessible-role: button;
+                        accessible-label: "Invite someone far away";
+
+                        animate background { duration: 100ms; easing: ease-out; }
+
+                        Path {
+                            width: 14px;
+                            height: 14px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            stroke: Theme.text-secondary;
+                            stroke-width: 1.8px;
+                            fill: transparent;
+                            commands: "M 3 12 A 9 9 0 1 0 21 12 A 9 9 0 1 0 3 12 Z M 3 12 L 21 12 M 12 3 C 15 6 15 18 12 21 C 9 18 9 6 12 3 Z";
+                        }
+
+                        invite-touch := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            clicked => {
+                                root.security-modal-open = false;
+                                root.invite-open = !root.invite-open;
+                                if (root.invite-state == 0 && root.invite-text != "") {
+                                    root.invite-state = 2;
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1734,7 +1893,10 @@ export component AppWindow inherits Window {
                 shield-touch := TouchArea {
                     width: 100%;
                     height: 100%;
-                    clicked => { root.security-modal-open = !root.security-modal-open; }
+                    clicked => {
+                        root.invite-open = false;
+                        root.security-modal-open = !root.security-modal-open;
+                    }
                 }
             }
         }
@@ -1829,6 +1991,122 @@ export component AppWindow inherits Window {
                         root.theme-toggled(Theme.dark);
                     }
                 }
+            }
+        }
+
+        if root.invite-open && root.hosting : Rectangle {
+            x: root.pad;
+            y: root.top-safe;
+            width: min(parent.width - root.pad * 2, 310px);
+            height: invite-col.preferred-height;
+            border-radius: 14px;
+            background: Theme.card;
+            border-width: 1px;
+            border-color: Theme.card-border;
+
+            TouchArea {
+                width: 100%;
+                height: 100%;
+            }
+
+            invite-col := VerticalLayout {
+                width: parent.width;
+                padding: 16px;
+                spacing: 10px;
+                alignment: start;
+
+                HorizontalLayout {
+                    alignment: space-between;
+
+                    Text {
+                        text: "Invite someone far away";
+                        color: Theme.text-primary;
+                        font-size: 14px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle {
+                        width: 24px;
+                        height: 24px;
+                        border-radius: 6px;
+                        background: invite-cls.has-hover ? Theme.pill-btn-hover : transparent;
+
+                        animate background { duration: 100ms; easing: ease-out; }
+
+                        Path {
+                            width: 12px;
+                            height: 12px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            stroke: Theme.text-secondary;
+                            stroke-width: 2px;
+                            fill: transparent;
+                            commands: "M 6 6 L 18 18 M 18 6 L 6 18";
+                        }
+
+                        invite-cls := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            clicked => { root.invite-open = false; }
+                        }
+                    }
+                }
+
+                if root.invite-state == 0 : VerticalLayout {
+                    spacing: 10px;
+
+                    PanelNote { text: "The call runs directly between your devices."; }
+
+                    PanelButton {
+                        label: "Quick invitation";
+                        primary: true;
+                        clicked => { root.invite(true); }
+                    }
+
+                    PanelNote { text: "A few strangers' computers on the BitTorrent network help you find each other. They see your internet addresses, but nothing of the call."; }
+
+                    PanelButton {
+                        label: "Only through my chat";
+                        clicked => { root.invite(false); }
+                    }
+
+                    PanelNote { text: "No strangers. Your guest may have to send you a short reply. Works on fewer networks."; }
+                }
+
+                if root.invite-state == 1 : PanelNote { text: "Preparing your invitation..."; }
+
+                if root.invite-state == 2 : VerticalLayout {
+                    spacing: 10px;
+
+                    PanelNote { text: "Send this invitation to your guests in any chat. It works for " + root.invite-left + ". Anyone who has it can join."; }
+
+                    PanelButton {
+                        label: root.invite-copied ? "Copied" : root.sends-text ? "Send invitation" : "Copy invitation";
+                        primary: true;
+                        clicked => { root.hand-out-invitation(); }
+                    }
+
+                    PanelButton {
+                        label: "Paste a guest's reply";
+                        clicked => { root.paste-reply(); }
+                    }
+
+                    if root.reply-note != "" : PanelNote { text: root.reply-note; }
+
+                    PanelButton {
+                        label: "New invitation";
+                        clicked => {
+                            root.invite-note = "";
+                            root.reply-note = "";
+                            root.invite-state = 0;
+                        }
+                    }
+                }
+
+                if root.invite-note != "" : PanelNote { text: root.invite-note; }
             }
         }
 
@@ -2093,12 +2371,12 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                if Platform.os == OperatingSystemType.android && root.camera-enabled : Rectangle {
+                if root.can-switch-camera : Rectangle {
                     width: root.dock-btn;
                     height: root.dock-btn;
                     y: (parent.height - self.height) / 2;
                     border-radius: 11px;
-                    background: flip-touch.has-hover ? Theme.pill-btn-hover : transparent;
+                    background: switch-touch.has-hover ? Theme.pill-btn-hover : transparent;
 
                     animate background { duration: 110ms; easing: ease-out; }
 
@@ -2112,10 +2390,10 @@ export component AppWindow inherits Window {
                         stroke: Theme.text-primary;
                         stroke-width: 1.9px;
                         fill: transparent;
-                        commands: "M 4.5 9 C 6.2 5.6 10 3.9 14 5.3 M 14 5.3 L 11.7 5.9 M 14 5.3 L 13.4 3 M 19.5 15 C 17.8 18.4 14 20.1 10 18.7 M 10 18.7 L 12.3 18.1 M 10 18.7 L 10.6 21";
+                        commands: "M 3.5 11 A 8.6 8.6 0 0 1 19 6.9 L 21 9 M 21 4 L 21 9 L 16 9 M 20.5 13 A 8.6 8.6 0 0 1 5 17.1 L 3 15 M 3 20 L 3 15 L 8 15 M 14.6 12 A 2.6 2.6 0 1 0 9.4 12 A 2.6 2.6 0 1 0 14.6 12 Z";
                     }
 
-                    flip-touch := TouchArea {
+                    switch-touch := TouchArea {
                         width: 100%;
                         height: 100%;
                         clicked => { root.switch-camera(); }
@@ -2396,7 +2674,7 @@ export component AppWindow inherits Window {
                                 }
 
                                 Text {
-                                    text: root.share-picker-tab == 0 ? "Share screen audio" : "Share window audio";
+                                    text: "Share computer audio";
                                     color: Theme.text-primary;
                                     font-size: 12px;
                                     font-weight: 500;

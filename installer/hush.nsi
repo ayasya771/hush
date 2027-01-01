@@ -4,7 +4,9 @@ RequestExecutionLevel user
 !include "MUI2.nsh"
 
 !define APP_NAME "hush"
-!define APP_VERSION "1.0.0"
+!ifndef APP_VERSION
+  !error APP_VERSION is required
+!endif
 !define APP_PUBLISHER "Hush"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\hush"
 !define APP_ICON "assets\hush.ico"
@@ -40,7 +42,7 @@ OutFile "${OUTPUT_FILE}"
 InstallDir "$LOCALAPPDATA\Programs\${APP_NAME}"
 BrandingText "${APP_NAME} ${APP_VERSION}"
 
-VIProductVersion "1.0.0.0"
+VIProductVersion "${APP_VERSION}.0"
 VIAddVersionKey "ProductName" "${APP_NAME}"
 VIAddVersionKey "ProductVersion" "${APP_VERSION}"
 VIAddVersionKey "CompanyName" "${APP_PUBLISHER}"

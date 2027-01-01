@@ -1,36 +1,21 @@
 package org.hush.client
 
 import android.Manifest
-import android.app.Activity
 import android.app.Activity.ScreenCaptureCallback
 import android.app.AlertDialog
 import android.app.NativeActivity
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.Service
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.content.pm.ServiceInfo
-import android.content.res.Configuration
-import android.graphics.PixelFormat
-import android.hardware.display.DisplayManager
-import android.hardware.display.VirtualDisplay
-import android.media.ImageReader
-import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.HandlerThread
-import android.os.IBinder
 import android.provider.Settings
-import android.util.DisplayMetrics
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -42,316 +27,42 @@ import java.util.concurrent.Executor
 import java.util.function.Consumer
 import javax.net.ssl.HttpsURLConnection
 
-object ScreenShareNative {
-    external fun nativeScreenMetrics(width: Int, height: Int)
-    external fun nativeScreenFrame(rgba: ByteArray, width: Int, height: Int)
-    external fun nativeScreenShareStopped()
-}
-
-internal fun displayMetrics(context: Context): Triple<Int, Int, Int> {
-    val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        val b = wm.maximumWindowMetrics.bounds
-        return Triple(b.width(), b.height(), context.resources.displayMetrics.densityDpi)
-    }
-    val dm = DisplayMetrics()
-    @Suppress("DEPRECATION")
-    wm.defaultDisplay.getRealMetrics(dm)
-    return Triple(dm.widthPixels, dm.heightPixels, dm.densityDpi)
-}
-
-class ScreenShareService : Service() {
-    private var projection: MediaProjection? = null
-    private var display: VirtualDisplay? = null
-    private var reader: ImageReader? = null
-    private var thread: HandlerThread? = null
-    private var handler: Handler? = null
-    private var frameBuf = ByteArray(0)
-    private var maxLong = 1280
-    private var capW = 0
-    private var capH = 0
-    private var density = 320
-    private var notifiedStop = false
-
-    override fun onBind(intent: Intent?): IBinder? = null
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val resultCode = intent?.getIntExtra(EXTRA_CODE, Activity.RESULT_CANCELED) ?: Activity.RESULT_CANCELED
-        val data: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            intent?.getParcelableExtra(EXTRA_DATA, Intent::class.java)
-        } else {
-            @Suppress("DEPRECATION")
-            intent?.getParcelableExtra(EXTRA_DATA)
-        }
-        if (resultCode != Activity.RESULT_OK || data == null) {
-            notifyStopped()
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        maxLong = intent?.getIntExtra(EXTRA_MAX_LONG, 1280) ?: 1280
-        startAsForeground()
-        val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        val mp = runCatching { mgr.getMediaProjection(resultCode, data) }.getOrNull() ?: run {
-            notifyStopped()
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        releaseCapture()
-        active = true
-        notifiedStop = false
-        val bg = HandlerThread("hush-screen").apply { start() }
-        val h = Handler(bg.looper)
-        thread = bg
-        handler = h
-        projection = mp
-        mp.registerCallback(object : MediaProjection.Callback() {
-            override fun onStop() {
-                notifyStopped()
-                stopSelf()
-            }
-        }, h)
-        startCapture(mp, h)
-        return START_NOT_STICKY
-    }
-
-    override fun onConfigurationChanged(newConfig: Configuration) {
-        super.onConfigurationChanged(newConfig)
-        val mp = projection ?: return
-        val h = handler ?: return
-        val (dw, dh, dpi) = displayMetrics(this)
-        if ((dw > dh) != (capW > capH)) {
-            density = dpi
-            val (nw, nh) = scaledSize(dw, dh)
-            capW = nw
-            capH = nh
-            val prevReader = reader
-            val nextReader = buildReader(nw, nh, h)
-            reader = nextReader
-            display?.resize(nw, nh, dpi)
-            display?.setSurface(nextReader.surface)
-            prevReader?.close()
-            ScreenShareNative.nativeScreenMetrics(dw, dh)
-        }
-    }
-
-    private fun startAsForeground() {
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val channel = NotificationChannel(CHANNEL_ID, "Screen sharing", NotificationManager.IMPORTANCE_LOW)
-            nm.createNotificationChannel(channel)
-            Notification.Builder(this, CHANNEL_ID)
-        } else {
-            @Suppress("DEPRECATION")
-            Notification.Builder(this)
-        }
-        val notif = builder
-            .setContentTitle("hush")
-            .setContentText("Sharing your screen")
-            .setSmallIcon(android.R.drawable.presence_video_online)
-            .setOngoing(true)
-            .build()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
-        } else {
-            startForeground(NOTIF_ID, notif)
-        }
-    }
-
-    private fun scaledSize(w: Int, h: Int): Pair<Int, Int> {
-        val longSide = maxOf(w, h).coerceAtLeast(2)
-        val scale = (maxLong.toFloat() / longSide).coerceAtMost(1f)
-        return ((w * scale).toInt() and 1.inv()).coerceAtLeast(2) to
-            ((h * scale).toInt() and 1.inv()).coerceAtLeast(2)
-    }
-
-    private fun startCapture(mp: MediaProjection, h: Handler) {
-        val (dw, dh, dpi) = displayMetrics(this)
-        density = dpi
-        val (cw, ch) = scaledSize(dw, dh)
-        capW = cw
-        capH = ch
-        val ir = buildReader(cw, ch, h)
-        reader = ir
-        display = mp.createVirtualDisplay(
-            "hush-screen",
-            cw,
-            ch,
-            dpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            ir.surface,
-            null,
-            h
-        )
-    }
-
-    private fun buildReader(w: Int, h: Int, handler: Handler): ImageReader {
-        val ir = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
-        ir.setOnImageAvailableListener({ r ->
-            val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
-            try {
-                val plane = img.planes[0]
-                val iw = img.width
-                val ih = img.height
-                val rowStride = plane.rowStride
-                val pxStride = plane.pixelStride
-                val buf = plane.buffer
-                val rowBytes = iw * 4
-                val need = ih * rowBytes
-                if (frameBuf.size != need) frameBuf = ByteArray(need)
-                if (pxStride == 4 && rowStride == rowBytes) {
-                    buf.get(frameBuf, 0, need)
-                } else {
-                    for (y in 0 until ih) {
-                        buf.position(y * rowStride)
-                        if (pxStride == 4) {
-                            buf.get(frameBuf, y * rowBytes, rowBytes)
-                        } else {
-                            for (x in 0 until iw) {
-                                val src = y * rowStride + x * pxStride
-                                val dst = y * rowBytes + x * 4
-                                frameBuf[dst] = buf.get(src)
-                                frameBuf[dst + 1] = buf.get(src + 1)
-                                frameBuf[dst + 2] = buf.get(src + 2)
-                                frameBuf[dst + 3] = buf.get(src + 3)
-                            }
-                        }
-                    }
-                }
-                ScreenShareNative.nativeScreenFrame(frameBuf, iw, ih)
-            } finally {
-                img.close()
-            }
-        }, handler)
-        return ir
-    }
-
-    private fun notifyStopped() {
-        if (!notifiedStop) {
-            notifiedStop = true
-            ScreenShareNative.nativeScreenShareStopped()
-        }
-    }
-
-    private fun releaseCapture() {
-        active = false
-        display?.release()
-        display = null
-        reader?.close()
-        reader = null
-        projection?.stop()
-        projection = null
-        thread?.quitSafely()
-        thread = null
-        handler = null
-    }
-
-    override fun onDestroy() {
-        releaseCapture()
-        notifyStopped()
-        super.onDestroy()
-    }
-
-    companion object {
-        @Volatile
-        internal var active = false
-        private const val CHANNEL_ID = "hush_screen"
-        private const val NOTIF_ID = 7102
-        private const val EXTRA_CODE = "code"
-        private const val EXTRA_DATA = "data"
-        private const val EXTRA_MAX_LONG = "max_long"
-
-        fun start(context: Context, code: Int, data: Intent, maxLong: Int) {
-            active = true
-            val intent = Intent(context, ScreenShareService::class.java)
-                .putExtra(EXTRA_CODE, code)
-                .putExtra(EXTRA_DATA, data)
-                .putExtra(EXTRA_MAX_LONG, maxLong)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
-        }
-
-        fun stop(context: Context) {
-            if (!active) return
-            active = false
-            context.stopService(Intent(context, ScreenShareService::class.java))
-        }
-    }
-}
-
 class MainActivity : NativeActivity() {
     private external fun nativePermissions(camera: Boolean, microphone: Boolean)
     private var captureCallback: ScreenCaptureCallback? = null
     private var recordingCallback: Any? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var multicastLock: WifiManager.MulticastLock? = null
-    private var inCall = false
-    private var requestedMaxLong = 1280
-    private var shareCancelled = false
+    private var clipboard: ClipboardManager? = null
+    private var isInCall = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         System.loadLibrary("hush_android")
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         super.onCreate(savedInstanceState)
+        clipboard = getSystemService(ClipboardManager::class.java)
         applyImmersive()
         registerCaptureWarning()
-        reportScreenMetrics()
         reportPermissions()
-        requestMediaPermissions()
+        requestPermissions(MEDIA_PERMISSIONS + NOTICE_PERMISSIONS, REQUEST_CODE)
     }
 
     override fun onResume() {
         super.onResume()
         applyImmersive()
-        reportScreenMetrics()
         reportPermissions()
+        if (isInCall) keepCallAlive()
     }
 
-    override fun onConfigurationChanged(newConfig: Configuration) {
-        super.onConfigurationChanged(newConfig)
-        reportScreenMetrics()
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        @Suppress("DEPRECATION")
+        if (isInCall) moveTaskToBack(true) else super.onBackPressed()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) applyImmersive()
-    }
-
-    private fun reportScreenMetrics() {
-        val (w, h, _) = displayMetrics(this)
-        ScreenShareNative.nativeScreenMetrics(w, h)
-    }
-
-    fun startScreenShare(maxWidth: Int, maxHeight: Int) {
-        shareCancelled = false
-        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        requestedMaxLong = maxOf(maxWidth, maxHeight).coerceAtLeast(320)
-        ScreenShareService.stop(this)
-        val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        @Suppress("DEPRECATION")
-        startActivityForResult(mgr.createScreenCaptureIntent(), SCREEN_SHARE_REQUEST_CODE)
-    }
-
-    fun stopScreenShare() {
-        shareCancelled = true
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        ScreenShareService.stop(this)
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        @Suppress("DEPRECATION")
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != SCREEN_SHARE_REQUEST_CODE) return
-        if (shareCancelled || resultCode != Activity.RESULT_OK || data == null) {
-            shareCancelled = false
-            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            ScreenShareNative.nativeScreenShareStopped()
-            return
-        }
-        ScreenShareService.start(this, resultCode, data, requestedMaxLong)
     }
 
     private fun warn(message: String) {
@@ -364,7 +75,7 @@ class MainActivity : NativeActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val callback = object : ScreenCaptureCallback {
                 override fun onScreenCaptured() {
-                    if (inCall) warn("Screenshots are blocked during a meeting.")
+                    if (isInCall) warn("Screenshots are blocked during a meeting.")
                 }
             }
             captureCallback = callback
@@ -374,7 +85,7 @@ class MainActivity : NativeActivity() {
             try {
                 val manager = getSystemService(Context.WINDOW_SERVICE)
                 val callback = Consumer<Int> { state ->
-                    if (state == 1 && inCall && !ScreenShareService.active) {
+                    if (state == 1 && isInCall && !ScreenService.isOpen) {
                         warn("Screen recording is blocked during a meeting.")
                     }
                 }
@@ -391,7 +102,9 @@ class MainActivity : NativeActivity() {
     }
 
     override fun onDestroy() {
-        ScreenShareService.stop(this)
+        isInCall = false
+        keepCallAlive()
+        closeScreen()
         releaseNetworkLocks()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             captureCallback?.let { unregisterScreenCaptureCallback(it) }
@@ -438,18 +151,60 @@ class MainActivity : NativeActivity() {
     }
 
     fun requestMediaPermissions() {
-        requestPermissions(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO), REQUEST_CODE)
+        requestPermissions(MEDIA_PERMISSIONS, REQUEST_CODE)
+    }
+
+    fun askForScreen() {
+        val manager = getSystemService(MediaProjectionManager::class.java)
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(manager.createScreenCaptureIntent(), SCREEN_REQUEST)
+        } catch (_: ActivityNotFoundException) {
+            warn("This device cannot share its screen.")
+        }
+    }
+
+    fun closeScreen() {
+        stopService(Intent(this, ScreenService::class.java))
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != SCREEN_REQUEST || resultCode != RESULT_OK || data == null) return
+        val service = Intent(this, ScreenService::class.java).putExtra(ScreenService.CONSENT, data)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(service)
+        } else {
+            startService(service)
+        }
     }
 
     fun setInCall(inCall: Boolean) {
-        this.inCall = inCall
+        isInCall = inCall
         applyImmersive()
+        keepCallAlive()
         if (inCall) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             holdNetworkLocks()
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             releaseNetworkLocks()
+        }
+    }
+
+    private fun keepCallAlive() {
+        val service = Intent(this, CallService::class.java)
+        val mayRun = MEDIA_PERMISSIONS.any(::isGranted)
+        try {
+            when {
+                !isInCall -> stopService(service)
+                !mayRun -> return
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> startForegroundService(service)
+                else -> startService(service)
+            }
+        } catch (_: IllegalStateException) {
         }
     }
 
@@ -479,6 +234,14 @@ class MainActivity : NativeActivity() {
         multicastLock = null
     }
 
+    fun clipboardText(): String? =
+        clipboard
+            ?.primaryClip
+            ?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)
+            ?.coerceToText(this)
+            ?.toString()
+
     fun clearClipboardIfMatches(values: String) {
         val manager = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         val clip = manager.primaryClip ?: return
@@ -496,6 +259,7 @@ class MainActivity : NativeActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode != REQUEST_CODE) return
         reportPermissions()
+        if (isInCall) keepCallAlive()
         if (!hasMediaPermissions()) showBlockedDialog()
     }
 
@@ -509,8 +273,7 @@ class MainActivity : NativeActivity() {
         )
     }
 
-    private fun hasMediaPermissions(): Boolean =
-        isGranted(Manifest.permission.CAMERA) && isGranted(Manifest.permission.RECORD_AUDIO)
+    private fun hasMediaPermissions(): Boolean = MEDIA_PERMISSIONS.all(::isGranted)
 
     private fun showBlockedDialog() {
         if (isFinishing || isDestroyed) return
@@ -576,8 +339,14 @@ class MainActivity : NativeActivity() {
     external fun installApk(path: String): Boolean
 
     companion object {
+        private val MEDIA_PERMISSIONS = arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+        private val NOTICE_PERMISSIONS = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            arrayOf(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            emptyArray()
+        }
         private const val REQUEST_CODE = 7101
-        private const val SCREEN_SHARE_REQUEST_CODE = 7102
+        private const val SCREEN_REQUEST = 7102
         private const val USER_AGENT = "hush/1.0.0"
         private const val FETCH_TIMEOUT_MS = 25_000
         private const val DOWNLOAD_TIMEOUT_MS = 1_800_000

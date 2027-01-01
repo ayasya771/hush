@@ -320,7 +320,7 @@ fn reassembly_stays_bounded_under_a_storm_of_chunks() {
                     split_message(route, rng.next() as u32, None, &message).expect("it fits");
                 let damaged = mutate(&mut rng, datagrams[0].clone());
                 if let Ok(chunk) = Chunk::decode(&damaged) {
-                    let total = usize::from(chunk.total_len);
+                    let total = chunk.message_len();
                     if let Some(done) = reassembler.accept(source(rng.below(8)), chunk, now) {
                         assert_eq!(done.len(), total);
                     }

@@ -3,8 +3,8 @@
 hush is proprietary software. It is distributed under the personal-use license
 in [LICENSE](LICENSE). The components below remain under their own licenses.
 
-The release pipeline lists the complete dependency graph in
-`dependencies-*.txt` files attached to tagged releases.
+The release pipeline lists the Rust dependency graph of the desktop binaries
+in `dependencies-*.txt` files attached to tagged releases.
 
 ## Slint
 
@@ -55,6 +55,8 @@ reproduced in the Slint source tree under `LICENSES`.
 | jni (Android) | 0.22.4 | MIT or Apache-2.0 |
 | ndk (Android) | 0.9.0 | MIT or Apache-2.0 |
 | oboe (Android) | 0.6.1 | Apache-2.0 |
+| androidx.core (Android) | 1.13.1 | Apache-2.0 |
+| Kotlin standard library (Android) | 2.4.20 | Apache-2.0 |
 
 The website uses the Bodoni Moda, Manrope and IBM Plex Mono fonts, each under
 the SIL Open Font License 1.1.

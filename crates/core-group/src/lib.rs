@@ -521,6 +521,10 @@ impl MeetingGroup {
         self.remove_member(member.index as u16)
     }
 
+    pub fn commit_epoch(commit_bytes: &[u8]) -> Option<u64> {
+        MlsMessage::from_bytes(commit_bytes).ok()?.epoch()
+    }
+
     pub fn process_commit(&mut self, commit_bytes: &[u8]) -> Result<bool, GroupCryptoError> {
         let msg = MlsMessage::from_bytes(commit_bytes)?;
         if let ReceivedMessage::Commit(desc) = self.group.process_incoming_message(msg)? {

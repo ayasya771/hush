@@ -19,7 +19,7 @@ meeting passwords, or captured media in a report.
 
 | Version | Status |
 | --- | --- |
-| 1.0.0 | Supported |
+| 1.0.x | Supported |
 
 Only the latest release receives fixes. Protocol version 3 is required for
 joining a meeting.
@@ -36,6 +36,33 @@ have the key, an observer on the path cannot read or forge relay control
 frames. When the key is not set, hush keeps the legacy unauthenticated relay
 mode. The relay itself still sees the endpoints, packet sizes, and timing.
 
+A far call uses no server. The invitation carries a random 256-bit secret, the
+time it ends, and the host's internet addresses. Whoever has the invitation can
+join until it ends, so it is as sensitive as a meeting code. A quick invitation
+also names a few ordinary computers of the public BitTorrent network. To find
+them, hush first asks well-known entry computers of that network. The chosen ones
+hold the addresses of the host's guests for a while under a random-looking number.
+They see those addresses, the host's address, and when each side asks. The host
+keeps asking them until the call is over, so that people who left can come back.
+They cannot join, read, or change the call. They can stay silent or give wrong
+addresses; then hush uses what the others say and sends a limited number of small
+packets to the wrong address. In the worst case one of them can place itself
+between two people and pass the encrypted call on, as a relay would. Addresses
+seen on that network can be recorded by others who watch it. With "Only through my
+chat" none of those computers is asked, and the guest's reply is encrypted for the
+host.
+
+In a far call the host and the guests see each other's internet address. Guests
+do not see the addresses of other guests until the host leaves; the goodbye then
+gives them to the two people next in line, and the addresses of those two to the
+others. The two also get the invitations, so that latecomers still find the call.
+Hush uses them there only if that person agreed to the strangers' computers too.
+With a VPN, hush uses only the path through the VPN: it does not add an IPv6
+address that would go around it and does not ask the home router for a port.
+Switch the VPN on before you start or join the call. People you already talk to
+know your earlier address, and an IPv6 connection that already runs can go on
+beside a VPN that does not carry IPv6.
+
 A host that is compromised can observe the media it receives and the members
 it admits. A guest that is compromised can observe the media it receives until
 the host removes it and a new epoch is committed.
@@ -51,6 +78,15 @@ device identity.
   path can observe who is talking to whom and when and can tamper with the
   datagrams it carries. Even with the key, on-path observers still see the
   client and relay endpoints, packet sizes, and timing.
+- To let far guests in, hush asks the home router over UPnP or NAT-PMP to open
+  one UDP port for the call and closes it when the call ends. If hush is stopped
+  abruptly, the router may keep the port open for up to two hours, and some
+  routers keep it until they are restarted.
+- When one network gives every connection a new port, the other side tries up to
+  3,000 ports of that address with small packets for a few seconds. The same can
+  happen when someone takes over a call.
+- Without a relay, the person who started the call passes on the encrypted media
+  of everyone, and sees who sends how much and when.
 - A nonempty malformed relay key is rejected instead of silently selecting the
   unauthenticated mode.
 - The relay binds slot registration to the exact UDP endpoint already recorded

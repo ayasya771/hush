@@ -1,9 +1,8 @@
 # Run your own hush relay
 
-A relay connects people who are on different networks.
-It forwards encrypted meeting traffic. It cannot read your call audio or video, and it does not have the meeting keys.
+A relay forwards encrypted meeting traffic between people on different networks. It cannot read your call audio or video, and it does not have the meeting keys.
 
-People on the same local network connect directly and do not need a relay. Every call between different networks needs one.
+Most calls do not need one. People on the same local network connect directly, and people far apart can use an [invitation](README.md#call-someone-far-away) without any server. A relay helps when a direct call cannot get through, or when everyone should join with the short code.
 
 > Self-hosting is for your own personal, non-commercial calls with invited people. Public, commercial, and organizational relay hosting is not permitted by the [license](LICENSE).
 
@@ -217,9 +216,9 @@ You normally need only the relay key and the client address. Leave the other val
 | `HUSH_RELAY_KEY` | unset | 64-character hex key used to seal and authenticate relay datagrams |
 | `HUSH_RELAY_MAX_SLOTS` | 4096 | Maximum live meeting slots across the relay |
 | `HUSH_RELAY_MAX_LIVE_SLOTS` | 256 | Maximum live slots per source address |
-| `HUSH_RELAY_JOIN_BURST` | 30 | Join requests allowed in one burst |
+| `HUSH_RELAY_JOIN_BURST` | 100 | Join requests allowed in one burst |
 | `HUSH_RELAY_JOIN_REFILL_MS` | 2000 | Join-request refill interval in milliseconds |
-| `HUSH_RELAY_SLOT_BURST` | 20 | New-slot registrations allowed in one burst |
+| `HUSH_RELAY_SLOT_BURST` | 100 | New-slot registrations allowed in one burst |
 | `HUSH_RELAY_SLOT_REFILL_MS` | 3000 | Slot-registration refill interval in milliseconds |
 
 The client uses `HUSH_RELAY_ADDR` to choose the relay and `HUSH_RELAY_KEY` to authenticate with it. A malformed address is reported in the client instead of being silently ignored.
@@ -230,7 +229,7 @@ Increasing burst limits can weaken the relay's anti-amplification protection. Do
 
 **Upgrade hush:**
 
-1. Install or build the new relay and client.
+1. Install the new relay and client.
 2. Run `hush-relay --version` to check the relay version.
 3. Restart the relay and confirm its startup output.
 

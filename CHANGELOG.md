@@ -36,6 +36,13 @@ Protocol version 3.
 - A mobile permission request that asks the operating system for camera and
   microphone access while the application is in use.
 - You can come back to a call you left by typing its code again. On the same device every code you saw in that call works until you leave another call or close hush; on another device the code that was showing when you left works for five minutes, with three wrong tries at most.
+- Calls to people far away without any server. The person who started the call sends an invitation, and the devices connect directly. A few computers of the BitTorrent network help both sides find each other, or, if you prefer, only a short reply through your own chat. Works behind home routers, one strict network and VPNs, and says why when it cannot work.
+- On Android, a button beside the camera button switches between the front and the back camera.
+- Android phones can share their screen too. The system asks first, and the call goes on while you show another app.
+- Calls with up to 32 people. With more than nine people, the cameras of those who spoke last are shown.
+- When the person who started a call leaves, the others stay connected without a relay too, and an invitation sent earlier usually keeps working.
+- When the line of the person who passes everything on fills up, hush notices it by the growing delay, mostly before anything gets lost. It then shows fewer cameras and sends leaner speech, so that speech stays complete.
+- In calls with three or more people, missing pieces of a picture now come straight from the person who passes everything on. That is quicker and needs far less of their line.
 - When the person who started a call leaves, someone who stays takes over letting people in. Until now nobody could join any more, not even the person who had started it.
 
 ### Changed
@@ -63,6 +70,12 @@ Protocol version 3.
 
 ### Fixed
 
+- A ninth person could not join a call, because the message that lets someone in grew too long. It can now be up to 128 KB, enough for 32 people.
+- When many people joined at the same moment, the person who started the call dropped all of them.
+- On Android, nobody heard or saw you any more one minute after you opened another app during a call. The call now goes on.
+- On a line that loses packets, people who joined a big call at the same moment could end up alone in it. They now catch up within about one round trip.
+- Joining through a relay stays fast in big calls: everyone used to announce themselves again for each greeting of a newcomer. A relay also lets a whole group in at once now.
+- The relay sends long messages in small pieces, which more routers let through, and passes on people who reached the host without the relay.
 - The light and dark switch sits at the top right of the start screen. It was drawn at the top left.
 - The relay no longer accepts forged or tampered datagrams when `HUSH_RELAY_KEY` is set; it seals replies and forwarded packets and drops unauthenticated input.
 - A call that never connects now ends with a clear "Call was missed" notice after bounded retries instead of hanging in the join state.

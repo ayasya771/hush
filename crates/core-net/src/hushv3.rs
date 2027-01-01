@@ -89,8 +89,8 @@ pub fn decode(buf: &[u8]) -> Option<HushFrame<'_>> {
     let room_id = crate::read_u32(buf, 13);
     let sender_id = crate::read_u16(buf, 17);
     let target_sender_id = crate::read_u16(buf, 19);
-    let payload_len = usize::from(crate::read_u16(buf, 21));
-    if buf.len() != HUSH_FRAME_HEADER_BYTES + payload_len {
+    let payload_len = buf.len() - HUSH_FRAME_HEADER_BYTES;
+    if !payload_fits(payload_len) || crate::read_u16(buf, 21) != payload_len as u16 {
         return None;
     }
     Some(HushFrame {

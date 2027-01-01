@@ -1,7 +1,12 @@
 pub mod chunk;
 pub mod cookie;
+pub mod door;
+pub mod far;
+#[cfg(test)]
+mod far_world;
 pub mod hushv3;
 pub mod relay_link;
+pub mod wire;
 
 use crate::chunk::UDP_IP_OVERHEAD_BYTES;
 use core_crypto::{

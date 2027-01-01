@@ -1,7 +1,7 @@
 mod limits;
 
 use core_crypto::{AttemptGuard, MICRO_SFU_HEADER_LEN, MicroSfuHeader};
-use core_net::chunk::{CHUNK_FRAME_TYPE, Chunk, Reassembler};
+use core_net::chunk::{CHUNK_FRAME_TYPE, Chunk, MAX_DATAGRAM_BYTES, Reassembler, split_frame};
 use core_net::cookie::{COOKIE_FRAME_LEN, COOKIE_REQUEST_TYPE, CookieFrame, CookieJar};
 use core_net::relay_link::{RELAY_COOKIE_SCOPE, relay_open_in_place, relay_seal};
 use core_net::{CONTROL_MAGIC, ControlSignal, PROTOCOL_VERSION, bind_relay_udp};
@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 const MEMBER_ALIVE_WINDOW: Duration = Duration::from_secs(12);
 const ROOM_IDLE_TTL: Duration = Duration::from_secs(18);
+const SPEAKS_HERE_FOR: Duration = Duration::from_secs(5);
 const MEMBER_FORWARD_WINDOW: Duration = Duration::from_secs(15);
 const MAX_LIVE_SLOTS: usize = 4_096;
 const MAX_ROOM_MEMBERS: usize = 256;
@@ -62,6 +63,14 @@ fn hex_nibble(b: u8) -> Option<u8> {
 struct MemberEntry {
     addr: SocketAddr,
     last_seen: Instant,
+    spoke_at: Option<Instant>,
+}
+
+impl MemberEntry {
+    fn speaks_here(&self, now: Instant) -> bool {
+        self.spoke_at
+            .is_some_and(|at| now.duration_since(at) < SPEAKS_HERE_FOR)
+    }
 }
 
 struct SlotEntry {
@@ -115,11 +124,14 @@ fn add_member(room: &mut RoomState, member_id: u16, addr: SocketAddr, now: Insta
     if !room.members.contains_key(&member_id) && room.members.len() >= MAX_ROOM_MEMBERS {
         return false;
     }
+    let before = room.members.get(&member_id).filter(|m| m.addr == addr);
+    let spoke_at = before.and_then(|m| m.spoke_at);
     room.members.insert(
         member_id,
         MemberEntry {
             addr,
             last_seen: now,
+            spoke_at,
         },
     );
     room.last_active = now;
@@ -191,11 +203,11 @@ fn broadcast_to_members(
     room: &RoomState,
     sender_id: u16,
     now: Instant,
-    mut send: impl FnMut(SocketAddr),
+    mut send: impl FnMut(&MemberEntry),
 ) {
     for (&member_id, member) in &room.members {
         if member_id != sender_id && now.duration_since(member.last_seen) < MEMBER_FORWARD_WINDOW {
-            send(member.addr);
+            send(member);
         }
     }
 }
@@ -301,14 +313,25 @@ fn main() -> std::io::Result<()> {
             } else if len >= MICRO_SFU_HEADER_LEN
                 && let Ok(hdr) = MicroSfuHeader::from_bytes(packet)
                 && let Some(room) = rooms.get_mut(&hdr.room_id)
-                && let Some(sender) = room.members.get_mut(&hdr.sender_id)
-                && sender.addr == src
+                && let Some(carrier) = room.members.values_mut().find(|m| m.addr == src)
             {
-                sender.last_seen = now;
+                carrier.last_seen = now;
                 room.last_active = now;
-                broadcast_to_members(room, hdr.sender_id, now, |addr| {
-                    send_authenticated(&socket, &relay_key, addr, packet);
-                });
+                let sender = room.members.get_mut(&hdr.sender_id);
+                let is_own = sender.as_ref().is_some_and(|sender| sender.addr == src);
+                let speaks_here = sender
+                    .as_ref()
+                    .is_some_and(|sender| sender.speaks_here(now));
+                if let Some(sender) = sender.filter(|_| is_own) {
+                    sender.spoke_at = Some(now);
+                }
+                if is_own || !speaks_here {
+                    broadcast_to_members(room, hdr.sender_id, now, |member| {
+                        if member.addr != src && (is_own || member.speaks_here(now)) {
+                            send_authenticated(&socket, &relay_key, member.addr, packet);
+                        }
+                    });
+                }
             }
         }
 
@@ -412,6 +435,18 @@ fn send_authenticated(socket: &UdpSocket, key: &Option<[u8; 32]>, dst: SocketAdd
     let _ = socket.send_to(payload.as_ref(), dst);
 }
 
+fn send_message(socket: &UdpSocket, key: &Option<[u8; 32]>, dst: SocketAddr, message: &[u8]) {
+    if message.len() > MAX_DATAGRAM_BYTES
+        && let Ok(parts) = split_frame(message)
+    {
+        for part in parts {
+            send_authenticated(socket, key, dst, &part);
+        }
+    } else {
+        send_authenticated(socket, key, dst, message);
+    }
+}
+
 fn send_signal(socket: &UdpSocket, key: &Option<[u8; 32]>, dst: SocketAddr, signal: ControlSignal) {
     let bytes = signal.encode();
     send_authenticated(socket, key, dst, &bytes);
@@ -451,7 +486,7 @@ fn forward_join(
         if pending.broker_answered {
             if pending.joiner_addr == src {
                 pending.seen_at = now;
-                send_authenticated(socket, key, pending.broker_addr, raw);
+                send_message(socket, key, pending.broker_addr, raw);
             }
             return true;
         }
@@ -474,7 +509,7 @@ fn forward_join(
             seen_at: now,
         },
     );
-    send_authenticated(socket, key, broker_addr, raw);
+    send_message(socket, key, broker_addr, raw);
     true
 }
 
@@ -613,7 +648,7 @@ fn handle_control(
                 && src == pending.broker_addr
             {
                 pending.broker_answered = true;
-                send_authenticated(socket, key, pending.joiner_addr, raw);
+                send_message(socket, key, pending.joiner_addr, raw);
             }
         }
         ControlSignal::KeyConfirm {
@@ -630,7 +665,7 @@ fn handle_control(
                 && pending.broker_answered
                 && src == pending.joiner_addr
             {
-                send_authenticated(socket, key, pending.broker_addr, raw);
+                send_message(socket, key, pending.broker_addr, raw);
             }
         }
         ControlSignal::HostConfirm {
@@ -668,7 +703,7 @@ fn handle_control(
                 if !add_member(room, target_sender_id, joiner_addr, now) {
                     return;
                 }
-                send_authenticated(socket, key, joiner_addr, raw);
+                send_message(socket, key, joiner_addr, raw);
             }
         }
         ControlSignal::AuthFailed { slot_id, sender_id } => {
@@ -698,7 +733,7 @@ fn handle_control(
             {
                 let joiner_addr = pending.joiner_addr;
                 entry.pending_joiners.remove(&sender_id);
-                send_authenticated(socket, key, joiner_addr, raw);
+                send_message(socket, key, joiner_addr, raw);
             }
         }
         ControlSignal::BurnSlot { slot_id } => {
@@ -746,8 +781,8 @@ fn handle_control(
             {
                 sender.last_seen = now;
                 room.last_active = now;
-                broadcast_to_members(room, sender_id, now, |addr| {
-                    send_authenticated(socket, key, addr, raw);
+                broadcast_to_members(room, sender_id, now, |member| {
+                    send_message(socket, key, member.addr, raw);
                 });
             }
         }
@@ -818,6 +853,7 @@ mod tests {
             MemberEntry {
                 addr: host_addr,
                 last_seen: now,
+                spoke_at: None,
             },
         );
         members.insert(
@@ -825,6 +861,7 @@ mod tests {
             MemberEntry {
                 addr: peer_addr,
                 last_seen: now,
+                spoke_at: None,
             },
         );
         rooms.insert(

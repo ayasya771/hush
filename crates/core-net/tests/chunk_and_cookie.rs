@@ -86,7 +86,7 @@ fn messages_split_into_datagrams_that_fit_the_mtu() {
                 assert_eq!(chunk.encode(), *datagram);
                 assert_eq!(usize::from(chunk.index), index);
                 assert_eq!(usize::from(chunk.count), expected_count);
-                assert_eq!(usize::from(chunk.total_len), len);
+                assert_eq!(chunk.message_len(), len);
                 assert_eq!(chunk.cookie, cookie);
                 assert_eq!(chunk.route, route(9));
                 assert_eq!(chunk.message_id, 77);
@@ -642,4 +642,42 @@ fn the_gate_never_sends_more_than_it_receives_from_an_unproven_address() {
         gate.on_cookie_request(victim, &challenge, t0),
         GateDecision::Drop
     );
+}
+
+#[test]
+fn two_pieces_that_disagree_about_the_length_are_harmless() {
+    let source = "10.0.0.9:4000".parse().unwrap();
+    let route = route(1);
+    let piece = |index: u8, count: u8, len: usize| Chunk {
+        route,
+        message_id: 7,
+        index,
+        count,
+        total_len: 1_160,
+        cookie: None,
+        payload: vec![3; len],
+    };
+    let now = std::time::Instant::now();
+    let mut together = Reassembler::default();
+    let (short, long) = (piece(0, 2, 580), piece(57, 58, 1_146));
+    assert!(short.is_well_formed() && long.is_well_formed());
+    assert_eq!((short.message_len(), long.message_len()), (1_160, 66_696));
+    assert!(together.accept(source, short, now).is_none());
+    assert!(together.accept(source, long, now).is_none());
+    assert_eq!(
+        together.accept(source, piece(1, 2, 580), now),
+        Some(vec![3; 1_160])
+    );
+}
+
+#[test]
+fn every_length_has_one_reading() {
+    for len in (1..=MAX_MESSAGE_BYTES)
+        .step_by(7)
+        .chain([65_535, 65_536, 65_537])
+    {
+        let parts = split_message(route(1), 1, None, &vec![0u8; len]).unwrap();
+        let chunk = Chunk::decode(&parts[0]).unwrap();
+        assert_eq!(chunk.message_len(), len);
+    }
 }

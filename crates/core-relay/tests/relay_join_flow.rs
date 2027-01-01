@@ -90,6 +90,7 @@ impl Relay {
             socket,
             relay: self.addr,
             link: RefCell::new(RelayLink::new(self.addr, 0x7000)),
+            together: std::cell::RefCell::default(),
         }
     }
 
@@ -120,6 +121,7 @@ struct Peer {
     socket: UdpSocket,
     relay: SocketAddr,
     link: RefCell<RelayLink>,
+    together: std::cell::RefCell<core_net::chunk::Reassembler>,
 }
 
 impl Peer {
@@ -173,7 +175,15 @@ impl Peer {
                 .set_read_timeout(Some(left))
                 .expect("read timeout");
             match self.socket.recv_from(&mut buf) {
-                Ok((len, from)) if from == self.relay => return Some(buf[..len].to_vec()),
+                Ok((len, from)) if from == self.relay => {
+                    let Ok(chunk) = core_net::chunk::Chunk::decode(&buf[..len]) else {
+                        return Some(buf[..len].to_vec());
+                    };
+                    let mut together = self.together.borrow_mut();
+                    if let Some(whole) = together.accept(from, chunk, Instant::now()) {
+                        return Some(whole);
+                    }
+                }
                 Ok(_) => {}
                 Err(_) => return None,
             }
@@ -1360,4 +1370,39 @@ fn v3_only_the_broker_can_answer_and_early_packages_do_not_forward() {
         host.expect("v3 key package after the response"),
         key_package
     );
+}
+
+#[test]
+fn a_member_carries_media_for_someone_the_relay_does_not_know() {
+    let relay = Relay::start();
+    let (host, joiner) = admitted_pair(&relay);
+    let from_far_away = media(0x0777, 1);
+    host.send_raw(&from_far_away);
+    joiner.expect_no_frame("media carried to someone who never spoke here");
+    let own = media(JOINER, 1);
+    joiner.send_raw(&own);
+    assert_eq!(host.recv_frame_within(WAIT), Some(own.clone()));
+    host.send_raw(&from_far_away);
+    assert_eq!(joiner.recv_frame_within(WAIT), Some(from_far_away));
+    host.expect_no_frame("media it carried itself");
+    host.send_raw(&own);
+    joiner.expect_no_frame("its own media coming back");
+    host.expect_no_frame("media going round in a circle");
+}
+
+#[test]
+fn a_message_longer_than_any_packet_crosses_the_relay() {
+    let relay = Relay::start();
+    let host = registered_host(&relay);
+    let joiner = relay.peer();
+    admit_v3_pair(&host, &joiner);
+    let long = ControlSignal::Commit {
+        slot_id: SLOT,
+        room_id: ROOM,
+        sender_id: HOST,
+        target_sender_id: 0,
+        payload: vec![0x71; 90_000],
+    };
+    send_v3(&host, &long, 78);
+    assert_eq!(joiner.expect("a commit of 90,000 bytes"), long);
 }

@@ -10,7 +10,7 @@ pub const MAX_DATAGRAM_BYTES: usize = 1200;
 pub const COOKIE_LEN: usize = 16;
 pub const CHUNK_HEADER_BYTES: usize = 25;
 pub const MAX_CHUNK_PAYLOAD: usize = MAX_DATAGRAM_BYTES - CHUNK_HEADER_BYTES - COOKIE_LEN;
-pub const MAX_CHUNKS: usize = 16;
+pub const MAX_CHUNKS: usize = 113;
 pub const MAX_MESSAGE_BYTES: usize = MAX_CHUNKS * MAX_CHUNK_PAYLOAD;
 pub const UDP_IP_OVERHEAD_BYTES: usize = 28;
 pub const SLOWEST_LINK_BPS: u32 = 24_000;
@@ -52,8 +52,18 @@ fn part_len(total_len: usize, count: usize, index: usize) -> usize {
     }
 }
 
+fn whole_len(total_len: u16, count: u8) -> usize {
+    let short = usize::from(total_len);
+    let long = short + 0x1_0000;
+    if chunk_count(long) == usize::from(count) {
+        long
+    } else {
+        short
+    }
+}
+
 fn chunk_shape_ok(total_len: u16, count: u8, index: u8, payload_len: usize) -> bool {
-    let total = usize::from(total_len);
+    let total = whole_len(total_len, count);
     let count = usize::from(count);
     let index = usize::from(index);
     total > 0
@@ -121,7 +131,27 @@ pub fn split_message(
     Ok(datagrams)
 }
 
+pub fn content_id(message: &[u8]) -> u32 {
+    message.iter().fold(0x811c_9dc5, |id, &byte| {
+        (id ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+    })
+}
+
+pub fn split_frame(frame: &[u8]) -> Result<Vec<Vec<u8>>, NetError> {
+    let read = crate::hushv3::decode(frame).ok_or(NetError::InvalidControlFrame)?;
+    let route = Route {
+        slot_id: read.slot_id,
+        sender_id: read.sender_id,
+        kind: read.frame_type,
+    };
+    split_message(route, content_id(frame), None, frame)
+}
+
 impl Chunk {
+    pub fn message_len(&self) -> usize {
+        whole_len(self.total_len, self.count)
+    }
+
     pub fn is_well_formed(&self) -> bool {
         chunk_shape_ok(self.total_len, self.count, self.index, self.payload.len())
     }
@@ -267,7 +297,7 @@ impl Reassembler {
             );
         }
         let entry = self.pending.get_mut(&key)?;
-        if entry.total_len != chunk.total_len {
+        if entry.total_len != chunk.total_len || entry.parts.len() != usize::from(chunk.count) {
             return None;
         }
         let part = &mut entry.parts[usize::from(chunk.index)];
@@ -280,7 +310,7 @@ impl Reassembler {
             return None;
         }
         let done = self.pending.remove(&key)?;
-        let mut message = Vec::with_capacity(usize::from(done.total_len));
+        let mut message = Vec::with_capacity(whole_len(done.total_len, done.parts.len() as u8));
         for part in done.parts.into_iter().flatten() {
             message.extend_from_slice(&part);
         }

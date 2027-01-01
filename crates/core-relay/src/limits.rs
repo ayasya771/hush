@@ -2,9 +2,9 @@ use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
-pub const JOIN_BURST: u32 = 30;
+pub const JOIN_BURST: u32 = 100;
 pub const JOIN_REFILL_EVERY: Duration = Duration::from_secs(2);
-pub const NEW_SLOT_BURST: u32 = 20;
+pub const NEW_SLOT_BURST: u32 = 100;
 pub const NEW_SLOT_REFILL_EVERY: Duration = Duration::from_secs(3);
 pub const MAX_LIVE_SLOTS_PER_SOURCE: usize = 256;
 pub const MAX_TRACKED_SOURCES: usize = 262_144;
@@ -106,8 +106,6 @@ impl SourceLimiter {
 
     pub fn allow(&mut self, key: SourceKey, now: Instant) -> bool {
         if self.buckets.len() >= MAX_TRACKED_SOURCES && !self.buckets.contains_key(&key) {
-            // Sweeps happen on the relay's bounded GC cadence. Fail closed here so
-            // an attacker cannot force a full-table scan for every new source.
             return false;
         }
         let burst = self.burst;

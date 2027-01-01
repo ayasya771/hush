@@ -2,6 +2,7 @@ $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
 $Root = Split-Path -Parent $PSScriptRoot
+$Version = [regex]::Match((Get-Content -Raw (Join-Path $Root "Cargo.toml")), '(?m)^version = "([^"]+)"').Groups[1].Value
 $Targets = @(
     [pscustomobject]@{ Arch = "x64"; Target = "x86_64-pc-windows-msvc"; Output = "hush-setup-x64.exe" },
     [pscustomobject]@{ Arch = "x86"; Target = "i686-pc-windows-msvc"; Output = "hush-setup-x86.exe" },
@@ -112,7 +113,7 @@ foreach ($Entry in $Targets) {
     $StageInstaller = Join-Path $Stage "hush-setup.exe"
     Push-Location $Stage
     try {
-        Invoke-Checked $Makensis @("/DARCH=$($Entry.Arch)", "/DPAYLOAD_DIR=$Payload", "/DOUTPUT_FILE=$StageInstaller", (Join-Path $Root "installer\hush.nsi"))
+        Invoke-Checked $Makensis @("/DARCH=$($Entry.Arch)", "/DAPP_VERSION=$Version", "/DPAYLOAD_DIR=$Payload", "/DOUTPUT_FILE=$StageInstaller", (Join-Path $Root "installer\hush.nsi"))
     }
     finally {
         Pop-Location
