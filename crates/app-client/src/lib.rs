@@ -7,6 +7,11 @@ pub mod share;
 mod update;
 
 pub use core_media::set_screen_turn_source;
+#[cfg(target_os = "android")]
+pub use core_media::{
+    push_android_screen_frame, set_android_screen_capture, set_android_screen_size,
+    stop_android_screen_capture,
+};
 
 use core_crypto::cpace_oquake::{
     CpaceOquakeAnswer, CpaceOquakeOffer, cpace_oquake_answer, cpace_oquake_confirm,
@@ -926,6 +931,8 @@ struct ActiveRuntime {
     remote_order: Vec<u16>,
     remote_cam_on: HashMap<u16, bool>,
     remote_screen_on: HashMap<u16, bool>,
+    remote_cam_off_at: HashMap<u16, Instant>,
+    remote_screen_off_at: HashMap<u16, Instant>,
     remote_cam_last_frame: HashMap<u16, Instant>,
     remote_screen_last_frame: HashMap<u16, Instant>,
     remote_last_pli: HashMap<(u16, u8), Instant>,
@@ -1075,6 +1082,8 @@ impl ActiveRuntime {
             remote_order: Vec::new(),
             remote_cam_on: HashMap::new(),
             remote_screen_on: HashMap::new(),
+            remote_cam_off_at: HashMap::new(),
+            remote_screen_off_at: HashMap::new(),
             remote_cam_last_frame: HashMap::new(),
             remote_screen_last_frame: HashMap::new(),
             remote_last_pli: HashMap::new(),
@@ -2840,6 +2849,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
             let Ok(code) = PinCode::parse(&filtered) else {
                 return;
             };
+            request_media_permissions();
             let Some(network) = open_call_network(&ui) else {
                 return;
             };
@@ -3017,9 +3027,12 @@ pub fn run() -> Result<(), slint::PlatformError> {
 
     {
         let ui_weak = ui.as_weak();
+        let path = Arc::clone(&profile_path);
         ui.on_end_call(move || {
             if let Some(ui) = ui_weak.upgrade() {
                 leave_call(&ui, "You left the meeting", false);
+                cleanup::cleanup_after_meeting(&path);
+                cleanup::cleanup_temp_files();
             }
         });
     }
@@ -3034,6 +3047,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
 
     let outcome = ui.run();
     finish_call();
+    cleanup::cleanup_after_meeting(&profile_path);
+    cleanup::cleanup_temp_files();
     finish_clearing_codes();
     outcome
 }
@@ -3565,14 +3580,24 @@ fn advance_call(
                     decoded_audio_frames.push(((hdr.sender_id, hdr.media_kind), pcm));
                 }
             } else if hdr.media_kind == 1 {
-                if !*rt.remote_cam_on.get(&hdr.sender_id).unwrap_or(&false) {
+                if !*rt.remote_cam_on.get(&hdr.sender_id).unwrap_or(&false)
+                    && rt
+                        .remote_cam_off_at
+                        .get(&hdr.sender_id)
+                        .is_none_or(|&t| now.duration_since(t) > Duration::from_millis(600))
+                {
                     rt.remote_cam_on.insert(hdr.sender_id, true);
                 }
                 rt.picture_tiers.insert((hdr.sender_id, 1), hdr.stream_tier);
                 let line = rt.cam_reassemblers.entry(hdr.sender_id).or_default();
                 let _ = line.hear_piece(&plain, now);
             } else if hdr.media_kind == 7 {
-                if !*rt.remote_screen_on.get(&hdr.sender_id).unwrap_or(&false) {
+                if !*rt.remote_screen_on.get(&hdr.sender_id).unwrap_or(&false)
+                    && rt
+                        .remote_screen_off_at
+                        .get(&hdr.sender_id)
+                        .is_none_or(|&t| now.duration_since(t) > Duration::from_millis(600))
+                {
                     rt.remote_screen_on.insert(hdr.sender_id, true);
                 }
                 rt.picture_tiers.insert((hdr.sender_id, 7), hdr.stream_tier);
@@ -3652,12 +3677,18 @@ fn advance_call(
                 if !peer_cam_on && prev_cam {
                     rt.cam_reassemblers.remove(&hdr.sender_id);
                     rt.cam_decode_worker.remove_peer(hdr.sender_id);
+                    rt.remote_cam_off_at.insert(hdr.sender_id, now);
+                } else if peer_cam_on {
+                    rt.remote_cam_off_at.remove(&hdr.sender_id);
                 }
                 if !peer_screen_on && prev_scr {
                     rt.screen_reassemblers.remove(&hdr.sender_id);
                     rt.screen_decode_worker.remove_peer(hdr.sender_id);
                     rt.opus_screen_decs.remove(&hdr.sender_id);
                     rt.remote_screen_audio_until.remove(&hdr.sender_id);
+                    rt.remote_screen_off_at.insert(hdr.sender_id, now);
+                } else if peer_screen_on {
+                    rt.remote_screen_off_at.remove(&hdr.sender_id);
                 }
 
                 rt.remote_names.insert(hdr.sender_id, peer_name);
@@ -3687,15 +3718,24 @@ fn advance_call(
             }
         }
 
+        let is_muted = mic_flag.load(Ordering::Relaxed);
+        let mut sharing = scr_flag.load(Ordering::Relaxed);
+        let cam_on = cam_flag.load(Ordering::Relaxed);
+
         pass_on_pictures(rt, now);
-        for (peer_id, _, frame) in rt.cam_decode_worker.drain_decoded() {
+        let cam_frames = rt.cam_decode_worker.drain_decoded();
+        let screen_frames = rt.screen_decode_worker.drain_decoded();
+        if !cam_frames.is_empty() || !screen_frames.is_empty() {
+            ui.show(call_view(rt, is_muted, cam_on, sharing, now));
+        }
+        for (peer_id, _, frame) in cam_frames {
             if *rt.remote_cam_on.get(&peer_id).unwrap_or(&false) {
                 ui.show_picture(Picture::Camera(peer_id), &frame);
                 rt.remote_cam_last_frame.insert(peer_id, now);
             }
         }
 
-        for (peer_id, _, frame) in rt.screen_decode_worker.drain_decoded() {
+        for (peer_id, _, frame) in screen_frames {
             if *rt.remote_screen_on.get(&peer_id).unwrap_or(&false) {
                 ui.show_picture(Picture::Screen(peer_id), &frame);
                 rt.remote_screen_last_frame.insert(peer_id, now);
@@ -3756,10 +3796,6 @@ fn advance_call(
         for peer_id in timed_out {
             remove_remote_peer(rt, peer_id, Departure::Silence);
         }
-
-        let is_muted = mic_flag.load(Ordering::Relaxed);
-        let mut sharing = scr_flag.load(Ordering::Relaxed);
-        let cam_on = cam_flag.load(Ordering::Relaxed);
 
         let leader_now = is_slot_leader(rt);
         if let Ok(Some(old_slot)) = rt.session.tick(now, leader_now) {
@@ -4046,6 +4082,8 @@ fn remove_remote_peer(rt: &mut ActiveRuntime, peer_id: u16, how: Departure) {
     rt.direct_peers.remove(&peer_id);
     rt.remote_cam_on.remove(&peer_id);
     rt.remote_screen_on.remove(&peer_id);
+    rt.remote_cam_off_at.remove(&peer_id);
+    rt.remote_screen_off_at.remove(&peer_id);
     rt.remote_cam_last_frame.remove(&peer_id);
     rt.remote_screen_last_frame.remove(&peer_id);
     rt.remote_last_pli.retain(|&(id, _), _| id != peer_id);

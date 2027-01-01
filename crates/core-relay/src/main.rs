@@ -424,9 +424,10 @@ fn forward_join(
     let mut prev_broker = None;
     if let Some(pending) = entry.pending_joiners.get_mut(&sender_id) {
         if pending.broker_answered {
-            pending.joiner_addr = src;
-            pending.seen_at = now;
-            send_authenticated(socket, key, pending.broker_addr, raw);
+            if pending.joiner_addr == src {
+                pending.seen_at = now;
+                send_authenticated(socket, key, pending.broker_addr, raw);
+            }
             return true;
         }
         prev_broker = Some(pending.broker_addr);
@@ -645,6 +646,7 @@ fn handle_control(
                 return;
             }
             let Some(entry) = slots.get_mut(&slot_id) else {
+                send_signal(socket, key, src, ControlSignal::SlotExpired { slot_id });
                 return;
             };
             if entry.guard.check().is_err() {

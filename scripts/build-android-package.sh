@@ -24,7 +24,9 @@ printf 'sdk.dir=%s\n' "${ANDROID_HOME//\\//}" > android/local.properties
 ( cd android && ./gradlew --no-daemon assembleRelease )
 
 mkdir -p dist/android
-cp android/app/build/outputs/apk/release/app-release.apk dist/android/hush-app.apk
+apk="android/app/build/outputs/apk/release/app-release.apk"
+[ -f "$apk" ] || apk="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+cp "$apk" dist/android/hush-app.apk
 if command -v sha256sum >/dev/null 2>&1; then
   sha256sum dist/android/hush-app.apk
 else

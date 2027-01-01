@@ -43,7 +43,8 @@ for TARGET_ENTRY in "${TARGETS[@]}"; do
     ARCH="${TARGET%%-*}"
     rustup target add "$TARGET" 2>/dev/null || true
     cargo build --release --locked -p app-client -p core-relay --target "$TARGET"
-    RELEASE_DIR="$ROOT/target/$TARGET/release"
+    TARGET_ROOT="${CARGO_TARGET_DIR:-$ROOT/target}"
+    RELEASE_DIR="$TARGET_ROOT/$TARGET/release"
     CLIENT="$RELEASE_DIR/app-client"
     RELAY="$RELEASE_DIR/core-relay"
     if [[ ! -f "$CLIENT" || ! -f "$RELAY" ]]; then
@@ -179,8 +180,7 @@ Description: Private peer-to-peer video calls
  Hush lets you talk to the people you choose, face to face, with nobody else
  listening in and nothing left behind. No accounts, no phone numbers, no email
  required. End-to-end encrypted. No history.
-Depends: libc6 (>= 2.35), libglib2.0-0t64 (>= 2.64) | libglib2.0-0 (>= 2.64), libgtk-3-0t64 (>= 3.24) | libgtk-3-0 (>= 3.24), libgdk-pixbuf-2.0-0 (>= 2.40), libasound2t64 (>= 1.2) | libasound2 (>= 1.2), libpulse0 (>= 14), libv4l-0 (>= 1.20), libudev1 (>= 245), libfontconfig1, libgbm1, libxcb1, libegl1, libgl1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrender1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1
-Recommends: gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav
+Depends: libc6 (>= 2.35), libglib2.0-0t64 (>= 2.64) | libglib2.0-0 (>= 2.64), libgtk-3-0t64 (>= 3.24) | libgtk-3-0 (>= 3.24), libgdk-pixbuf-2.0-0 (>= 2.40), libasound2t64 (>= 1.2) | libasound2 (>= 1.2), libpulse0 (>= 14), libpipewire-0.3-0t64 (>= 0.3) | libpipewire-0.3-0 (>= 0.3), libv4l-0 (>= 1.20), libudev1 (>= 245), libfontconfig1, libgbm1, libxcb1, libegl1, libgl1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrender1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1
 CONTROL_EOF
         cat > "$DEB_DIR/DEBIAN/postinst" <<'POSTINST_EOF'
 #!/bin/bash
@@ -217,8 +217,7 @@ URL:            https://github.com/ayasya771/hush
 Source0:        %{name}-%{version}.tar.gz
 
 BuildArch:      $RPM_ARCH
-Requires:       glibc >= 2.39, glib2 >= 2.64, gtk3 >= 3.24, gdk-pixbuf2 >= 2.40, alsa-lib >= 1.2, pulseaudio-libs >= 14, libv4l >= 1.20, systemd-libs >= 245, libglvnd-egl, libglvnd-glx, libX11, libX11-xcb, libXcursor, libXi, libXrender, libxkbcommon, libxkbcommon-x11, libwayland-client, libwayland-egl
-Recommends:     gstreamer1-plugins-base, gstreamer1-plugins-good, gstreamer1-plugins-bad-free, gstreamer1-libav
+Requires:       glibc >= 2.39, glib2 >= 2.64, gtk3 >= 3.24, gdk-pixbuf2 >= 2.40, alsa-lib >= 1.2, pulseaudio-libs >= 14, pipewire-libs >= 0.3, libv4l >= 1.20, systemd-libs >= 245, libglvnd-egl, libglvnd-glx, libX11, libX11-xcb, libXcursor, libXi, libXrender, libxkbcommon, libxkbcommon-x11, libwayland-client, libwayland-egl
 
 %description
 Hush lets you talk to the people you choose, face to face, with nobody else

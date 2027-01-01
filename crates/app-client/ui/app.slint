@@ -614,7 +614,7 @@ component VideoTile inherits Rectangle {
         x: parent.width - self.width - root.pin-inset;
         y: root.pin-inset;
         border-radius: root.is-mini ? 6px : 8px;
-        opacity: (root.can-pin && !root.is-pinned && root.tile-hovered) ? 1.0 : 0.0;
+        opacity: (root.can-pin && !root.is-pinned && (root.tile-hovered || (Platform.os == OperatingSystemType.android && !root.is-mini))) ? 1.0 : 0.0;
         background: pin-hit.has-hover ? Theme.btn-primary-hover : Theme.btn-primary-bg;
 
         animate opacity { duration: 120ms; easing: ease-out; }
@@ -2282,7 +2282,7 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    Rectangle {
+                    if Platform.os != OperatingSystemType.android : Rectangle {
                         width: 100%;
                         height: 36px;
                         border-radius: 9px;

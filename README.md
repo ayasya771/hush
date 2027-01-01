@@ -138,7 +138,7 @@ hush opens full screen.
 
 - Turn the camera on or off with the camera button.
 - Turn the microphone on or off with the microphone button.
-- Share a window or a whole screen with the screen button (Windows and Linux).
+- Share a window or a whole screen with the screen button (Windows, Linux, and Android; on Android the entire screen is shared).
 - The name box changes the name everyone else sees.
 
 ### When you are not sure it is really them

@@ -1,5 +1,7 @@
 #[cfg(target_os = "android")]
 mod phone_camera;
+#[cfg(any(target_os = "android", test))]
+mod phone_screen;
 #[cfg(target_os = "android")]
 mod phone_sound;
 pub mod picture_line;
@@ -26,6 +28,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use thiserror::Error;
+#[cfg(not(target_os = "android"))]
 use xcap::{Monitor, Window};
 
 pub const VOICE_FRAME_SAMPLES: usize = FRAME_20MS_SAMPLES;
@@ -40,6 +43,12 @@ static SCREEN_TURN: OnceLock<fn() -> u16> = OnceLock::new();
 pub fn set_screen_turn_source(source: fn() -> u16) {
     let _ = SCREEN_TURN.set(source);
 }
+
+#[cfg(target_os = "android")]
+pub use phone_screen::{
+    mark_stopped as stop_android_screen_capture, push_frame as push_android_screen_frame,
+    set_capture_hooks as set_android_screen_capture, set_screen_size as set_android_screen_size,
+};
 
 #[cfg(target_os = "android")]
 fn screen_turn() -> u16 {
@@ -67,6 +76,7 @@ const LONGEST_DECODE_BACKLOG_MS: f32 = 160.0;
 const SHORTEST_PICTURE_GAP: Duration = Duration::from_millis(30);
 const MOST_REPEATED_FRAMES: usize = 5;
 const PICTURES_IN_FLIGHT: u32 = 12;
+const MOST_FRAME_CHUNKS: usize = 512;
 const PACER_SLACK: Duration = Duration::from_millis(12);
 
 #[derive(Debug, Error)]
@@ -109,7 +119,12 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
 }
 
 pub fn list_screen_sources() -> Vec<ScreenSourceInfo> {
-    let mut sources = Vec::new();
+    #[cfg(target_os = "android")]
+    return phone_screen::sources();
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let mut sources = Vec::new();
 
     if let Ok(mut monitors) = Monitor::all() {
         monitors.sort_by_key(|m| !m.is_primary().unwrap_or(false));
@@ -177,6 +192,7 @@ pub fn list_screen_sources() -> Vec<ScreenSourceInfo> {
     }
 
     sources
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1352,11 +1368,13 @@ impl Drop for CameraCapture {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 enum ActiveSource {
     Monitor(Monitor),
     Window(Window, u32),
 }
 
+#[cfg(not(target_os = "android"))]
 fn find_monitor(mon_id: u32) -> Option<Monitor> {
     let mut monitors = Monitor::all().ok()?;
     if monitors.is_empty() {
@@ -1372,6 +1390,7 @@ fn find_monitor(mon_id: u32) -> Option<Monitor> {
     Some(monitors.swap_remove(primary))
 }
 
+#[cfg(not(target_os = "android"))]
 fn find_window(win_id: u32) -> Option<Window> {
     let mut windows = Window::all().ok()?;
     let pos = windows.iter().position(|w| w.id().ok() == Some(win_id))?;
@@ -1393,6 +1412,8 @@ pub struct ScreenCapture {
     ended: Arc<AtomicBool>,
     force_next: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
+    #[cfg(target_os = "android")]
+    android_id: u64,
 }
 
 impl ScreenCapture {
@@ -1409,6 +1430,31 @@ impl ScreenCapture {
         let force_next = Arc::new(AtomicBool::new(true));
         let stop = Arc::new(AtomicBool::new(false));
 
+        #[cfg(target_os = "android")]
+        {
+            let _ = target;
+            let android_id = phone_screen::start(
+                Arc::clone(&latest),
+                Arc::clone(&target_cfg),
+                Arc::clone(&active),
+                Arc::clone(&ended),
+                Arc::clone(&force_next),
+                target_width,
+                target_height,
+            );
+            return Self {
+                latest,
+                target_cfg,
+                active,
+                ended,
+                force_next,
+                stop,
+                android_id,
+            };
+        }
+
+        #[cfg(not(target_os = "android"))]
+        {
         let latest_bg = Arc::clone(&latest);
         let target_bg = Arc::clone(&target_cfg);
         let active_bg = Arc::clone(&active);
@@ -1521,6 +1567,7 @@ impl ScreenCapture {
             force_next,
             stop,
         }
+        }
     }
 
     pub fn set_target(&self, width: usize, height: usize, fps: u8) {
@@ -1545,6 +1592,10 @@ impl ScreenCapture {
     }
 
     pub fn take_latest(&self) -> Option<YuvI420Frame> {
+        #[cfg(target_os = "android")]
+        return phone_screen::take_latest(&self.latest, &self.force_next);
+
+        #[cfg(not(target_os = "android"))]
         self.latest.lock().ok().and_then(|mut g| g.take())
     }
 }
@@ -1552,6 +1603,8 @@ impl ScreenCapture {
 impl Drop for ScreenCapture {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        #[cfg(target_os = "android")]
+        phone_screen::stop(self.android_id);
     }
 }
 
@@ -2676,12 +2729,15 @@ impl FrameReassembler {
         now: Instant,
     ) -> Option<&mut PartialFrame> {
         let in_flight = self.pending.contains_key(&frame_id);
-        let too_old = frame_id + PICTURES_IN_FLIGHT < self.latest_frame_id;
-        if !in_flight && (too_old || self.completed.contains(&frame_id)) || total_chunks == 0 {
+        let too_old = frame_id.saturating_add(PICTURES_IN_FLIGHT) < self.latest_frame_id;
+        if !in_flight && (too_old || self.completed.contains(&frame_id))
+            || total_chunks == 0
+            || total_chunks > MOST_FRAME_CHUNKS
+        {
             return None;
         }
         self.pending.retain(|&id, entry| {
-            id + PICTURES_IN_FLIGHT >= frame_id
+            id.saturating_add(PICTURES_IN_FLIGHT) >= frame_id
                 && now.duration_since(entry.updated_at) < Duration::from_millis(350)
         });
         let entry = self
@@ -3351,5 +3407,21 @@ mod tests {
             }
         }
         assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn reassembler_rejects_oversized_chunks_and_high_frame_ids_without_overflow() {
+        let now = Instant::now();
+        let mut r = FrameReassembler::new();
+        let mut oversized = vec![0, 0, 0, 1, 0, 0];
+        oversized.extend_from_slice(&((MOST_FRAME_CHUNKS as u16) + 1).to_be_bytes());
+        oversized.extend_from_slice(&[1, 2, 3, 4]);
+        assert!(r.push_chunk(&oversized, now).unwrap().is_none());
+
+        let near_max = u32::MAX - 2;
+        for chunk in chunk_compressed_frame(near_max, &[1, 2, 3, 4]) {
+            let done = r.push_chunk(&chunk, now).unwrap();
+            assert_eq!(done, Some((near_max, vec![1, 2, 3, 4])));
+        }
     }
 }

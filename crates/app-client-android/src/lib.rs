@@ -4,7 +4,7 @@ mod android {
     use android_activity::AndroidApp;
     use jni::jni_sig;
     use jni::jni_str;
-    use jni::objects::{JObject, JString};
+    use jni::objects::{JByteArray, JObject, JString};
     use jni::refs::Global;
     use jni::{Env, EnvUnowned};
     use std::path::Path;
@@ -24,6 +24,7 @@ mod android {
         app_client::set_clipboard_clearer(clear_clipboard);
         app_client::set_call_listener(call_changed);
         app_client::set_screen_turn_source(screen_turn);
+        app_client::set_android_screen_capture(start_screen_share, stop_screen_share);
         app_client::share::set_sharer(android_share);
         app_client::protection::set_protector(android_protection);
         app_client::set_android_update(android_fetch, android_download, install_apk);
@@ -147,6 +148,30 @@ mod android {
                 jni_str!("setInCall"),
                 jni_sig!("(Z)V"),
                 &[in_call.into()],
+            )?;
+            Ok(())
+        });
+    }
+
+    fn start_screen_share(width: u16, height: u16) {
+        with_activity(move |env, activity| {
+            env.call_method(
+                activity,
+                jni_str!("startScreenShare"),
+                jni_sig!("(II)V"),
+                &[i32::from(width).into(), i32::from(height).into()],
+            )?;
+            Ok(())
+        });
+    }
+
+    fn stop_screen_share() {
+        with_activity(|env, activity| {
+            env.call_method(
+                activity,
+                jni_str!("stopScreenShare"),
+                jni_sig!("()V"),
+                &[],
             )?;
             Ok(())
         });
@@ -376,6 +401,27 @@ mod android {
         })
         .resolve::<jni::errors::LogErrorAndDefault>()
     }
+
+    pub fn screen_frame_from_jni<'local>(
+        mut env: EnvUnowned<'local>,
+        rgba: JByteArray<'local>,
+        width: jni::sys::jint,
+        height: jni::sys::jint,
+    ) {
+        let _ = env
+            .with_env(|env| -> jni::errors::Result<()> {
+                if width > 0 && height > 0 {
+                    let bytes = env.convert_byte_array(&rgba)?;
+                    app_client::push_android_screen_frame(
+                        &bytes,
+                        width as usize,
+                        height as usize,
+                    );
+                }
+                Ok(())
+            })
+            .resolve::<jni::errors::LogErrorAndDefault>();
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -402,4 +448,36 @@ pub extern "system" fn Java_org_hush_client_MainActivity_installApk<'local>(
     path: jni::objects::JString<'local>,
 ) -> jni::sys::jboolean {
     android::install_from_jni(env, activity, path)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_hush_client_ScreenShareNative_nativeScreenMetrics(
+    _env: *mut std::ffi::c_void,
+    _obj: *mut std::ffi::c_void,
+    width: jni::sys::jint,
+    height: jni::sys::jint,
+) {
+    app_client::set_android_screen_size(
+        width.clamp(0, i32::from(u16::MAX)) as u16,
+        height.clamp(0, i32::from(u16::MAX)) as u16,
+    );
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_hush_client_ScreenShareNative_nativeScreenFrame<'local>(
+    env: jni::EnvUnowned<'local>,
+    _obj: jni::objects::JObject<'local>,
+    rgba: jni::objects::JByteArray<'local>,
+    width: jni::sys::jint,
+    height: jni::sys::jint,
+) {
+    android::screen_frame_from_jni(env, rgba, width, height);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_hush_client_ScreenShareNative_nativeScreenShareStopped(
+    _env: *mut std::ffi::c_void,
+    _obj: *mut std::ffi::c_void,
+) {
+    app_client::stop_android_screen_capture();
 }

@@ -361,7 +361,7 @@ footer p { font-size: 1rem; }
 
   .wall { grid-template-columns: repeat(2, minmax(0, 1fr)); background: linear-gradient(90deg, var(--lamp) calc(50% + 1.125rem), var(--night) 90%); }
   .wall > .room { padding-right: clamp(2rem, 6 * var(--x), 5rem); }
-  .wall > .hall { margin-bottom: .625rem; padding-left: clamp(2rem, 6 * var(--x), 5rem); border-left: 1.125rem solid var(--frame); }
+  .wall > .hall { padding-bottom: .625rem; padding-left: clamp(2rem, 6 * var(--x), 5rem); border-left: 1.125rem solid var(--frame); }
   .hall::before { display: none; }
 
   footer { grid-template-columns: minmax(0, 1fr) auto; }

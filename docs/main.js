@@ -27,7 +27,7 @@ lights.addEventListener('click', () => {
   root.style.setProperty('--py', `${box.y + box.height / 2}px`);
   root.classList.add('switching');
   const turn = latest = document.startViewTransition(flip);
-  turn.finished.finally(() => turn === latest && root.classList.remove('switching'));
+  turn.finished.finally(() => turn === latest && root.classList.remove('switching')).catch(() => {});
 });
 dark.addEventListener('change', show);
 show();
