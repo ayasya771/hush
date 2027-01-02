@@ -34,7 +34,7 @@ allow = [
     "Zlib",
     "LicenseRef-Slint-Royalty-free-2.0",
     "LicenseRef-Slint-Software-3.0",
-    "LicenseRef-Hush-Personal-Use",
+-   "LicenseRef-Hush-Personal-Use",
 ]
 exceptions = []
 

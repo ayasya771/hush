@@ -11,14 +11,16 @@ members = [
     "crates/app-client-android",
     "crates/app-client-ios",
 ]
-
-[workspace.package]
-version = "1.0.1"
-edition = "2024"
-rust-version = "1.95"
-license = "LicenseRef-Hush-Personal-Use"
-repository = "https://github.com/ayasya771/hush"
-publish = false
+ 
+ [workspace.package]
+-version = "1.0.1"
++version = "2.0.0"
+ edition = "2024"
+ rust-version = "1.95"
+-license = "LicenseRef-Hush-Personal-Use"
++license = "Apache-2.0"
+ repository = "https://github.com/ayasya771/hush"
+ publish = false
 
 [workspace.dependencies]
 arboard = { version = "3", features = ["wayland-data-control"] }
@@ -41,6 +43,15 @@ subtle = "2.6"
 thiserror = "2"
 xcap = "0.9"
 zeroize = { version = "1.8", features = ["derive"] }
+
+panic = "abort"
+strip = true
+ 
+-[profile.release.package.app-client-android]
+-opt-level = 3
+-
+ [profile.release.package.core-dsp]
+ opt-level = 3
 
 [profile.release]
 opt-level = "z"
