@@ -271,7 +271,7 @@ impl World {
             None => {
                 let outside = match home.router {
                     _ if dst.is_ipv6() => inside,
-                    Router::Strict => { eprintln!("STRICT outside={} dst={} srcip={}", random_port, dst, home.ip); random_port }
+                    Router::Strict => random_port,
                     Router::Carrier => block_port,
                     Router::Moved => inside + 9_000,
                     Router::Open | Router::Home => inside,
@@ -368,8 +368,6 @@ impl World {
             });
             if let Some(opening) = welcome {
                 home.inbox.push((bytes, src, opening.inside));
-            } else if bytes == b"voice" && dst.ip() == IpAddr::from(Ipv4Addr::new(203, 0, 113, 2)) {
-                eprintln!("VDROP dst={} src={} router={:?} port={} openings={:?}", dst, src, home.router, home.port, home.openings.iter().map(|o| (o.inside, o.outside, o.towards)).collect::<Vec<_>>());
             } else if home.router == Router::Open && dst.port() == home.port {
                 home.inbox.push((bytes, src, home.port));
             }
