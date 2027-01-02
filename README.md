@@ -20,7 +20,7 @@ a call, share a six-character code, and talk.
     <img src="docs/assets/video/poster.png" alt="Watch the hush launch video" width="760">
   </a>
   <br>
-  <em>Click to watch the <a href="https://ayasya771.github.io/hush/assets/video/hush-launch.mp4">hush launch video</a> (<a href="docs/assets/video/hush-launch.mp4">source file</a>)</em>
+  <em>Click to watch the hush launch video </em>
 </p>
 
 ## What makes hush different
