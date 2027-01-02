@@ -66,14 +66,15 @@ fn macos_protection(window: &slint::Window) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-pub fn capture_detected_macos() -> bool {
+fn scan_macos_capture_procs() -> bool {
     use core::ffi::c_void;
     const PROC_ALL_PIDS: u32 = 1;
+    // proc_name truncates to MAXCOMLEN - 1 (15 bytes), so match prefixes cleanly.
     const WATCHED: &[&str] = &[
         "screencaptureui",
         "screencapture",
         "obs",
-        "quicktime player",
+        "quicktime playe",
         "loom",
     ];
     unsafe extern "C" {
@@ -106,13 +107,29 @@ pub fn capture_detected_macos() -> bool {
             if len > 0 {
                 let s = String::from_utf8_lossy(&name_buf[..(len as usize).min(name_buf.len())])
                     .to_ascii_lowercase();
-                if WATCHED.iter().any(|w| s == *w) {
+                if WATCHED.iter().any(|w| s == *w || s.starts_with(w)) {
                     return true;
                 }
             }
         }
         false
     }
+}
+
+#[cfg(target_os = "macos")]
+pub fn capture_detected_macos() -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static DETECTED: AtomicBool = AtomicBool::new(false);
+    static WATCHER: OnceLock<()> = OnceLock::new();
+    WATCHER.get_or_init(|| {
+        let _ = std::thread::Builder::new()
+            .name("hush-capture-watch".into())
+            .spawn(|| loop {
+                DETECTED.store(scan_macos_capture_procs(), Ordering::Relaxed);
+                std::thread::sleep(std::time::Duration::from_millis(900));
+            });
+    });
+    DETECTED.load(Ordering::Relaxed)
 }
 
 #[cfg(target_os = "android")]

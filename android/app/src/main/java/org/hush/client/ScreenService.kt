@@ -33,6 +33,7 @@ class ScreenService : Service() {
     private var display: VirtualDisplay? = null
     private var reader: ImageReader? = null
     private var newest: Image? = null
+    private var packed: ByteBuffer? = null
     private var shownAt = 0L
     private var isWaiting = false
 
@@ -48,8 +49,34 @@ class ScreenService : Service() {
         isWaiting = false
         shownAt = SystemClock.uptimeMillis()
         newest?.use { image ->
-            val plane = image.planes[0]
-            screenPicture(plane.buffer, image.width, image.height, plane.rowStride)
+            val plane = image.planes.firstOrNull() ?: return@use
+            val buf = plane.buffer
+            val w = image.width
+            val h = image.height
+            if (w < 2 || h < 2) return@use
+            if (plane.pixelStride == 4 && buf.position() == 0 && buf.isDirect) {
+                screenPicture(buf, w, h, plane.rowStride)
+            } else {
+                val tightStride = w * 4
+                val needed = tightStride * h
+                val dst = packed?.takeIf { it.capacity() >= needed }
+                    ?: ByteBuffer.allocateDirect(needed).also { packed = it }
+                dst.clear()
+                val src = buf.duplicate()
+                val base = src.position()
+                for (y in 0 until h) {
+                    val rowStart = base + y * plane.rowStride
+                    for (x in 0 until w) {
+                        val p = rowStart + x * plane.pixelStride
+                        dst.put(src.get(p))
+                        dst.put(src.get(p + 1))
+                        dst.put(src.get(p + 2))
+                        dst.put(src.get(p + 3))
+                    }
+                }
+                dst.flip()
+                screenPicture(dst, w, h, tightStride)
+            }
         }
         newest = null
     }
@@ -89,14 +116,18 @@ class ScreenService : Service() {
             granted.registerCallback(
                 object : MediaProjection.Callback() {
                     override fun onStop() = stopSelf()
-                    override fun onCapturedContentResize(width: Int, height: Int) =
-                        fit(Size(width, height))
+                    override fun onCapturedContentResize(width: Int, height: Int) {
+                        if (width >= 2 && height >= 2) fit(Size(width, height))
+                    }
                 },
                 handler
             )
             val size = shrunk(wholeScreen())
             val first = newReader(size)
             reader = first
+            // Mark open BEFORE createVirtualDisplay so Android 15 ScreenRecordingCallback
+            // recognizes our own projection and does not fire a false capture warning.
+            isOpen = true
             val created = granted.createVirtualDisplay(
                 "hush",
                 size.width,
@@ -106,10 +137,13 @@ class ScreenService : Service() {
                 first.surface,
                 null,
                 handler
-            ) ?: return false
+            )
+            if (created == null) {
+                isOpen = false
+                return false
+            }
             display = created
             screenOpened()
-            isOpen = true
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 getSystemService(DisplayManager::class.java).registerDisplayListener(turns, handler)
             }
@@ -117,6 +151,7 @@ class ScreenService : Service() {
                 .show()
             return true
         } catch (_: Exception) {
+            isOpen = false
             return false
         }
     }
@@ -130,12 +165,14 @@ class ScreenService : Service() {
     }
 
     private fun shrunk(size: Size): Size {
-        val scale = minOf(1f, LONGEST_SIDE / maxOf(size.width, size.height).toFloat())
+        val longest = maxOf(1, maxOf(size.width, size.height))
+        val scale = minOf(1f, LONGEST_SIDE / longest.toFloat())
         val side = { length: Int -> maxOf(2, (length * scale).toInt()) and 1.inv() }
         return Size(side(size.width), side(size.height))
     }
 
     private fun fit(size: Size) {
+        if (size.width < 2 || size.height < 2) return
         val wanted = shrunk(size)
         val old = reader ?: return
         if (old.width == wanted.width && old.height == wanted.height) return
@@ -165,20 +202,25 @@ class ScreenService : Service() {
     }
 
     override fun onDestroy() {
+        isOpen = false
         if (projection != null) {
-            isOpen = false
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                getSystemService(DisplayManager::class.java).unregisterDisplayListener(turns)
+                runCatching {
+                    getSystemService(DisplayManager::class.java).unregisterDisplayListener(turns)
+                }
             }
             if (::handler.isInitialized) {
                 handler.removeCallbacks(show)
                 handler.post {
                     display?.release()
+                    display = null
                     newest?.close()
                     newest = null
                     reader?.close()
                     reader = null
+                    packed = null
                     projection?.stop()
+                    projection = null
                 }
             }
             if (thread.isAlive) thread.quitSafely()

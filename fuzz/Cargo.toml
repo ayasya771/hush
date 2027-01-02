@@ -51,3 +51,10 @@ path = "fuzz_targets/relay_control.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "relay_uri"
+path = "fuzz_targets/relay_uri.rs"
+test = false
+doc = false
+bench = false

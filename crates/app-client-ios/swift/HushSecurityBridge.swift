@@ -63,6 +63,8 @@ public final class HushSecureContainer: UIView {
     private func installShield() {
         shieldField.isSecureTextEntry = true
         shieldField.isUserInteractionEnabled = false
+        shieldField.frame = bounds
+        shieldField.layoutIfNeeded()
         guard let canvas = shieldField.subviews.first else { return }
         canvas.subviews.forEach { $0.removeFromSuperview() }
         canvas.isUserInteractionEnabled = true
@@ -72,8 +74,16 @@ public final class HushSecureContainer: UIView {
         protectedLayer = canvas
     }
 
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        protectedLayer?.frame = bounds
+    }
+
     public func embedProtectedView(_ child: UIView) {
-        guard let target = protectedLayer ?? self as UIView? else { return }
+        if protectedLayer == nil {
+            installShield()
+        }
+        let target = protectedLayer ?? self
         child.frame = target.bounds
         child.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         target.addSubview(child)
@@ -97,8 +107,17 @@ public final class HushCaptureMonitor {
         }
     }
 
+    private func currentCapturedState() -> Bool {
+        let screens = UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.screen }
+        if !screens.isEmpty {
+            return screens.contains { $0.isCaptured }
+        }
+        return UIScreen.main.isCaptured
+    }
+
     private func updateState() {
-        let captured = UIScreen.main.isCaptured
+        let captured = currentCapturedState()
         hush_ios_set_capture_state(captured)
         onCaptureChange(captured)
     }

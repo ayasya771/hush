@@ -17,6 +17,8 @@ jobs:
     runs-on: windows-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -43,17 +45,24 @@ jobs:
           WINDOWS_SIGN_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.WINDOWS_SIGN_PASSWORD || '' }}
         run: pwsh -File scripts/build-windows-installers.ps1
       - name: sign checksums (minisign optional)
-        if: env.MINISIGN_SECRET_KEY != ''
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         shell: bash
         env:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
           MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
         run: |
-          if command -v minisign >/dev/null 2>&1; then
-            printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/minisign.key"
-            printf '%s\n' "${MINISIGN_PASSWORD:-}" | minisign -S -s "$RUNNER_TEMP/minisign.key" -m dist/windows/SHA256SUMS-windows.txt
-            rm -f "$RUNNER_TEMP/minisign.key"
+          if [ -z "${MINISIGN_SECRET_KEY:-}" ]; then
+            echo "MINISIGN_SECRET_KEY not set; skipping minisign signature"
+            exit 0
           fi
+          command -v minisign >/dev/null 2>&1 || choco install minisign -y --no-progress
+          trap 'rm -f "$RUNNER_TEMP/minisign.key"' EXIT
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/minisign.key"
+          printf '%s\n' "${MINISIGN_PASSWORD:-}" | minisign -S -s "$RUNNER_TEMP/minisign.key" -m dist/windows/SHA256SUMS-windows.txt
+      - name: attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/windows/*.exe
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: hush-windows-installers
@@ -72,6 +81,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -109,13 +120,34 @@ jobs:
         run: |
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
             [[ -n "$HUSH_KEYSTORE_BASE64" && -n "$HUSH_KEYSTORE_PASSWORD" && -n "$HUSH_KEYSTORE_ALIAS" ]] || { echo "Release APK signing secrets are required for tagged releases" >&2; exit 1; }
+            trap 'rm -f "$RUNNER_TEMP/hush-release.jks"' EXIT
             printf '%s' "$HUSH_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/hush-release.jks"
             export HUSH_KEYSTORE_PATH="$RUNNER_TEMP/hush-release.jks"
           fi
           bash scripts/build-android-package.sh
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
-            "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose dist/android/hush-app.apk
+            for apk in dist/android/*.apk; do
+              "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose "$apk"
+            done
           fi
+      - name: sign checksums (minisign optional)
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+        run: |
+          if [ -z "${MINISIGN_SECRET_KEY:-}" ]; then
+            echo "MINISIGN_SECRET_KEY not set; skipping minisign signature"
+            exit 0
+          fi
+          command -v minisign >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq minisign)
+          trap 'rm -f "$RUNNER_TEMP/minisign.key"' EXIT
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/minisign.key"
+          printf '%s\n' "${MINISIGN_PASSWORD:-}" | minisign -S -s "$RUNNER_TEMP/minisign.key" -m dist/android/SHA256SUMS-android.txt
+      - name: attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/android/*.apk
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: hush-android-package
@@ -134,6 +166,8 @@ jobs:
     runs-on: macos-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -158,11 +192,6 @@ jobs:
           APPLE_SIGN_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_SIGN_PASSWORD || '' }}
           APPLE_NOTARY_KEY_JSON: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_NOTARY_KEY_JSON || '' }}
         run: bash scripts/build-macos-app.sh
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: hush-macos-app
-          path: dist/macos/*
-          if-no-files-found: error
       - name: check installers
         run: |
           hdiutil verify dist/macos/hush-*-arm64.dmg
@@ -203,6 +232,32 @@ jobs:
           name: hush-macos-trial
           path: trial
           if-no-files-found: ignore
+      - name: sign checksums (minisign optional)
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+        run: |
+          if [ -z "${MINISIGN_SECRET_KEY:-}" ]; then
+            echo "MINISIGN_SECRET_KEY not set; skipping minisign signature"
+            exit 0
+          fi
+          command -v minisign >/dev/null 2>&1 || brew install minisign
+          trap 'rm -f "$RUNNER_TEMP/minisign.key"' EXIT
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/minisign.key"
+          printf '%s\n' "${MINISIGN_PASSWORD:-}" | minisign -S -s "$RUNNER_TEMP/minisign.key" -m dist/macos/SHA256SUMS-macos.txt
+      - name: attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/macos/hush-*-arm64.zip
+            dist/macos/hush-*-arm64.dmg
+            dist/macos/hush-*-arm64.pkg
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: hush-macos-app
+          path: dist/macos/*
+          if-no-files-found: error
       - name: upload to release
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844 # v1
@@ -216,6 +271,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -257,9 +314,15 @@ jobs:
             libfontconfig-dev libfreetype-dev libssl-dev libpipewire-0.3-dev \
             libgbm-dev
       - name: build
+        shell: bash
         env:
-          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
-        run: cargo build --release --locked -p app-client -p core-relay --target ${{ matrix.target }}
+          CARGO_INCREMENTAL: "0"
+        run: |
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct 2>/dev/null || date +%s)"
+          SRC_ROOT="$(cygpath -w "$PWD" 2>/dev/null || pwd)"
+          export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static --remap-path-prefix=${SRC_ROOT}=/hush"
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="--remap-path-prefix=${SRC_ROOT}=/hush"
+          cargo build --release --locked -p app-client -p core-relay --target ${{ matrix.target }}
       - name: stage
         shell: bash
         run: |
@@ -273,7 +336,36 @@ jobs:
         shell: bash
         run: |
           cd bundle
-          sha256sum * > "SHA256SUMS-${{ matrix.artifact }}" 2>/dev/null || shasum -a 256 * > "SHA256SUMS-${{ matrix.artifact }}"
+          sums="$RUNNER_TEMP/SHA256SUMS-${{ matrix.artifact }}"
+          (sha256sum * || shasum -a 256 *) > "$sums"
+          mv "$sums" "SHA256SUMS-${{ matrix.artifact }}"
+      - name: sign checksums (minisign optional)
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+        run: |
+          if [ -z "${MINISIGN_SECRET_KEY:-}" ]; then
+            echo "MINISIGN_SECRET_KEY not set; skipping minisign signature"
+            exit 0
+          fi
+          if ! command -v minisign >/dev/null 2>&1; then
+            if [ "${RUNNER_OS}" = "Windows" ]; then
+              choco install minisign -y --no-progress
+            else
+              sudo apt-get update -qq && sudo apt-get install -y -qq minisign
+            fi
+          fi
+          trap 'rm -f "$RUNNER_TEMP/minisign.key"' EXIT
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/minisign.key"
+          printf '%s\n' "${MINISIGN_PASSWORD:-}" | minisign -S -s "$RUNNER_TEMP/minisign.key" -m "bundle/SHA256SUMS-${{ matrix.artifact }}"
+      - name: attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            bundle/app-client-*
+            bundle/core-relay-*
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.artifact }}

@@ -55,8 +55,17 @@ pub fn closed() {
 }
 
 pub fn offer(pixels: &[u8], width: usize, height: usize, stride: usize) {
-    let row = width * 4;
-    if width < 2 || height < 2 || stride < row || pixels.len() < stride * (height - 1) + row {
+    let Some(row) = width.checked_mul(4) else {
+        return;
+    };
+    let Some(needed) = height
+        .checked_sub(1)
+        .and_then(|rows| stride.checked_mul(rows))
+        .and_then(|off| off.checked_add(row))
+    else {
+        return;
+    };
+    if width < 2 || height < 2 || stride < row || pixels.len() < needed {
         return;
     }
     let mut picture = FEED
@@ -187,6 +196,8 @@ mod tests {
             assert!(take(300).unwrap().2 < 60);
             offer(&picture(5)[..900], 64, 128, stride);
             assert!(take(300).is_none());
+            offer(&picture(5), usize::MAX, 128, stride);
+            assert!(take(100).is_none());
             closed();
         });
         assert!(ended.load(Ordering::Relaxed) && !active.load(Ordering::Relaxed));
