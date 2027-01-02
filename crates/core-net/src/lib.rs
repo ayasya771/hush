@@ -1414,10 +1414,14 @@ impl MeetingSession {
     }
 
     pub fn keep_code_for_return(&mut self, now: Instant) -> Vec<[u8; 8]> {
-        let mut dropped = Vec::new();
         let Some(pin) = self.second_pin().and_then(|pin| PinCode::parse(pin).ok()) else {
-            return dropped;
+            return Vec::new();
         };
+        self.keep_pin_for_return(pin, now)
+    }
+
+    pub fn keep_pin_for_return(&mut self, pin: PinCode, now: Instant) -> Vec<[u8; 8]> {
+        let mut dropped = Vec::new();
         let slot_id = compute_slot_id(&pin);
         if !self.answers_code_slot(&slot_id) {
             return dropped;

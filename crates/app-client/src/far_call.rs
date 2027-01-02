@@ -126,6 +126,7 @@ pub(super) fn may_use_code(rt: &ActiveRuntime, slot_id: &[u8; 8], src: SocketAdd
         && (rt.far.hosts.is_empty()
             || src == rt.configured_relay
             || rt.session.organizer_rejoin_slot_id() == Some(*slot_id)
+            || rt.session.return_pin(slot_id).is_some()
             || is_near())
 }
 

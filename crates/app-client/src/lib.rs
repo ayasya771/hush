@@ -1011,6 +1011,7 @@ struct ActiveRuntime {
     early_commits: BTreeMap<u64, Vec<u8>>,
     retired_slots: Vec<([u8; 8], Instant)>,
     known_codes: Vec<Zeroizing<String>>,
+    media_seen: HashMap<(u16, u8), u32>,
     relay_expired_at: Option<Instant>,
     relay_key: Option<[u8; 32]>,
     audio: Option<LockFreeAudioEngine>,
@@ -1179,6 +1180,7 @@ impl ActiveRuntime {
             early_commits: BTreeMap::new(),
             retired_slots: Vec::new(),
             known_codes: Vec::new(),
+            media_seen: HashMap::new(),
             relay_expired_at: None,
             relay_key,
             audio,
@@ -2381,7 +2383,7 @@ fn decode_peer_meta(payload: &[u8]) -> Option<(bool, bool, bool, u64, [u8; 8], S
     let clean = if is_default_placeholder_name(name) {
         String::new()
     } else {
-        name.to_string()
+        name.chars().take(64).collect()
     };
     Some((cam_on, screen_on, mic_muted, epoch, peer_tag, clean))
 }
@@ -2508,7 +2510,7 @@ fn announce_soon(rt: &mut ActiveRuntime) {
 }
 
 fn send_org_rejoin_now(rt: &mut ActiveRuntime) {
-    if rt.session.live_key().is_none() {
+    if !rt.is_group_host || rt.session.live_key().is_none() {
         return;
     }
     let Some((org_slot, org_secret)) = rt.session.organizer_rejoin() else {
@@ -2517,6 +2519,24 @@ fn send_org_rejoin_now(rt: &mut ActiveRuntime) {
     rt.org_sync_seq = rt.org_sync_seq.wrapping_add(1);
     let payload = encode_org_rejoin_meta(org_slot, org_secret);
     let _ = rt.enqueue_sealed_media(5, 0, rt.org_sync_seq, &payload);
+}
+
+fn rotate_organizer_rejoin(rt: &mut ActiveRuntime) {
+    let Some((old_slot, _)) = rt.session.organizer_rejoin() else {
+        return;
+    };
+    let mut slot = [0u8; 8];
+    let mut secret = [0u8; ORG_REJOIN_SECRET_LEN];
+    if getrandom::fill(&mut slot).is_err() || getrandom::fill(&mut secret).is_err() {
+        return;
+    }
+    if slot == old_slot {
+        slot[0] ^= 1;
+    }
+    rt.session.set_organizer_rejoin(slot, secret);
+    burn_slot(rt, old_slot);
+    register_active_slots(rt);
+    send_org_rejoin_now(rt);
 }
 
 fn register_slot(
@@ -2592,12 +2612,25 @@ fn hand_over_hosting(rt: &mut ActiveRuntime, leaving: u16, how: Departure, now: 
         rt.sent_bytes.set([0; 2]);
         rt.load_since = now;
         rt.took_over_in_silence = rt.is_group_host && how == Departure::Silence;
+        if rt.is_group_host {
+            rt.org_sync_wanted = true;
+        }
     }
 }
 
 fn keep_code_for_return(rt: &mut ActiveRuntime, now: Instant) {
     for slot_id in rt.session.keep_code_for_return(now) {
         rt.retired_slots.push((slot_id, now));
+    }
+    let known: Vec<PinCode> = rt
+        .known_codes
+        .iter()
+        .filter_map(|code| PinCode::parse(code.as_str()).ok())
+        .collect();
+    for pin in known {
+        for slot_id in rt.session.keep_pin_for_return(pin, now) {
+            rt.retired_slots.push((slot_id, now));
+        }
     }
 }
 
@@ -2627,6 +2660,7 @@ fn remove_absent_members(rt: &mut ActiveRuntime, tell_them: bool, now: Instant) 
     if changed {
         adopt_group_code_key(rt, false, now);
         rt.group_sas_dirty = true;
+        rotate_organizer_rejoin(rt);
     }
 }
 
@@ -3780,8 +3814,31 @@ fn start_joining(
     now: Instant,
 ) -> Option<Box<ActiveRuntime>> {
     let mut rt = match far_call::route_back(code) {
-        Some((invitation, strangers, route)) => {
-            far_call::start_joining(network, invitation, strangers, Some(route), profile, now)?
+        Some((invitation, strangers, way_back)) => {
+            let mut rt = far_call::start_joining(
+                network,
+                invitation,
+                strangers,
+                Some(way_back),
+                profile.clone(),
+                now,
+            )?;
+            let mut routes = vec![JoinRoute {
+                slot_id: compute_slot_id(code),
+                secret: Zeroizing::new(code.as_str().as_bytes().to_vec()),
+            }];
+            if let Some(plan) = rt.join_plan.take() {
+                routes.extend(plan.routes);
+            }
+            for other in join_routes(code, &profile.device_key) {
+                if !routes.iter().any(|known| known.slot_id == other.slot_id) {
+                    routes.push(other);
+                }
+            }
+            if !start_join_step(&mut rt, routes, 0, now) {
+                return None;
+            }
+            rt
         }
         None => {
             let routes = join_routes(code, &profile.device_key);
@@ -4147,6 +4204,13 @@ fn advance_call(
                 far_call::note_path(rt, hdr.sender_id, src, now);
             }
             pass_on(rt, hdr, src, &pkt, &plain, now);
+            if matches!(hdr.media_kind, 2 | 3 | 4 | 5 | 8 | 11 | 12) {
+                let last = rt.media_seen.entry((hdr.sender_id, hdr.media_kind)).or_default();
+                if hdr.seq_num <= *last {
+                    continue;
+                }
+                *last = hdr.seq_num;
+            }
 
             rt.rx_bytes_window = rt.rx_bytes_window.saturating_add(len as u64);
             rt.rx_monitor
@@ -4263,23 +4327,13 @@ fn advance_call(
                     peer_name,
                 )) = decode_peer_meta(&plain)
             {
-                let stale_duplicates: Vec<u16> = rt
-                    .remote_tags
-                    .iter()
-                    .filter_map(|(&old_id, &tag)| {
-                        if old_id != hdr.sender_id && tag == peer_tag {
-                            Some(old_id)
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-                for old_id in stale_duplicates {
-                    remove_remote_peer(rt, old_id, Departure::Goodbye);
-                }
                 rt.remote_tags.insert(hdr.sender_id, peer_tag);
 
-                if let Ok(Some(old_slot)) = rt.session.sync_epoch(peer_epoch, now) {
+                let now_epoch = rt.session.epoch();
+                if hdr.sender_id == rt.group_host
+                    && peer_epoch <= now_epoch.saturating_add(1_024)
+                    && let Ok(Some(old_slot)) = rt.session.sync_epoch(peer_epoch, now)
+                {
                     if rt.is_group_host {
                         burn_slot(rt, old_slot);
                     }
@@ -4318,6 +4372,7 @@ fn advance_call(
                 rt.remote_screen_on.insert(hdr.sender_id, peer_screen_on);
                 rt.remote_muted.insert(hdr.sender_id, peer_muted);
             } else if hdr.media_kind == 5
+                && hdr.sender_id == rt.group_host
                 && let Some((org_slot, org_secret)) = decode_org_rejoin_meta(&plain)
                 && rt.session.organizer_rejoin_slot_id() != Some(org_slot)
             {
@@ -4917,7 +4972,8 @@ fn handle_incoming_control(
                 return None;
             }
             let Some(initiator) = pending.initiator.take() else {
-                return Some("Meeting ended".to_string());
+                rt.pending_guest_pake = Some(pending);
+                return None;
             };
             let public_context = bind_public_context(
                 PROTOCOL_VERSION,
@@ -4934,12 +4990,9 @@ fn handle_incoming_control(
                 &payload,
                 &mut rng,
             ) else {
-                if rt.far.guest.is_some() {
-                    pending.initiator = Some(initiator);
-                    rt.pending_guest_pake = Some(pending);
-                    return None;
-                }
-                return Some("Meeting ended".to_string());
+                pending.initiator = Some(initiator);
+                rt.pending_guest_pake = Some(pending);
+                return None;
             };
             let pake_key = SessionKey::from_bytes(*raw_pake_key.as_bytes());
             let Ok(key_package) = rt.v3.key_package() else {
@@ -5269,9 +5322,12 @@ fn handle_incoming_control(
             }
         }
         ControlSignal::UpdateNeeded {
-            slot_id, version, ..
+            slot_id,
+            sender_id,
+            version,
         } => {
             if version != PROTOCOL_VERSION
+                && sender_id == rt.session.local_sender_id
                 && !rt.joiner_awaiting_host_confirm
                 && let Some(pending) = rt.pending_guest_pake.as_ref()
                 && slot_id == pending.slot_id
@@ -5461,23 +5517,63 @@ mod tests {
             println!("back again: {:?}", connect(&mut [&mut host, &mut guest]));
         }
 
+        let old_org = guest
+            .rt
+            .session
+            .organizer_rejoin()
+            .expect("rejoin credential");
         drop(guest);
         until_alone(&mut host);
+        let new_org = host
+            .rt
+            .session
+            .organizer_rejoin()
+            .expect("rejoin credential");
+        assert_ne!(old_org.0, new_org.0, "removal must rotate the rejoin credential");
+        assert!(!host.rt.session.accepts_code_attempt(&old_org.0));
         let window_over = Instant::now() + core_net::RETURN_WINDOW;
         host.rt.session.take_expired_return_slots(window_over);
         assert!(host.rt.session.return_slot_ids().is_empty());
         guest = Side::joining(2, CODE, &host);
-        println!(
-            "after the window: {:?}",
-            connect(&mut [&mut host, &mut guest])
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(2) {
+            host.step();
+            guest.step();
+            std::thread::sleep(CALL_STEP);
+        }
+        assert!(
+            !host
+                .rt
+                .remote_order
+                .contains(&guest.rt.session.local_sender_id),
+            "an expired return code must not get back in"
         );
+        assert!(!host.rt.session.accepts_code_attempt(&old_org.0));
+    }
 
-        drop(guest);
-        until_alone(&mut host);
-        let last_shown = host.rt.session.return_slot_ids();
-        assert!(!last_shown.is_empty());
-        let first_slot = compute_slot_id(&PinCode::parse(CODE).unwrap());
-        assert!(!host.rt.session.accepts_code_attempt(&first_slot));
+    #[test]
+    fn only_the_host_can_broadcast_or_replace_the_organizer_rejoin_code() {
+        let _alone = ONE_CALL_AT_A_TIME.lock();
+        let mut host = Side::host(1);
+        let mut guest = Side::joining(2, CODE, &host);
+        connect(&mut [&mut host, &mut guest]);
+
+        let original = host.rt.session.organizer_rejoin().expect("host credential");
+        let seq = guest.rt.org_sync_seq;
+        guest.rt.org_sync_seq = 0;
+        send_org_rejoin_now(&mut guest.rt);
+        assert_eq!(guest.rt.org_sync_seq, 0, "guests must not broadcast the credential");
+        guest.rt.org_sync_seq = seq;
+
+        let forged = encode_org_rejoin_meta([9; 8], [7; ORG_REJOIN_SECRET_LEN]);
+        let _ = guest.rt.enqueue_sealed_media(5, 0, 4242, &forged);
+        for _ in 0..20 {
+            host.step();
+            guest.step();
+            std::thread::sleep(CALL_STEP);
+        }
+        assert_eq!(host.rt.session.organizer_rejoin(), Some(original));
+        assert_eq!(guest.rt.session.organizer_rejoin(), Some(original));
     }
 
     fn arrive(mut guest: Side, host: &Side) -> Side {
@@ -5876,7 +5972,7 @@ mod tests {
         *LAST_MEETING.lock().unwrap() = None;
         let mut other = Side::joining(4, &shown, &cyd);
         connect(&mut [&mut cyd, &mut other]);
-        let mut back = Side::joining(1, CODE, &cyd);
+        let mut back = Side::joining(1, &shown, &cyd);
         connect(&mut [&mut cyd, &mut other, &mut back]);
     }
 
