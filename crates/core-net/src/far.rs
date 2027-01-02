@@ -2021,8 +2021,12 @@ mod tests {
                             let mut out = Vec::new();
                             let mut send = |packet: &[u8], to| out.push((packet.to_vec(), to));
                             for (packet, src, inside) in world.receive(homes[i]) {
+                                if packet == b"voice" && host == Router::Strict && guest == Router::Home {
+                                    eprintln!("VOICE RECV side={} src={} paths={} match={} seed={} k={} at={:?}", i, src, paths[i], src == paths[i], seed, guest_knows, world.now - began);
+                                }
                                 voices[i] += usize::from(packet == b"voice" && src == paths[i]);
                                 if sides[i].hear(&packet, src, &mut send).is_some() {
+                                    if host == Router::Strict && guest == Router::Home && heard[i] && paths[i] != src { eprintln!("PATH CHANGE side={} old={} new={} inside={} seed={} k={} turn={} at={:?}", i, paths[i], src, inside, seed, guest_knows, turn, world.now - began); }
                                     if !heard[i] { eprintln!("FIRST side={} src={} at={:?} seed={} host={:?} guest={:?} k={}", i, src, world.now - began, seed, host, guest, guest_knows); }
                                     world.keep(homes[i], src, inside);
                                     paths[i] = src;
@@ -2037,10 +2041,12 @@ mod tests {
                                 world.fan(homes[i], &packet, to);
                             }
                             if turn % 7 == 0 && heard[i] {
+                                if turn % 70 == 0 && host == Router::Strict && guest == Router::Home { eprintln!("VOICE SEND side={} to={} seed={} k={} at={:?}", i, paths[i], seed, guest_knows, world.now - began); }
                                 world.send(homes[i], b"voice", paths[i]);
                             }
                         }
                         turn += 1;
+                        if turn % 200 == 0 && host == Router::Strict && guest == Router::Home { eprintln!("STUCK seed={} turn={} heard={:?} voices={:?} paths={:?} k={} at={:?}", seed, turn, heard, voices, paths, guest_knows, world.now - began); }
                         world.pass(STEP);
                     }
                     slowest = slowest.max(world.now - began);

@@ -368,6 +368,8 @@ impl World {
             });
             if let Some(opening) = welcome {
                 home.inbox.push((bytes, src, opening.inside));
+            } else if bytes == b"voice" && dst.ip() == IpAddr::from(Ipv4Addr::new(203, 0, 113, 2)) {
+                eprintln!("VDROP dst={} src={} router={:?} port={} openings={:?}", dst, src, home.router, home.port, home.openings.iter().map(|o| (o.inside, o.outside, o.towards)).collect::<Vec<_>>());
             } else if home.router == Router::Open && dst.port() == home.port {
                 home.inbox.push((bytes, src, home.port));
             }
