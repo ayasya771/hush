@@ -2456,9 +2456,8 @@ fn request_peer_keyframe(
 }
 
 fn local_media_flags(rt: &ActiveRuntime, cam_enabled: bool, scr_enabled: bool) -> (bool, bool) {
-    let cam_live = cam_enabled && rt.camera.is_some();
     let scr_live = scr_enabled && rt.screen.is_some();
-    (cam_live, scr_live)
+    (cam_enabled, scr_live)
 }
 
 fn send_peer_meta_now(
@@ -4346,7 +4345,6 @@ fn advance_call(
                     register_active_slots(rt);
                 }
 
-                eprintln!("META peer={} cam={} scr={} at={:?}", hdr.sender_id, peer_cam_on, peer_screen_on, now.duration_since(rt.began));
                 let prev_cam = *rt.remote_cam_on.get(&hdr.sender_id).unwrap_or(&false);
                 let prev_scr = *rt.remote_screen_on.get(&hdr.sender_id).unwrap_or(&false);
 
@@ -6407,13 +6405,6 @@ mod tests {
         );
 
         guest.flags.camera_on.store(true, Ordering::Relaxed);
-        obey(
-            &mut guest.rt,
-            CallCommand::Camera { on: true },
-            &guest.ui,
-            &guest.flags,
-            Instant::now(),
-        );
         let mut profile = VideoProfile::low_restricted();
         (profile.width, profile.height) = (96, 64);
         let camera = Picture::Camera(guest.rt.session.local_sender_id);

@@ -271,7 +271,7 @@ impl World {
             None => {
                 let outside = match home.router {
                     _ if dst.is_ipv6() => inside,
-                    Router::Strict => random_port,
+                    Router::Strict => { eprintln!("STRICT outside={} dst={} srcip={}", random_port, dst, home.ip); random_port }
                     Router::Carrier => block_port,
                     Router::Moved => inside + 9_000,
                     Router::Open | Router::Home => inside,

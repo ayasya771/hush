@@ -2023,6 +2023,7 @@ mod tests {
                             for (packet, src, inside) in world.receive(homes[i]) {
                                 voices[i] += usize::from(packet == b"voice" && src == paths[i]);
                                 if sides[i].hear(&packet, src, &mut send).is_some() {
+                                    if !heard[i] { eprintln!("FIRST side={} src={} at={:?} seed={} host={:?} guest={:?} k={}", i, src, world.now - began, seed, host, guest, guest_knows); }
                                     world.keep(homes[i], src, inside);
                                     paths[i] = src;
                                     heard[i] = true;
