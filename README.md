@@ -230,7 +230,7 @@ key is rejected instead of silently disabling authentication. Point each
 desktop client at the relay with `HUSH_RELAY_ADDR`, using a numeric `IP:port`
 address.
 
-For the complete beginner-friendly walkthrough, including Windows and Linux
+For the complete beginner-friendly walkthrough, including Windows, Linux and macOS
 commands, key generation, firewall setup, a systemd service, upgrades, and
 troubleshooting, read the **[relay guide](DEPLOYMENT.md)**. The Android app
 currently has no custom relay-address or relay-key setting.

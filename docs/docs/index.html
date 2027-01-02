@@ -7,6 +7,8 @@
   <meta name="description" content="How to install and use hush, run your own relay, the license and the security policy.">
   <meta name="color-scheme" content="light dark">
   <meta name="tdm-reservation" content="1">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; media-src 'self'; style-src 'self'; script-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
   <meta name="theme-color" content="#13261E" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#DDE7DD">
   <link rel="canonical" href="https://ayasya771.github.io/hush/docs/">
@@ -16,15 +18,11 @@
   <meta property="og:title" content="hush docs">
   <meta property="og:description" content="How to install and use hush, run your own relay, the license and the security policy.">
   <meta property="og:image" content="https://ayasya771.github.io/hush/assets/og-image.png">
-  <script>
-    document.documentElement.classList.add('js');
-    try { document.documentElement.dataset.lights = { dark: 'off', light: 'on' }[localStorage.getItem('hush-theme')] ?? ''; } catch {}
-  </script>
   <link rel="preload" href="../assets/fonts/bodoni-moda.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../assets/fonts/manrope.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="../styles.css">
+  <link rel="stylesheet" href="../styles.css?v=1.0.1">
   <link rel="stylesheet" href="docs.css">
-  <script src="../main.js" defer onerror="document.documentElement.classList.remove('js')"></script>
+  <script src="../main.js?v=1.0.1" defer></script>
   <link rel="icon" href="../assets/favicon/favicon.ico" sizes="48x48">
   <link rel="icon" href="../assets/favicon/favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="../assets/favicon/apple-touch-icon.png">
@@ -106,7 +104,7 @@
 <p>The <b>hush-relay</b> program is included in the Windows installer, the Linux packages, and inside the Mac app (<code>hush.app/Contents/MacOS/hush-relay</code>). It listens on UDP 3478 by default. For Internet calls, run it on a computer with a reachable numeric public IP address and allow UDP 3478 through the firewall.</p>
 <p>Every client and the relay must use <b>protocol version 3</b>, which is what hush 1.0.0 uses. A client on a different version cannot join, so if calls keep being missed, check that everyone has the same hush release.</p>
 <p>Set the same private <code>HUSH_RELAY_KEY</code> on the relay and every desktop client. The key is 64 hexadecimal characters and protects datagrams sent through the relay; call audio and video are end-to-end encrypted either way. A malformed key is rejected instead of silently disabling authentication. Point each desktop client at the relay with <code>HUSH_RELAY_ADDR</code>, using a numeric <code>IP:port</code> address.</p>
-<p>For the complete beginner-friendly walkthrough, including Windows and Linux commands, key generation, firewall setup, a systemd service, upgrades, and troubleshooting, read the <b><a href="#relay">relay guide</a></b>. The Android app currently has no custom relay-address or relay-key setting.</p>
+<p>For the complete beginner-friendly walkthrough, including Windows, Linux and macOS commands, key generation, firewall setup, a systemd service, upgrades, and troubleshooting, read the <b><a href="#relay">relay guide</a></b>. The Android app currently has no custom relay-address or relay-key setting.</p>
 <p>Self-hosting is for personal, non-commercial calls with invited people. See <a href="#security">SECURITY.md</a> for the full threat model.</p>
 <h3 id="help-legal">Legal</h3>
 <p>Hush is personal-use software for individuals. Read the <a href="#license">Hush Personal-Use License</a> before you install it. The first time you open Hush, it shows the license and asks you to accept it. The button works once you have scrolled to the end.</p>
@@ -177,7 +175,7 @@ $env:HUSH_RELAY_KEY = 'PASTE_YOUR_64_CHARACTER_KEY_HERE'
 <p>Use the same key on the relay and every client. An IPv6 address uses brackets, for example <code>[2001:db8::1]:3478</code>. The relay listens on IPv4 unless you start it with an IPv6 address, for example <code>hush-relay &#x27;[::]:3478&#x27;</code>.</p>
 <p>The current desktop client accepts a numeric <code>IP:port</code> address, not <code>https://</code>, a hostname, or a domain name. If <code>HUSH_RELAY_ADDR</code> is not set, it tries a relay on the same computer at <code>127.0.0.1:3478</code>.</p>
 <p>Environment variables set this way apply only to the current terminal and the program started from it. Set them again in a new terminal.</p>
-<blockquote><p>The Android app currently has no custom relay-address or relay-key setting. These setup commands are for the Windows and Linux desktop clients.</p></blockquote>
+<blockquote><p>The Android app currently has no custom relay-address or relay-key setting. These setup commands are for the Windows, Linux, and macOS desktop clients.</p></blockquote>
 <h3 id="relay-check-that-it-works">Check that it works</h3>
 <ol><li>On the relay, run <code>hush-relay --version</code> and confirm that it starts without an error.</li><li>Start two configured desktop clients.</li><li>Create a meeting on one client and join its code on the other.</li><li>If the call connects, leave the relay running for future calls.</li></ol>
 <p>The relay does not keep a call log or provide a list of active meetings. That is intentional.</p>
@@ -369,7 +367,7 @@ pulseaudio -k &amp;&amp; pulseaudio --start</code></pre>
 <p>Only the latest release receives fixes. Protocol version 3 is required for joining a meeting.</p>
 <h3 id="security-threat-model">Threat model</h3>
 <p>The relay is treated as hostile. It sees source addresses, frame sizes, and timing. It cannot derive the meeting password, the CPaceOQUAKE session key, the MLS group key, or the media keys.</p>
-<p>Since 1.0.0, control datagrams between a client and the relay can be sealed with ChaCha20-Poly1305 under a shared 32-byte <code>HUSH_RELAY_KEY</code>. When both sides have the key, an observer on the path cannot read or forge relay control frames. When the key is not set, hush keeps the legacy unauthenticated relay mode. The relay itself still sees the endpoints, packet sizes, and timing.</p>
+<p>Since 1.0.0, relay datagrams between a client and the relay can be sealed with ChaCha20-Poly1305 under a shared 32-byte <code>HUSH_RELAY_KEY</code>. When both sides have the key, an observer on the path cannot read or forge relay control frames. When the key is not set, hush keeps the legacy unauthenticated relay mode. The relay itself still sees the endpoints, packet sizes, and timing.</p>
 <p>A far call uses no server. The invitation carries a random 256-bit secret, the time it ends, and the host&#x27;s internet addresses. Whoever has the invitation can join until it ends, so it is as sensitive as a meeting code. A quick invitation also names a few ordinary computers of the public BitTorrent network. To find them, hush first asks well-known entry computers of that network. The chosen ones hold the addresses of the host&#x27;s guests for a while under a random-looking number. They see those addresses, the host&#x27;s address, and when each side asks. The host keeps asking them until the call is over, so that people who left can come back. They cannot join, read, or change the call. They can stay silent or give wrong addresses; then hush uses what the others say and sends a limited number of small packets to the wrong address. In the worst case one of them can place itself between two people and pass the encrypted call on, as a relay would. Addresses seen on that network can be recorded by others who watch it. With &quot;Only through my chat&quot; none of those computers is asked, and the guest&#x27;s reply is encrypted for the host.</p>
 <p>In a far call the host and the guests see each other&#x27;s internet address. Guests do not see the addresses of other guests until the host leaves; the goodbye then gives them to the two people next in line, and the addresses of those two to the others. The two also get the invitations, so that latecomers still find the call. Hush uses them there only if that person agreed to the strangers&#x27; computers too. With a VPN, hush uses only the path through the VPN: it does not add an IPv6 address that would go around it and does not ask the home router for a port. Switch the VPN on before you start or join the call. People you already talk to know your earlier address, and an IPv6 connection that already runs can go on beside a VPN that does not carry IPv6.</p>
 <p>A host that is compromised can observe the media it receives and the members it admits. A guest that is compromised can observe the media it receives until the host removes it and a new epoch is committed.</p>

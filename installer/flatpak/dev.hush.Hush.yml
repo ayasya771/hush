@@ -93,7 +93,7 @@ modules:
               </provides>
               <screenshots>
                 <screenshot type="default">
-                  <image>https://raw.githubusercontent.com/ayasya771/hush/main/docs/preview-desktop.png</image>
+                  <image>https://raw.githubusercontent.com/ayasya771/hush/main/docs/assets/og-image.png</image>
                   <caption>Main call window</caption>
                 </screenshot>
               </screenshots>

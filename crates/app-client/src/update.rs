@@ -9,6 +9,7 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const RELEASES_URL: &str = "https://api.github.com/repos/ayasya771/hush/releases/latest";
+const DOWNLOAD_PREFIX: &str = "https://github.com/ayasya771/hush/releases/download/";
 
 type Fetcher = fn(&str) -> Option<String>;
 type Downloader = fn(&str, &Path) -> bool;
@@ -90,6 +91,9 @@ fn asset_details(body: &str, name: &str) -> Option<(String, String)> {
             let end = tail.find("\"name\"").unwrap_or(tail.len());
             let block = &tail[..end];
             let url = json_string(block, "browser_download_url").map(|(url, _)| url.to_string())?;
+            if !url.starts_with(DOWNLOAD_PREFIX) {
+                return None;
+            }
             let hex = json_string(block, "digest")?.0.strip_prefix("sha256:")?;
             if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return None;
@@ -194,6 +198,8 @@ fn windows_fetch(url: &str) -> Option<String> {
         "=https",
         "--max-time",
         "25",
+        "--max-filesize",
+        "1048576",
         url,
     ])
     .output()
@@ -214,6 +220,8 @@ fn windows_download(url: &str, dest: &Path) -> bool {
         "=https",
         "--max-time",
         "1800",
+        "--max-filesize",
+        "268435456",
         "-o",
         &dest.to_string_lossy(),
         url,
@@ -254,13 +262,13 @@ mod tests {
       "label": "",
       "uploader": { "login": "someone" },
       "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "browser_download_url": "https://example.invalid/x64"
+      "browser_download_url": "https://github.com/ayasya771/hush/releases/download/v1.0.1/hush-setup-x64.exe"
     },
     {
       "name": "hush-app.apk",
       "label": null,
       "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-      "browser_download_url": "https://example.invalid/apk"
+      "browser_download_url": "https://github.com/ayasya771/hush/releases/download/v1.0.0/hush-app.apk"
     }
   ]
 }"#;
@@ -275,11 +283,17 @@ mod tests {
             };
             assert_eq!(
                 found("hush-setup-x64.exe"),
-                expected("https://example.invalid/x64", &"a".repeat(64))
+                expected(
+                    "https://github.com/ayasya771/hush/releases/download/v1.0.1/hush-setup-x64.exe",
+                    &"a".repeat(64)
+                )
             );
             assert_eq!(
                 found("hush-app.apk"),
-                expected("https://example.invalid/apk", &"b".repeat(64))
+                expected(
+                    "https://github.com/ayasya771/hush/releases/download/v1.0.0/hush-app.apk",
+                    &"b".repeat(64)
+                )
             );
             assert_eq!(found("hush-setup-arm64.exe"), None);
         }
@@ -289,7 +303,7 @@ mod tests {
     fn an_asset_needs_its_own_valid_sha256_digest() {
         let body = |digest: &str| {
             format!(
-                r#"{{"tag_name":"v1.0.1","assets":[{{"name":"hush-setup-x64.exe"{}"browser_download_url":"https://example.invalid/x64"}},{{"name":"hush-setup-arm64.exe","digest":"sha256:{}","browser_download_url":"https://example.invalid/arm64"}}]}}"#,
+                r#"{{"tag_name":"v1.0.1","assets":[{{"name":"hush-setup-x64.exe"{}"browser_download_url":"https://github.com/ayasya771/hush/releases/download/v1/hush-setup-x64.exe"}},{{"name":"hush-setup-arm64.exe","digest":"sha256:{}","browser_download_url":"https://github.com/ayasya771/hush/releases/download/v1/hush-setup-arm64.exe"}}]}}"#,
                 if digest.is_empty() {
                     String::new()
                 } else {

@@ -689,11 +689,16 @@ fn unhex_key(value: &str) -> Option<[u8; 32]> {
 }
 
 fn profile_body(profile: &LocalProfile) -> String {
+    let device = if cfg!(target_os = "android") {
+        String::new()
+    } else {
+        format!("device={}\n", hex_key(&profile.device_key))
+    };
     format!(
-        "name={}\ntheme={}\ndevice={}\nlicense={}\n",
+        "name={}\ntheme={}\n{}license={}\n",
         profile.name.replace(['\r', '\n'], " "),
         if profile.dark_mode { "dark" } else { "light" },
-        hex_key(&profile.device_key),
+        device,
         if profile.license_accepted {
             LICENSE_VERSION
         } else {
@@ -1439,6 +1444,18 @@ pub fn publish_update(version: String, url: String, digest: String) {
             ui.set_update_available(true);
             ui.set_update_label(format!("Update to {version}").into());
         }
+    });
+}
+
+fn spawn_update_check() {
+    std::thread::spawn(|| {
+        let Some((version, url, digest)) = update::check_release() else {
+            return;
+        };
+        if !update::is_newer(&version, APP_VERSION) {
+            return;
+        }
+        publish_update(version, url, digest);
     });
 }
 
@@ -3217,10 +3234,15 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let path = profile_path.clone();
         ui.on_license_accepted(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
-            {
+            let was_accepted = {
                 let mut p = profile_ref.borrow_mut();
+                let was = p.license_accepted;
                 p.license_accepted = true;
                 let _ = save_profile(&path, &p);
+                was
+            };
+            if !was_accepted {
+                spawn_update_check();
             }
             #[cfg(target_os = "macos")]
             let _ = bind_lan_discovery_udp();
@@ -3273,16 +3295,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
             });
         });
     }
-    {
-        std::thread::spawn(|| {
-            let Some((version, url, digest)) = update::check_release() else {
-                return;
-            };
-            if !update::is_newer(&version, APP_VERSION) {
-                return;
-            }
-            publish_update(version, url, digest);
-        });
+    if profile.borrow().license_accepted {
+        spawn_update_check();
     }
 
     screen::attach(&ui);

@@ -1,4 +1,6 @@
 const root = document.documentElement;
+root.classList.add('js');
+try { root.dataset.lights = { dark: 'off', light: 'on' }[localStorage.getItem('hush-theme')] ?? ''; } catch {}
 const dark = matchMedia('(prefers-color-scheme: dark)');
 const lights = document.getElementById('lights');
 

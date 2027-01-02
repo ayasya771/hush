@@ -30,7 +30,7 @@ The relay is treated as hostile. It sees source addresses, frame sizes, and
 timing. It cannot derive the meeting password, the CPaceOQUAKE session key,
 the MLS group key, or the media keys.
 
-Since 1.0.0, control datagrams between a client and the relay can be sealed
+Since 1.0.0, relay datagrams between a client and the relay can be sealed
 with ChaCha20-Poly1305 under a shared 32-byte `HUSH_RELAY_KEY`. When both sides
 have the key, an observer on the path cannot read or forge relay control
 frames. When the key is not set, hush keeps the legacy unauthenticated relay

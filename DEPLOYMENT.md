@@ -141,7 +141,7 @@ The current desktop client accepts a numeric `IP:port` address, not `https://`, 
 
 Environment variables set this way apply only to the current terminal and the program started from it. Set them again in a new terminal.
 
-> The Android app currently has no custom relay-address or relay-key setting. These setup commands are for the Windows and Linux desktop clients.
+> The Android app currently has no custom relay-address or relay-key setting. These setup commands are for the Windows, Linux, and macOS desktop clients.
 
 ## Check that it works
 

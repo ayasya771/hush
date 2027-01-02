@@ -17,7 +17,7 @@ class CallService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        goToForeground(NOTIFICATION, "You are in a call", soundAndCamera())
+        if (!goToForeground(NOTIFICATION, "You are in a call", soundAndCamera())) stopSelf()
         return START_NOT_STICKY
     }
 
@@ -38,7 +38,7 @@ internal fun Context.soundAndCamera(): Int {
         .fold(0, Int::or)
 }
 
-internal fun Service.goToForeground(id: Int, title: String, kinds: Int) {
+internal fun Service.goToForeground(id: Int, title: String, kinds: Int): Boolean {
     val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel("call", "Calls", NotificationManager.IMPORTANCE_LOW)
@@ -61,9 +61,14 @@ internal fun Service.goToForeground(id: Int, title: String, kinds: Int) {
         .setContentIntent(back)
         .setOngoing(true)
         .build()
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || kinds == 0) {
-        startForeground(id, notification)
-    } else {
-        startForeground(id, notification, kinds)
+    return try {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || kinds == 0) {
+            startForeground(id, notification)
+        } else {
+            startForeground(id, notification, kinds)
+        }
+        true
+    } catch (_: SecurityException) {
+        false
     }
 }

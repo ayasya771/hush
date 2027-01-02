@@ -296,11 +296,21 @@ class MainActivity : NativeActivity() {
             connection = secure
             secure.connectTimeout = FETCH_TIMEOUT_MS
             secure.readTimeout = FETCH_TIMEOUT_MS
-            secure.setRequestProperty("User-Agent", USER_AGENT)
+            secure.setRequestProperty("User-Agent", userAgent)
             if (secure.responseCode != 200) {
                 null
             } else {
-                secure.inputStream.bufferedReader().use { it.readText() }
+                val bytes = java.io.ByteArrayOutputStream()
+                val chunk = ByteArray(8192)
+                secure.inputStream.use { input ->
+                    while (true) {
+                        val read = input.read(chunk)
+                        if (read < 0) break
+                        if (bytes.size() + read > FETCH_LIMIT_BYTES) return null
+                        bytes.write(chunk, 0, read)
+                    }
+                }
+                String(bytes.toByteArray(), Charsets.UTF_8)
             }
         } catch (_: Exception) {
             null
@@ -320,12 +330,25 @@ class MainActivity : NativeActivity() {
             connection = secure
             secure.connectTimeout = DOWNLOAD_TIMEOUT_MS
             secure.readTimeout = DOWNLOAD_TIMEOUT_MS
-            secure.setRequestProperty("User-Agent", USER_AGENT)
+            secure.setRequestProperty("User-Agent", userAgent)
             if (secure.responseCode != 200) {
                 false
             } else {
+                var total = 0L
                 secure.inputStream.use { input ->
-                    target.outputStream().use { output -> input.copyTo(output) }
+                    target.outputStream().use { output ->
+                        val chunk = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = input.read(chunk)
+                            if (read < 0) break
+                            total += read
+                            if (total > DOWNLOAD_LIMIT_BYTES) {
+                                target.delete()
+                                return false
+                            }
+                            output.write(chunk, 0, read)
+                        }
+                    }
                 }
                 true
             }
@@ -338,6 +361,10 @@ class MainActivity : NativeActivity() {
 
     external fun installApk(path: String): Boolean
 
+    private val userAgent: String by lazy {
+        "hush/" + packageManager.getPackageInfo(packageName, 0).versionName
+    }
+
     companion object {
         private val MEDIA_PERMISSIONS = arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
         private val NOTICE_PERMISSIONS = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -347,8 +374,9 @@ class MainActivity : NativeActivity() {
         }
         private const val REQUEST_CODE = 7101
         private const val SCREEN_REQUEST = 7102
-        private const val USER_AGENT = "hush/1.0.0"
         private const val FETCH_TIMEOUT_MS = 25_000
         private const val DOWNLOAD_TIMEOUT_MS = 1_800_000
+        private const val FETCH_LIMIT_BYTES = 1_048_576
+        private const val DOWNLOAD_LIMIT_BYTES = 268_435_456L
     }
 }

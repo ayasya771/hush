@@ -62,7 +62,10 @@ class ScreenService : Service() {
         } else {
             0
         }
-        goToForeground(NOTIFICATION, "Everyone in the call sees your screen", kind)
+        if (!goToForeground(NOTIFICATION, "Everyone in the call sees your screen", kind)) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         val consent = intent?.let(::consentIn)
         if (projection == null && (consent == null || !open(consent))) stopSelf()
         return START_NOT_STICKY
@@ -77,40 +80,45 @@ class ScreenService : Service() {
         }
 
     private fun open(consent: Intent): Boolean {
-        val manager = getSystemService(MediaProjectionManager::class.java)
-        val granted = manager.getMediaProjection(Activity.RESULT_OK, consent) ?: return false
-        thread.start()
-        handler = Handler(thread.looper)
-        projection = granted
-        granted.registerCallback(
-            object : MediaProjection.Callback() {
-                override fun onStop() = stopSelf()
-                override fun onCapturedContentResize(width: Int, height: Int) =
-                    fit(Size(width, height))
-            },
-            handler
-        )
-        screenOpened()
-        isOpen = true
-        val size = shrunk(wholeScreen())
-        val first = newReader(size)
-        reader = first
-        display = granted.createVirtualDisplay(
-            "hush",
-            size.width,
-            size.height,
-            resources.displayMetrics.densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            first.surface,
-            null,
-            handler
-        )
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            getSystemService(DisplayManager::class.java).registerDisplayListener(turns, handler)
+        try {
+            val manager = getSystemService(MediaProjectionManager::class.java)
+            val granted = manager.getMediaProjection(Activity.RESULT_OK, consent) ?: return false
+            thread.start()
+            handler = Handler(thread.looper)
+            projection = granted
+            granted.registerCallback(
+                object : MediaProjection.Callback() {
+                    override fun onStop() = stopSelf()
+                    override fun onCapturedContentResize(width: Int, height: Int) =
+                        fit(Size(width, height))
+                },
+                handler
+            )
+            val size = shrunk(wholeScreen())
+            val first = newReader(size)
+            reader = first
+            val created = granted.createVirtualDisplay(
+                "hush",
+                size.width,
+                size.height,
+                resources.displayMetrics.densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                first.surface,
+                null,
+                handler
+            ) ?: return false
+            display = created
+            screenOpened()
+            isOpen = true
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                getSystemService(DisplayManager::class.java).registerDisplayListener(turns, handler)
+            }
+            Toast.makeText(this, "Open another app to show it. hush itself stays hidden.", Toast.LENGTH_LONG)
+                .show()
+            return true
+        } catch (_: Exception) {
+            return false
         }
-        Toast.makeText(this, "Open another app to show it. hush itself stays hidden.", Toast.LENGTH_LONG)
-            .show()
-        return true
     }
 
     private fun wholeScreen(): Size {
@@ -162,16 +170,18 @@ class ScreenService : Service() {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 getSystemService(DisplayManager::class.java).unregisterDisplayListener(turns)
             }
-            handler.removeCallbacks(show)
-            handler.post {
-                display?.release()
-                newest?.close()
-                newest = null
-                reader?.close()
-                reader = null
-                projection?.stop()
+            if (::handler.isInitialized) {
+                handler.removeCallbacks(show)
+                handler.post {
+                    display?.release()
+                    newest?.close()
+                    newest = null
+                    reader?.close()
+                    reader = null
+                    projection?.stop()
+                }
             }
-            thread.quitSafely()
+            if (thread.isAlive) thread.quitSafely()
             screenClosed()
         }
         super.onDestroy()

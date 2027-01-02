@@ -109,7 +109,7 @@ DESKTOP_EOF
   </provides>
   <screenshots>
     <screenshot type="default">
-      <image>https://raw.githubusercontent.com/ayasya771/hush/main/docs/preview-desktop.png</image>
+      <image>https://raw.githubusercontent.com/ayasya771/hush/main/docs/assets/og-image.png</image>
       <caption>Main call window</caption>
     </screenshot>
   </screenshots>
@@ -180,7 +180,7 @@ Description: Private peer-to-peer video calls
  Hush lets you talk to the people you choose, face to face, with nobody else
  listening in and nothing left behind. No accounts, no phone numbers, no email
  required. End-to-end encrypted. No history.
-Depends: libc6 (>= 2.35), libglib2.0-0t64 (>= 2.64) | libglib2.0-0 (>= 2.64), libgtk-3-0t64 (>= 3.24) | libgtk-3-0 (>= 3.24), libgdk-pixbuf-2.0-0 (>= 2.40), libasound2t64 (>= 1.2) | libasound2 (>= 1.2), libpulse0 (>= 14), libpipewire-0.3-0t64 (>= 0.3) | libpipewire-0.3-0 (>= 0.3), libv4l-0 (>= 1.20), libudev1 (>= 245), libfontconfig1, libgbm1, libxcb1, libegl1, libgl1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrender1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1
+Depends: libc6 (>= 2.39), libglib2.0-0t64 (>= 2.64) | libglib2.0-0 (>= 2.64), libgtk-3-0t64 (>= 3.24) | libgtk-3-0 (>= 3.24), libgdk-pixbuf-2.0-0 (>= 2.40), libasound2t64 (>= 1.2) | libasound2 (>= 1.2), libpulse0 (>= 14), libpipewire-0.3-0t64 (>= 0.3) | libpipewire-0.3-0 (>= 0.3), libv4l-0 (>= 1.20), libudev1 (>= 245), libfontconfig1, libgbm1, libxcb1, libegl1, libgl1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrender1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1
 CONTROL_EOF
         cat > "$DEB_DIR/DEBIAN/postinst" <<'POSTINST_EOF'
 #!/bin/bash
