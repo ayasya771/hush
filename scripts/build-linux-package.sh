@@ -15,6 +15,7 @@ VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -n1 | tr
 APP_NAME="hush"
 HOST_ARCH=$(uname -m)
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "$ROOT" log -1 --format=%ct 2>/dev/null || date +%s)}"
+export CARGO_INCREMENTAL=0
 export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$ROOT=/hush"
 
 write_launcher() {
@@ -99,13 +100,13 @@ DESKTOP_EOF
       <li>End-to-end encrypted calls</li>
       <li>No accounts, no phone numbers, no email required</li>
       <li>No call history, no recordings, no saved media</li>
-      <li>Personal-use license, not open source</li>
+      <li>Open source under the Apache-2.0 license</li>
     </ul>
   </description>
   <url type="homepage">https://github.com/ayasya771/hush</url>
   <url type="bugtracker">https://github.com/ayasya771/hush/issues</url>
   <url type="help">https://github.com/ayasya771/hush#reporting-a-problem</url>
-  <project_license>LicenseRef-Hush-Personal-Use</project_license>
+  <project_license>Apache-2.0</project_license>
   <launchable type="desktop-id">hush.desktop</launchable>
   <provides>
     <binary>hush</binary>
@@ -118,7 +119,7 @@ DESKTOP_EOF
     </screenshot>
   </screenshots>
   <releases>
-    <release version="$VERSION" date="$(date +%Y-%m-%d)"/>
+    <release version="$VERSION" date="$(date -u -d "@$SOURCE_DATE_EPOCH" +%Y-%m-%d 2>/dev/null || date -u +%Y-%m-%d)"/>
   </releases>
 </component>
 META_EOF
@@ -217,7 +218,7 @@ Name:           $APP_NAME
 Version:        $VERSION
 Release:        1%{?dist}
 Summary:        Private peer-to-peer video calls
-License:        LicenseRef-Hush-Personal-Use
+License:        Apache-2.0
 URL:            https://github.com/ayasya771/hush
 Source0:        %{name}-%{version}.tar.gz
 

@@ -86,6 +86,7 @@ $env:AR_aarch64_pc_windows_gnullvm = Join-Path $MingwBin "llvm-ar.exe"
 $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = "-C target-feature=+crt-static --remap-path-prefix=$Root=/hush"
 $env:CARGO_TARGET_I686_PC_WINDOWS_MSVC_RUSTFLAGS = "-C target-feature=+crt-static --remap-path-prefix=$Root=/hush"
 $env:CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_RUSTFLAGS = "--remap-path-prefix=$Root=/hush"
+$env:CARGO_INCREMENTAL = "0"
 if (-not $env:SOURCE_DATE_EPOCH) {
     $gitEpoch = (git -C $Root log -1 --format=%ct 2>$null)
     if ($gitEpoch) { $env:SOURCE_DATE_EPOCH = $gitEpoch.Trim() }
@@ -129,7 +130,8 @@ foreach ($Entry in $Targets) {
     New-Item -ItemType Directory -Force $Payload | Out-Null
     Copy-Item $Client (Join-Path $Payload "hush.exe")
     Copy-Item $Relay (Join-Path $Payload "hush-relay.exe")
-    Copy-Item (Join-Path $Root "LICENSE") (Join-Path $Payload "readme.txt")
+    Copy-Item (Join-Path $Root "README.md") (Join-Path $Payload "readme.txt")
+    Copy-Item (Join-Path $Root "LICENSE") (Join-Path $Payload "LICENSE")
     Copy-Item (Join-Path $Root "THIRD-PARTY-NOTICES.md") (Join-Path $Payload "THIRD-PARTY-NOTICES.md")
     Sign-IfConfigured (Join-Path $Payload "hush.exe")
     Sign-IfConfigured (Join-Path $Payload "hush-relay.exe")

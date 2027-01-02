@@ -1,4 +1,4 @@
-name: release
+name: release-linux
 
 on:
   push:
@@ -12,81 +12,31 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  windows-installers:
-    name: windows installers
-    runs-on: windows-latest
+  linux-packages:
+    name: linux packages (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: write
       id-token: write
       attestations: write
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - name: version check
-        if: github.ref_type == 'tag'
-        shell: bash
-        run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1 | tr -d '\r')
-          if [ "${GITHUB_REF_NAME#v}" != "${version}" ]; then
-            echo "tag ${GITHUB_REF_NAME} does not match version ${version}"
-            exit 1
-          fi
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: 1.100.1
-          targets: x86_64-pc-windows-msvc, i686-pc-windows-msvc, aarch64-pc-windows-gnullvm
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - name: install nsis
-        run: choco install nsis -y --no-progress
-      - name: build installers
-        env:
-          WINDOWS_SIGN_PFX_BASE64: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.WINDOWS_SIGN_PFX_BASE64 || '' }}
-          WINDOWS_SIGN_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.WINDOWS_SIGN_PASSWORD || '' }}
-        run: pwsh -File scripts/build-windows-installers.ps1
-      - name: sign checksums (minisign optional)
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        shell: bash
-        env:
-          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
-          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
-        run: |
-          if [ -z "${MINISIGN_SECRET_KEY:-}" ]; then
-            echo "MINISIGN_SECRET_KEY not set; skipping minisign signature"
-            exit 0
-          fi
-          command -v minisign >/dev/null 2>&1 || choco install minisign -y --no-progress
-          trap 'rm -f "$RUNNER_TEMP/minisign.key"' EXIT
-          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/minisign.key"
-          printf '%s\n' "${MINISIGN_PASSWORD:-}" | minisign -S -s "$RUNNER_TEMP/minisign.key" -m dist/windows/SHA256SUMS-windows.txt
-      - name: attest build provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: dist/windows/*.exe
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: hush-windows-installers
-          path: dist/windows/*
-          if-no-files-found: error
-      - name: upload to release
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844 # v1
-        with:
-          files: dist/windows/*
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact_name: hush-linux-x86_64
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            artifact_name: hush-linux-arm64
 
-  android-package:
-    name: android package
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      id-token: write
-      attestations: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+
       - name: version check
         if: github.ref_type == 'tag'
         run: |
@@ -95,41 +45,41 @@ jobs:
             echo "tag ${GITHUB_REF_NAME} does not match version ${version}"
             exit 1
           fi
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: 1.100.1
-          targets: aarch64-linux-android, x86_64-linux-android
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
-        with:
-          distribution: temurin
-          java-version: 17
-      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
-        with:
-          packages: ""
-      - name: install sdk parts
-        run: |
-          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0" "ndk;30.0.16248370"
-      - name: install cargo-ndk
-        run: cargo install cargo-ndk --locked
-      - name: build package
+
+      - name: build packages (Ubuntu 24.04 container)
         env:
-          HUSH_KEYSTORE_BASE64: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.HUSH_KEYSTORE_BASE64 || '' }}
-          HUSH_KEYSTORE_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.HUSH_KEYSTORE_PASSWORD || '' }}
-          HUSH_KEYSTORE_ALIAS: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.HUSH_KEYSTORE_ALIAS || '' }}
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
         run: |
-          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
-            [[ -n "$HUSH_KEYSTORE_BASE64" && -n "$HUSH_KEYSTORE_PASSWORD" && -n "$HUSH_KEYSTORE_ALIAS" ]] || { echo "Release APK signing secrets are required for tagged releases" >&2; exit 1; }
-            trap 'rm -f "$RUNNER_TEMP/hush-release.jks"' EXIT
-            printf '%s' "$HUSH_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/hush-release.jks"
-            export HUSH_KEYSTORE_PATH="$RUNNER_TEMP/hush-release.jks"
+          docker run --rm \
+            -v "$PWD:/src" \
+            -w /src \
+            -e TARGET \
+            -e ARCH \
+            ubuntu:24.04 bash -c '
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          base="build-essential pkg-config curl ca-certificates wget file xz-utils libclang-dev clang"
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends $base \
+            libglib2.0-dev libgtk-3-dev libx11-dev libxcb1-dev libxcb-render0-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libwayland-dev \
+            libasound2-dev libpulse-dev libdbus-1-dev libv4l-dev libudev-dev \
+            libfontconfig-dev libfreetype-dev libssl-dev rpm libpipewire-0.3-dev \
+            libgbm-dev libfuse2
+          curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.100.1
+          . /root/.cargo/env
+          rustup target add "$TARGET"
+          export CARGO_TARGET_DIR=/src/target
+          if [ "$ARCH" = "aarch64" ]; then
+            export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=lld -C link-arg=-B$(rustc --print sysroot)/lib/rustlib/aarch64-unknown-linux-gnu/bin/gcc-ld"
           fi
-          bash scripts/build-android-package.sh
-          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
-            for apk in dist/android/*.apk; do
-              "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose "$apk"
-            done
-          fi
+          export APPIMAGE_EXTRACT_AND_RUN=1
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct 2>/dev/null || date +%s)"
+          bash scripts/build-linux-package.sh "$TARGET"
+          mv dist/linux/SHA256SUMS "dist/linux/SHA256SUMS-${ARCH}"
+          '
+
       - name: sign checksums (minisign optional)
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         env:
@@ -143,238 +93,27 @@ jobs:
           command -v minisign >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq minisign)
           trap 'rm -f "$RUNNER_TEMP/minisign.key"' EXIT
           printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/minisign.key"
-          printf '%s\n' "${MINISIGN_PASSWORD:-}" | minisign -S -s "$RUNNER_TEMP/minisign.key" -m dist/android/SHA256SUMS-android.txt
-      - name: attest build provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: dist/android/*.apk
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: hush-android-package
-          path: dist/android/*
-          if-no-files-found: error
-      - name: upload to release
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844 # v1
-        with:
-          files: dist/android/*
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          printf '%s\n' "${MINISIGN_PASSWORD:-}" | minisign -S -s "$RUNNER_TEMP/minisign.key" -m "dist/linux/SHA256SUMS-${{ matrix.arch }}"
 
-  macos-app:
-    name: macos app
-    runs-on: macos-latest
-    permissions:
-      contents: write
-      id-token: write
-      attestations: write
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: 1.100.1
-          targets: aarch64-apple-darwin
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - name: version check
-        if: github.ref_type == 'tag'
-        run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1 | tr -d '\r')
-          if [ "${GITHUB_REF_NAME#v}" != "${version}" ]; then
-            echo "tag ${GITHUB_REF_NAME} does not match version ${version}"
-            exit 1
-          fi
-      - name: build app
-        env:
-          APPLE_SIGN_IDENTITY: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_SIGN_IDENTITY || '' }}
-          APPLE_SIGN_P12_BASE64: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_SIGN_P12_BASE64 || '' }}
-          APPLE_SIGN_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_SIGN_PASSWORD || '' }}
-          APPLE_NOTARY_KEY_JSON: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_NOTARY_KEY_JSON || '' }}
-        run: bash scripts/build-macos-app.sh
-      - name: check installers
-        run: |
-          hdiutil verify dist/macos/hush-*-arm64.dmg
-          pkgutil --payload-files dist/macos/hush-*-arm64.pkg > "$RUNNER_TEMP/pkg-files.txt"
-          grep -q 'Applications/hush.app/Contents/MacOS/hush$' "$RUNNER_TEMP/pkg-files.txt"
-          grep -q 'Applications/hush.app/Contents/MacOS/hush-relay$' "$RUNNER_TEMP/pkg-files.txt"
-      - name: try the app
-        run: |
-          mkdir trial
-          log="$PWD/trial/hush.log"
-          touch "$log"
-          ditto -x -k dist/macos/hush-*-arm64.zip "$RUNNER_TEMP/trial"
-          app="$RUNNER_TEMP/trial/hush.app"
-          codesign --verify --deep --strict --verbose=2 "$app"
-          "$app/Contents/MacOS/hush" --version
-          "$app/Contents/MacOS/hush-relay" --version
-          for attempt in 1 2 3; do
-            echo "start $attempt"
-            open --stdout "$log" --stderr "$log" "$app" || true
-            sleep 20
-            if pgrep -x hush; then
-              screencapture -x trial/screen.png || true
-              exit 0
-            fi
-          done
-          cat "$log"
-          exit 1
-      - name: collect crash reports
-        if: failure()
-        run: |
-          sleep 10
-          mkdir -p trial
-          cat trial/hush.log || true
-          cp "$HOME"/Library/Logs/DiagnosticReports/hush* trial/ || true
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with:
-          name: hush-macos-trial
-          path: trial
-          if-no-files-found: ignore
-      - name: sign checksums (minisign optional)
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        env:
-          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
-          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
-        run: |
-          if [ -z "${MINISIGN_SECRET_KEY:-}" ]; then
-            echo "MINISIGN_SECRET_KEY not set; skipping minisign signature"
-            exit 0
-          fi
-          command -v minisign >/dev/null 2>&1 || brew install minisign
-          trap 'rm -f "$RUNNER_TEMP/minisign.key"' EXIT
-          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/minisign.key"
-          printf '%s\n' "${MINISIGN_PASSWORD:-}" | minisign -S -s "$RUNNER_TEMP/minisign.key" -m dist/macos/SHA256SUMS-macos.txt
       - name: attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
-            dist/macos/hush-*-arm64.zip
-            dist/macos/hush-*-arm64.dmg
-            dist/macos/hush-*-arm64.pkg
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: hush-macos-app
-          path: dist/macos/*
-          if-no-files-found: error
-      - name: upload to release
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844 # v1
-        with:
-          files: dist/macos/*
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+            dist/linux/*.AppImage
+            dist/linux/*.deb
+            dist/linux/*.rpm
 
-  build:
-    name: ${{ matrix.artifact }}
-    runs-on: ${{ matrix.os }}
-    permissions:
-      contents: write
-      id-token: write
-      attestations: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            artifact: hush-windows-x64
-            ext: .exe
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            artifact: hush-linux-x64
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: upload artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: 1.100.1
-          targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - name: version check
-        if: github.ref_type == 'tag'
-        shell: bash
-        run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1 | tr -d '\r')
-          if [ "${GITHUB_REF_NAME#v}" != "${version}" ]; then
-            echo "tag ${GITHUB_REF_NAME} does not match version ${version}"
-            exit 1
-          fi
-      - name: linux libraries
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config libclang-dev clang \
-            libglib2.0-dev libgtk-3-dev libx11-dev libxcb1-dev libxcb-render0-dev \
-            libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libwayland-dev \
-            libasound2-dev libpulse-dev libdbus-1-dev libv4l-dev libudev-dev \
-            libfontconfig-dev libfreetype-dev libssl-dev libpipewire-0.3-dev \
-            libgbm-dev
-      - name: build
-        shell: bash
-        env:
-          CARGO_INCREMENTAL: "0"
-        run: |
-          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct 2>/dev/null || date +%s)"
-          SRC_ROOT="$(cygpath -w "$PWD" 2>/dev/null || pwd)"
-          export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static --remap-path-prefix=${SRC_ROOT}=/hush"
-          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="--remap-path-prefix=${SRC_ROOT}=/hush"
-          cargo build --release --locked -p app-client -p core-relay --target ${{ matrix.target }}
-      - name: stage
-        shell: bash
-        run: |
-          mkdir -p bundle
-          cp LICENSE "bundle/LICENSE-${{ matrix.artifact }}"
-          cp THIRD-PARTY-NOTICES.md "bundle/THIRD-PARTY-NOTICES-${{ matrix.artifact }}.md"
-          cp target/${{ matrix.target }}/release/app-client${{ matrix.ext }} bundle/app-client-${{ matrix.artifact }}${{ matrix.ext }}
-          cp target/${{ matrix.target }}/release/core-relay${{ matrix.ext }} bundle/core-relay-${{ matrix.artifact }}${{ matrix.ext }}
-          cargo tree --locked --prefix none > bundle/dependencies-${{ matrix.artifact }}.txt
-      - name: checksums
-        shell: bash
-        run: |
-          cd bundle
-          sums="$RUNNER_TEMP/SHA256SUMS-${{ matrix.artifact }}"
-          (sha256sum * || shasum -a 256 *) > "$sums"
-          mv "$sums" "SHA256SUMS-${{ matrix.artifact }}"
-      - name: sign checksums (minisign optional)
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        shell: bash
-        env:
-          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
-          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
-        run: |
-          if [ -z "${MINISIGN_SECRET_KEY:-}" ]; then
-            echo "MINISIGN_SECRET_KEY not set; skipping minisign signature"
-            exit 0
-          fi
-          if ! command -v minisign >/dev/null 2>&1; then
-            if [ "${RUNNER_OS}" = "Windows" ]; then
-              choco install minisign -y --no-progress
-            else
-              sudo apt-get update -qq && sudo apt-get install -y -qq minisign
-            fi
-          fi
-          trap 'rm -f "$RUNNER_TEMP/minisign.key"' EXIT
-          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/minisign.key"
-          printf '%s\n' "${MINISIGN_PASSWORD:-}" | minisign -S -s "$RUNNER_TEMP/minisign.key" -m "bundle/SHA256SUMS-${{ matrix.artifact }}"
-      - name: attest build provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: |
-            bundle/app-client-*
-            bundle/core-relay-*
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: ${{ matrix.artifact }}
-          path: bundle
+          name: ${{ matrix.artifact_name }}
+          path: dist/linux/*
           if-no-files-found: error
+
       - name: upload to release
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844 # v1
         with:
-          files: bundle/*
+          files: dist/linux/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

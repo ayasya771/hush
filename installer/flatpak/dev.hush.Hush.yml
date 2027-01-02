@@ -81,13 +81,13 @@ modules:
                   <li>End-to-end encrypted calls</li>
                   <li>No accounts, no phone numbers, no email required</li>
                   <li>No call history, no recordings, no saved media</li>
-                  <li>Personal-use license, not open source</li>
+                  <li>Open source under the Apache-2.0 license</li>
                 </ul>
               </description>
               <url type="homepage">https://github.com/ayasya771/hush</url>
               <url type="bugtracker">https://github.com/ayasya771/hush/issues</url>
               <url type="help">https://github.com/ayasya771/hush#reporting-a-problem</url>
-              <project_license>LicenseRef-Hush-Personal-Use</project_license>
+              <project_license>Apache-2.0</project_license>
               <launchable type="desktop-id">hush.desktop</launchable>
               <provides>
                 <binary>hush</binary>
@@ -100,7 +100,7 @@ modules:
                 </screenshot>
               </screenshots>
               <releases>
-                <release version="1.0.1" date="2026-12-31"/>
+                <release version="2.0.0" date="2027-01-02"/>
               </releases>
             </component>
             EOF

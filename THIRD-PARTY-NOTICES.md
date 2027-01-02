@@ -1,7 +1,8 @@
 # Third-party notices
 
-hush is proprietary software. It is distributed under the personal-use license
-in [LICENSE](LICENSE). The components below remain under their own licenses.
+hush is open-source software licensed under the Apache License, Version 2.0
+([LICENSE](LICENSE)); brand marks are governed separately by [TRADEMARKS.md](TRADEMARKS.md).
+The third-party components below remain under their own licenses.
 
 The release pipeline lists the Rust dependency graph of the desktop binaries
 in `dependencies-*.txt` files attached to tagged releases.

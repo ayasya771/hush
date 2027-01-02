@@ -19,7 +19,8 @@ meeting passwords, or captured media in a report.
 
 | Version | Status |
 | --- | --- |
-| 1.0.x | Supported |
+| 2.0.x | Supported (Protocol v4) |
+| 1.0.x | Unsupported (Protocol v3) |
 
 Only the latest release receives fixes. Protocol version 4 is required for
 joining a meeting (v3 `P2C3` probes receive an explicit upgrade notice).
@@ -30,11 +31,20 @@ The relay is treated as hostile. It sees source addresses, frame sizes, and
 timing. It cannot derive the meeting password, the CPaceOQUAKE session key,
 the MLS group key, or the media keys.
 
-Since 1.0.0, relay datagrams between a client and the relay can be sealed
-with ChaCha20-Poly1305 under a shared 32-byte `HUSH_RELAY_KEY`. When both sides
-have the key, an observer on the path cannot read or forge relay control
-frames. When the key is not set, hush keeps the legacy unauthenticated relay
-mode. The relay itself still sees the endpoints, packet sizes, and timing.
+In Protocol v4, relay datagrams between a client and the relay are protected
+with ChaCha20-Poly1305 using per-client ephemeral P-384 ECDHE session keys
+(`RelaySessionInit`/`RelaySessionAck`), authenticated under a shared 32-byte
+`HUSH_RELAY_KEY` when configured. When both sides share the key, an observer
+on the path cannot read or forge relay control frames, and sibling clients
+sharing the same PSK cannot decrypt each other's relay transport envelopes.
+When `HUSH_RELAY_KEY` is not set, hush keeps unauthenticated relay transport.
+Enabling **Zero-Trace Relay** mode disables BitTorrent DHT, UPnP/NAT-PMP, LAN
+discovery, direct-IP failover, and automatic GitHub update checks, routing all
+signaling and media exclusively through the configured relay (or an optional
+2-hop relay chain). Enabling **CBR Traffic Shaping** pads packets to fixed size
+buckets, injects dummy cover packets, disables audio DTX, and adds bounded
+timing jitter on UDP 3478 to mitigate traffic analysis; a global passive
+observer may still correlate coarse session start/stop activity and endpoints.
 
 A far call uses no server. The invitation carries a random 256-bit secret, the
 time it ends, and the host's internet addresses. Whoever has the invitation can
@@ -68,20 +78,21 @@ it admits. A guest that is compromised can observe the media it receives until
 the host removes it and a new epoch is committed.
 
 The client trusts the operating system for camera, microphone, and screen
-capture, and trusts the local filesystem for the profile record that holds the
-device identity.
+capture, and trusts the local filesystem and OS keystore for the profile record
+that holds the sealed device identity and pinned relay URI.
 
 ## Known limits
 
-- Relay datagrams are encrypted and authenticated only when the relay
-  and the clients share `HUSH_RELAY_KEY`. Without the key, an attacker on the
-  path can observe who is talking to whom and when and can tamper with the
-  datagrams it carries. Even with the key, on-path observers still see the
-  client and relay endpoints, packet sizes, and timing.
-- To let far guests in, hush asks the home router over UPnP or NAT-PMP to open
-  one UDP port for the call and closes it when the call ends. If hush is stopped
-  abruptly, the router may keep the port open for up to two hours, and some
-  routers keep it until they are restarted.
+- Relay datagrams are authenticated only when the relay and the clients share
+  `HUSH_RELAY_KEY`. Without the key, an active attacker on the path can tamper
+  with or impersonate the relay handshake. Even with `HUSH_RELAY_KEY`,
+  Zero-Trace Relay mode, and CBR Traffic Shaping enabled, a relay operator or
+  on-path observer still sees the client endpoint address and coarse session
+  timing.
+- To let far guests in (Standard mode only), hush asks the home router over
+  UPnP or NAT-PMP to open one UDP port for the call and closes it when the call
+  ends. If hush is stopped abruptly, the router may keep the port open for up
+  to two hours, and some routers keep it until they are restarted.
 - When one network gives every connection a new port, the other side tries up to
   3,000 ports of that address with small packets for a few seconds. The same can
   happen when someone takes over a call.
@@ -93,20 +104,31 @@ device identity.
   for that sender, or to an endpoint already admitted to the room. The current
   relay protocol has no per-device proof for migrating an active registration
   after a network or socket change; another admitted room member must keep or
-  re-register the slot. Room membership, slot registrants, and pending joins per
-  slot are capped at 256 entries each to bound relay state and forwarding work.
+  re-register the slot. Room membership is capped at 32 members per room, and
+  slot registrants and pending joins per slot are capped at 256 entries each to
+  bound relay state and forwarding work.
 - A missed call is reported after a few bounded retries inside the join window.
   No call history is kept and no callback is attempted later.
 - Screen-capture protection works on Android, Windows 10 (2004 or later), and
-  macOS 14+ (`NSWindow.sharingType = .none` + active capture warning toast),
+  macOS 14+ (`NSWindow.sharingType = .none` + background capture warning watch),
   not on Linux. On iOS/iPadOS, `crates/app-client-ios` provides the
-  `HushSecureContainer`, `HushCaptureMonitor`, and `HushKeychain` security foundation. It covers the hush window only; other windows, notifications, and the system UI remain capturable. hush cannot detect every recording tool or device camera; during a meeting it shows a separate warning for screenshot attempts (Print Screen, Win+Shift+S, screenshots placed on the clipboard, screenshot tools) and for recording attempts it can observe (Win+Alt+R/G, known recording tools started or brought forward, and Android 15+ screen-recording callbacks), while its window stays hidden from capture; Android 14+ reports screenshots through the system screen-capture callback.
-- The first launch shows the license and requires acceptance before the client
-  will create or join a meeting. It can be accepted only after it has been
-  scrolled to the end.
-- Active device keys and secrets are locked in memory (`VirtualLock` / `mlock` / `MADV_DONTDUMP`) and stored under OS-backed protection (Windows DPAPI, AndroidKeyStore AES-GCM, macOS Keychain, or Linux Secret Service with an in-memory ephemeral fallback when no keyring service is available) rather than plaintext disk records.
-- On Windows and Android, hush checks GitHub for a new version each time it
-  starts, so GitHub sees your IP address.
+  `HushSecureContainer`, `HushCaptureMonitor`, and `HushKeychain` security
+  foundation. It covers the hush window only; other windows, notifications, and
+  the system UI remain capturable. hush cannot detect every recording tool or
+  device camera; during a meeting it shows a separate warning for screenshot
+  attempts (Print Screen, Win+Shift+S, screenshots placed on the clipboard,
+  screenshot tools) and for recording attempts it can observe (Win+Alt+R/G,
+  known recording tools started or brought forward, and Android 15+
+  screen-recording callbacks), while its window stays hidden from capture;
+  Android 14+ reports screenshots through the system screen-capture callback.
+- Active device keys and secrets are locked in memory (`VirtualLock` / `mlock`
+  / `MADV_DONTDUMP`) and stored under OS-backed protection (Windows DPAPI,
+  AndroidKeyStore AES-GCM, macOS Keychain, or Linux Secret Service with an
+  in-memory ephemeral fallback when no keyring service is available) rather than
+  plaintext disk records.
+- In Standard mode on Windows and Android, hush checks GitHub for a new version
+  each time it starts, so GitHub sees your IP address. In Zero-Trace mode,
+  automatic update checks are disabled.
 - Timing side channels in the password-authenticated exchange are measured by
   the dudect suite and are not proven absent.
 - On a phone, the operating system asks the user for camera and microphone
@@ -118,8 +140,11 @@ device identity.
 The repository holds no keys. The Android signing key, the keystore file, the
 machine's Android settings, the build output folder, and the per-device
 profile file all stay outside the repository and are listed in the ignore
-file. The release workflow reads the signing key from the repository's secret
-settings, so a new key never has to be written into a shared file.
+file. The release workflow reads signing secrets (Android keystore, Windows
+Authenticode, Apple Developer ID/notarization, and optional `minisign` keys)
+from the repository's secret settings and emits Sigstore build provenance
+attestations alongside `SHA256SUMS` files, so signing keys are never written
+into shared files.
 
 Every push is scanned for leaked keys, tokens, and passwords. A finding fails
 the build.

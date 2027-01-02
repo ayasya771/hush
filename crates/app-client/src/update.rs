@@ -42,7 +42,12 @@ pub fn set_download_dir(path: PathBuf) {
     let _ = DOWNLOAD_DIR.set(path);
 }
 
-#[cfg(target_os = "android")]
+#[cfg(all(target_os = "android", target_arch = "x86_64"))]
+pub fn asset_name() -> &'static str {
+    "hush-app-x86_64.apk"
+}
+
+#[cfg(all(target_os = "android", not(target_arch = "x86_64")))]
 pub fn asset_name() -> &'static str {
     "hush-app.apk"
 }

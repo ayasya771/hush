@@ -18,6 +18,7 @@ trap 'rm -rf "$STAGE"' EXIT
 echo "Building $TARGET"
 export MACOSX_DEPLOYMENT_TARGET="$MINIMUM_MACOS"
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "$ROOT" log -1 --format=%ct 2>/dev/null || date +%s)}"
+export CARGO_INCREMENTAL=0
 export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$ROOT=/hush"
 rustup target add "$TARGET"
 cargo build --release --locked -p app-client -p core-relay --target "$TARGET"
@@ -143,6 +144,5 @@ if [[ -n "${APPLE_SIGN_IDENTITY:-}" && -n "${APPLE_NOTARY_KEY_JSON:-}" ]]; then
 fi
 
 cargo tree --locked --prefix none --target "$TARGET" > "$OUTPUT_DIR/dependencies-hush-macos-arm64.txt"
-( cd "$OUTPUT_DIR" && shasum -a 256 hush-* dependencies-* > SHA256SUMS-macos.txt )
-(cd "$OUTPUT_DIR" && shasum -a 256 "$PACKAGE" "$DMG" "$PKG" > SHA256SUMS-macos.txt)
+( cd "$OUTPUT_DIR" && shasum -a 256 "$PACKAGE" "$DMG" "$PKG" dependencies-hush-macos-arm64.txt > SHA256SUMS-macos.txt )
 echo "Created $OUTPUT_DIR/$PACKAGE, $DMG and $PKG"

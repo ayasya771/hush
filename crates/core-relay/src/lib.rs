@@ -36,7 +36,10 @@ pub const RELAY_KEY_LEN: usize = 32;
 
 pub fn read_relay_key() -> Result<Option<[u8; RELAY_KEY_LEN]>, String> {
     match std::env::var("HUSH_RELAY_KEY") {
-        Ok(value) => parse_relay_key(&value),
+        Ok(value) => {
+            let value = Zeroizing::new(value);
+            parse_relay_key(&value)
+        }
         Err(std::env::VarError::NotPresent) => Ok(None),
         Err(std::env::VarError::NotUnicode(_)) => {
             Err("HUSH_RELAY_KEY must be valid Unicode text".to_string())
@@ -84,7 +87,7 @@ impl MemberEntry {
     }
 
     fn accepts_media(&self, sender_id: u16, media_kind: u8, stream_tier: u8) -> bool {
-        if matches!(media_kind, 0 | 8 | 11 | 250) {
+        if !matches!(media_kind, 1 | 9) {
             return true;
         }
         let Some(sub) = self.sfu_sub else {
@@ -1026,5 +1029,32 @@ fn broadcast_to_members(
         if member_id != sender_id && now.duration_since(member.last_seen) < MEMBER_FORWARD_WINDOW {
             send(member);
         }
+    }
+}
+
+#[cfg(test)]
+mod sfu_filter_tests {
+    use super::*;
+
+    #[test]
+    fn sfu_only_filters_camera_video_and_fec_preserving_control_and_screen() {
+        let now = Instant::now();
+        let entry = MemberEntry {
+            addr: "127.0.0.1:4000".parse().unwrap(),
+            last_seen: now,
+            spoke_at: None,
+            sfu_sub: Some(SfuSub {
+                filter_focus: true,
+                max_tier: 1,
+                focus_peers: [7, 0, 0, 0, 0, 0, 0, 0, 0],
+            }),
+        };
+        for kind in [0u8, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 250] {
+            assert!(entry.accepts_media(99, kind, 3), "kind {kind} must pass");
+        }
+        assert!(entry.accepts_media(7, 1, 1));
+        assert!(!entry.accepts_media(7, 1, 2));
+        assert!(!entry.accepts_media(99, 1, 0));
+        assert!(!entry.accepts_media(99, 9, 0));
     }
 }
