@@ -46,6 +46,11 @@ jobs:
         run: cargo clippy --workspace --all-targets --no-deps -- -D warnings
       - name: test
         run: cargo test --workspace --locked
+      - name: ios bridge check
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add aarch64-apple-ios
+          cargo check -p app-client-ios --target aarch64-apple-ios --locked
       - name: fuzz targets
         run: cargo check --manifest-path fuzz/Cargo.toml --locked
 
@@ -64,6 +69,10 @@ jobs:
         with:
           command: check advisories bans licenses sources
           arguments: --all-features --locked
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          command: check advisories bans licenses sources
+          arguments: --manifest-path fuzz/Cargo.toml --locked
 
   secrets:
     name: secret scan
@@ -72,7 +81,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-        with:
           fetch-depth: 0
       - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
         env:

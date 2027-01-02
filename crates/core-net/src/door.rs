@@ -211,20 +211,37 @@ fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
     Some(text[start..start + end].trim())
 }
 
+fn is_safe_http_token(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 256
+        && value.bytes().all(|b| {
+            b.is_ascii_graphic() && !matches!(b, b'<' | b'>' | b'"' | b'\'' | b'&' | b'\r' | b'\n')
+        })
+}
+
 fn read_description(host: SocketAddrV4, path: &str) -> Option<Control> {
+    if !path.starts_with('/') || !is_safe_http_token(path) {
+        return None;
+    }
     let request = format!("GET {path} HTTP/1.0\r\nHost: {host}\r\n\r\n");
     let page = exchange(host, &request)?.ok()?;
     page.split("<service>").skip(1).find_map(|part| {
         let service = between(part, "<serviceType>", "</serviceType>")?;
         let wanted =
             service.contains(":WANIPConnection:") || service.contains(":WANPPPConnection:");
-        let path = between(part, "<controlURL>", "</controlURL>").filter(|_| wanted)?;
-        let path = match split_address(path) {
+        if !wanted || !is_safe_http_token(service) {
+            return None;
+        }
+        let raw_path = between(part, "<controlURL>", "</controlURL>")?;
+        let path = match split_address(raw_path) {
             Some((other, path)) if other == host => path,
             Some(_) => return None,
-            None if path.starts_with('/') => path.to_owned(),
-            None => format!("/{path}"),
+            None if raw_path.starts_with('/') => raw_path.to_owned(),
+            None => format!("/{raw_path}"),
         };
+        if !path.starts_with('/') || !is_safe_http_token(&path) {
+            return None;
+        }
         Some(Control {
             host,
             path,

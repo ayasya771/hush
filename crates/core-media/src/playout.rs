@@ -291,6 +291,38 @@ impl VoicePlayout {
         mixed.map(|s| s.clamp(-0.98, 0.98))
     }
 
+    /// Spatializes active speakers across the stereo field using constant-power panning.
+    pub fn next_stereo_frame(&mut self) -> ([f32; FRAME], [f32; FRAME]) {
+        let mut peers: Vec<u16> = self.voices.keys().map(|&(id, _)| id).collect();
+        peers.sort_unstable();
+        peers.dedup();
+        let count = peers.len();
+        let (mut left, mut right) = ([0.0f32; FRAME], [0.0f32; FRAME]);
+        for ((peer_id, _), voice) in &mut self.voices {
+            let Some(frame) = voice.next_frame() else {
+                continue;
+            };
+            let (gl, gr) = if count <= 1 {
+                (1.0f32, 1.0f32)
+            } else {
+                let idx = peers.iter().position(|p| p == peer_id).unwrap_or(0);
+                let pan = -0.55 + 1.10 * (idx as f32 / (count - 1) as f32);
+                (
+                    ((1.0 - pan) * 0.5).sqrt() * 1.15,
+                    ((1.0 + pan) * 0.5).sqrt() * 1.15,
+                )
+            };
+            for i in 0..FRAME {
+                left[i] += frame[i] * gl;
+                right[i] += frame[i] * gr;
+            }
+        }
+        (
+            left.map(|s| s.clamp(-0.98, 0.98)),
+            right.map(|s| s.clamp(-0.98, 0.98)),
+        )
+    }
+
     pub fn remove_peer(&mut self, peer_id: u16) {
         self.voices.retain(|&(id, _), _| id != peer_id);
         self.floors.remove(&peer_id);
@@ -523,5 +555,23 @@ mod tests {
         }
         assert_eq!(bridged, 3);
         assert!(quiet(&playout.next_frame()));
+    }
+
+    #[test]
+    fn spatial_stereo_pans_multiple_speakers_while_keeping_solo_centered() {
+        let mut playout = VoicePlayout::new();
+        let mut t1 = Tone::new(220.0);
+        let mut t2 = Tone::new(330.0);
+        for _ in 0..4 {
+            playout.push((1, 0), &t1.frame());
+        }
+        let (sl, sr) = playout.next_stereo_frame();
+        assert_eq!(sl, sr);
+
+        for _ in 0..4 {
+            playout.push((2, 0), &t2.frame());
+        }
+        let (ml, mr) = playout.next_stereo_frame();
+        assert_ne!(ml, mr);
     }
 }

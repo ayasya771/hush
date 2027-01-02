@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
@@ -146,6 +148,7 @@ impl SourceLimiter {
 }
 
 pub struct SourceGuards {
+    admits: SourceLimiter,
     joins: SourceLimiter,
     new_slots: SourceLimiter,
     max_live_slots: usize,
@@ -155,11 +158,16 @@ pub struct SourceGuards {
 impl SourceGuards {
     pub fn new(limits: Limits) -> Self {
         Self {
+            admits: SourceLimiter::new(limits.join_burst.max(256), Duration::from_secs(1)),
             joins: SourceLimiter::new(limits.join_burst, limits.join_refill_every),
             new_slots: SourceLimiter::new(limits.new_slot_burst, limits.new_slot_refill_every),
             max_live_slots: limits.max_live_slots_per_source.max(1),
             live_slots: HashMap::new(),
         }
+    }
+
+    pub fn allow_admit(&mut self, source: SocketAddr, now: Instant) -> bool {
+        self.admits.allow(SourceKey::of(source), now)
     }
 
     pub fn allow_join(&mut self, source: SocketAddr, now: Instant) -> bool {
@@ -183,6 +191,7 @@ impl SourceGuards {
         for host in slot_hosts {
             *self.live_slots.entry(SourceKey::of(host)).or_insert(0) += 1;
         }
+        self.admits.forget_full(now);
         self.joins.forget_full(now);
         self.new_slots.forget_full(now);
     }

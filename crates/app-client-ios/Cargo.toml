@@ -1,0 +1,18 @@
+[package]
+name = "app-client-ios"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Apple iOS/iPadOS (aarch64-apple-ios) native FFI bridge and security foundation for hush"
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "hush_ios"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+core-crypto = { path = "../core-crypto" }
+core-net = { path = "../core-net" }
+zeroize.workspace = true

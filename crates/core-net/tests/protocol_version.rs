@@ -1,5 +1,8 @@
 use core_crypto::SPAKE2_SHARE_LEN;
-use core_net::{CONTROL_MAGIC, ControlSignal, LEGACY_PROTOCOL_VERSION, PROTOCOL_VERSION};
+use core_net::{
+    CONTROL_MAGIC, CONTROL_MAGIC_V3, ControlSignal, LEGACY_PROTOCOL_VERSION, PROTOCOL_VERSION,
+    hushv3, peek_frame_version,
+};
 
 const SLOT: [u8; 8] = [0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe];
 
@@ -43,9 +46,23 @@ fn old_layout(kind: u8, fields: &[&[u8]]) -> Vec<u8> {
 }
 
 #[test]
-fn this_release_is_version_3_and_old_apps_are_version_0() {
-    assert_eq!(PROTOCOL_VERSION, 3);
+fn this_release_is_version_4_and_old_apps_are_version_0() {
+    assert_eq!(PROTOCOL_VERSION, 4);
     assert_eq!(LEGACY_PROTOCOL_VERSION, 0);
+}
+
+#[test]
+fn legacy_v3_frames_are_probed_for_explicit_upgrade_notice() {
+    let mut reg_v3 = CONTROL_MAGIC_V3.to_vec();
+    reg_v3.push(1);
+    reg_v3.extend_from_slice(&SLOT);
+    reg_v3.extend_from_slice(&0x0102_0304u32.to_be_bytes());
+    reg_v3.extend_from_slice(&0x0506u16.to_be_bytes());
+    reg_v3.push(3);
+    assert_eq!(peek_frame_version(&reg_v3), Some((3, SLOT, 0x0506)));
+    let notice = hushv3::encode_v3_update_needed(&SLOT, 0x0506, PROTOCOL_VERSION);
+    assert_eq!(&notice[..4], &CONTROL_MAGIC_V3);
+    assert_eq!(notice[15], PROTOCOL_VERSION);
 }
 
 #[test]

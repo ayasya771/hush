@@ -28,8 +28,9 @@ mkdir -p dist/android
 apk="android/app/build/outputs/apk/release/app-release.apk"
 [ -f "$apk" ] || apk="android/app/build/outputs/apk/release/app-release-unsigned.apk"
 cp "$apk" dist/android/hush-app.apk
+cargo tree --locked --prefix none --manifest-path crates/app-client-android/Cargo.toml > dist/android/dependencies-hush-android.txt
 if command -v sha256sum >/dev/null 2>&1; then
-  sha256sum dist/android/hush-app.apk
+  sha256sum dist/android/hush-app.apk dist/android/dependencies-hush-android.txt
 else
-  shasum -a 256 dist/android/hush-app.apk
-fi > dist/android/hush-app.apk.sha256
+  shasum -a 256 dist/android/hush-app.apk dist/android/dependencies-hush-android.txt
+fi > dist/android/SHA256SUMS-android.txt

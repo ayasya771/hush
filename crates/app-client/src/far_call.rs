@@ -163,7 +163,7 @@ fn ask_for_help(rt: &mut ActiveRuntime, entries: bool, door: bool) {
 }
 
 pub(super) fn invite(rt: &mut ActiveRuntime, with_strangers: bool, now: Instant) {
-    if !rt.is_group_host {
+    if !rt.is_group_host || rt.zero_trace {
         return;
     }
     if rt.far.hosts.len() >= MOST_INVITATIONS {
@@ -462,6 +462,9 @@ fn fold_the_fan(rt: &mut ActiveRuntime, now: Instant) {
 }
 
 pub(super) fn speak(rt: &mut ActiveRuntime, ui: &CallUi, now: Instant) {
+    if rt.zero_trace {
+        return;
+    }
     meet(rt, now);
     fold_the_fan(rt, now);
     let far = &rt.far;
@@ -497,6 +500,9 @@ pub(super) fn speak(rt: &mut ActiveRuntime, ui: &CallUi, now: Instant) {
 }
 
 pub(super) fn hear(rt: &mut ActiveRuntime, packet: &[u8], src: SocketAddr, now: Instant) -> bool {
+    if rt.zero_trace {
+        return false;
+    }
     if hear_introduced(rt, packet, src, now) {
         return true;
     }
@@ -550,13 +556,19 @@ fn say_hello_on_the_other_path(rt: &mut ActiveRuntime, now: Instant) {
     for (_, addr) in due {
         let seq = next_repair_seq(rt, 2);
         let room_id = rt.session.room_id;
-        if let Ok(hello) = rt.v3.seal_media(room_id, 0, 11, seq, &[2]) {
+        let Ok(hello) = rt.v3.seal_media_checked(room_id, 0, 11, seq, &[2]) else {
+            continue;
+        };
+        {
             let _ = rt.socket.send_to(&hello, addr);
         }
     }
 }
 
 pub(super) fn note_path(rt: &mut ActiveRuntime, id: u16, src: SocketAddr, now: Instant) {
+    if rt.zero_trace {
+        return;
+    }
     if rt.socket.is_fanned() {
         rt.socket.keep(src);
     }
@@ -610,6 +622,9 @@ pub(super) fn start_joining(
     profile: Arc<CallProfile>,
     now: Instant,
 ) -> Option<Box<ActiveRuntime>> {
+    if network.zero_trace {
+        return None;
+    }
     let comes_back = way_back.is_some();
     let route = way_back.unwrap_or_else(|| JoinRoute {
         slot_id: invitation.slot_id(),
@@ -726,6 +741,9 @@ pub(super) fn note_introduction(rt: &mut ActiveRuntime, mut letter: &[u8]) {
 }
 
 pub(super) fn meet_introduced(rt: &mut ActiveRuntime, now: Instant) {
+    if rt.zero_trace {
+        return;
+    }
     let host = rt.group_host;
     let mine = rt.is_group_host;
     let introduced: Vec<(u16, SocketAddr)> = rt

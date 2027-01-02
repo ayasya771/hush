@@ -29,7 +29,85 @@ mod android {
         app_client::phone_screen::set_closer(close_screen);
         app_client::share::set_sharer(android_share);
         app_client::protection::set_protector(android_protection);
+        app_client::keystore::set_android_keystore(android_seal, android_open);
         app_client::set_android_update(android_fetch, android_download, install_apk);
+    }
+
+    fn to_hex(bytes: &[u8]) -> String {
+        use std::fmt::Write;
+        let mut out = String::with_capacity(bytes.len() * 2);
+        for b in bytes {
+            let _ = write!(out, "{b:02x}");
+        }
+        out
+    }
+
+    fn from_hex(s: &str) -> Option<Vec<u8>> {
+        let bytes = s.trim().as_bytes();
+        if bytes.is_empty() || !bytes.len().is_multiple_of(2) {
+            return None;
+        }
+        let mut out = Vec::with_capacity(bytes.len() / 2);
+        for pair in bytes.as_chunks::<2>().0 {
+            let h = (pair[0] as char).to_digit(16)? as u8;
+            let l = (pair[1] as char).to_digit(16)? as u8;
+            out.push((h << 4) | l);
+        }
+        Some(out)
+    }
+
+    fn android_seal(alias: &str, plain: &[u8]) -> Option<Vec<u8>> {
+        let hex = zeroize::Zeroizing::new(to_hex(plain));
+        with_worker_activity(|env, activity| {
+            let a = env.new_string(alias)?;
+            let p = env.new_string(hex.as_str())?;
+            let out = env
+                .call_method(
+                    activity,
+                    jni_str!("protectSecretHex"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
+                    &[(&a).into(), (&p).into()],
+                )?
+                .l()?;
+            if out.is_null() {
+                return Ok(None);
+            }
+            let s = env.cast_local::<JString>(out)?.try_to_string(env)?;
+            Ok(from_hex(&s))
+        })
+        .flatten()
+    }
+
+    fn android_open(alias: &str, blob: &[u8]) -> Option<Vec<u8>> {
+        let hex = to_hex(blob);
+        with_worker_activity(|env, activity| {
+            let a = env.new_string(alias)?;
+            let b = env.new_string(&hex)?;
+            let out = env
+                .call_method(
+                    activity,
+                    jni_str!("unprotectSecretHex"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
+                    &[(&a).into(), (&b).into()],
+                )?
+                .l()?;
+            if out.is_null() {
+                return Ok(None);
+            }
+            let s = zeroize::Zeroizing::new(env.cast_local::<JString>(out)?.try_to_string(env)?);
+            Ok(from_hex(&s))
+        })
+        .flatten()
+    }
+
+    pub fn push_deep_link<'local>(mut env: EnvUnowned<'local>, uri: JString<'local>) {
+        let _ = env
+            .with_env(|env| -> jni::errors::Result<()> {
+                let s = uri.try_to_string(env)?;
+                app_client::push_deep_link(&s);
+                Ok(())
+            })
+            .resolve::<jni::errors::LogErrorAndDefault>();
     }
 
     fn current_app() -> Option<AndroidApp> {
@@ -444,6 +522,15 @@ pub extern "system" fn Java_org_hush_client_MainActivity_nativePermissions(
     microphone: jni::sys::jboolean,
 ) {
     app_client::set_media_permission_state(camera, microphone);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_hush_client_MainActivity_nativeDeepLink<'local>(
+    env: jni::EnvUnowned<'local>,
+    _activity: jni::objects::JObject<'local>,
+    uri: jni::objects::JString<'local>,
+) {
+    android::push_deep_link(env, uri);
 }
 
 #[unsafe(no_mangle)]

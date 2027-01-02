@@ -1758,12 +1758,22 @@ fn proof_v3_pake_and_mls_messages_have_real_sizes_and_cross_multiple_mtu_safe_ch
         JOINER_ID,
         sealed_welcome,
     );
-    assert_wire_message(&pake[0], 1, 122, &[163]);
-    assert_wire_message(&pake[1], 2, 1782, &[932, 932]);
-    assert_wire_message(&pake[2], 3, 1623, &[853, 852]);
-    assert_wire_message(&key_package, 4, 3726, &[973, 973, 973, 971]);
-    assert_wire_message(&commit, 5, 3983, &[1037, 1037, 1037, 1036]);
-    assert_wire_message(&welcome, 6, 5991, &[1040, 1040, 1040, 1040, 1040, 1037]);
+    assert_wire_message(&pake[0], 1, PAKE_INIT_FRAME_LEN, &[166]);
+    assert_wire_message(&pake[1], 2, PAKE_RESP_FRAME_LEN, &[934, 933]);
+    assert_wire_message(&pake[2], 3, PAKE_FIN_FRAME_LEN, &[854, 854]);
+    assert_wire_message(
+        &key_package,
+        4,
+        KEY_PACKAGE_FRAME_LEN,
+        &[974, 974, 974, 971],
+    );
+    assert_wire_message(&commit, 5, COMMIT_FRAME_LEN, &[1038, 1038, 1038, 1036]);
+    assert_wire_message(
+        &welcome,
+        6,
+        WELCOME_FRAME_LEN,
+        &[1040, 1040, 1040, 1040, 1040, 1040],
+    );
     println!(
         "[PROOF] Protocol v3 CPaceOQUAKE P-384: init {PAKE_INIT_PAYLOAD_LEN} B payload/{PAKE_INIT_FRAME_LEN} B frame/1 chunk; response {PAKE_RESP_PAYLOAD_LEN} B payload/{PAKE_RESP_FRAME_LEN} B frame/2 chunks; final {PAKE_FIN_PAYLOAD_LEN} B payload/{PAKE_FIN_FRAME_LEN} B frame/2 chunks"
     );

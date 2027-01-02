@@ -28,6 +28,93 @@ fn windows_protection(window: &slint::Window) -> bool {
     unsafe { SetWindowDisplayAffinity(win32.hwnd.get() as *mut core::ffi::c_void, 0x11) != 0 }
 }
 
+#[cfg(target_os = "macos")]
+fn macos_protection(window: &slint::Window) -> bool {
+    use core::ffi::c_void;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let window_handle = window.window_handle();
+    let Ok(handle) = window_handle.window_handle() else {
+        return false;
+    };
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+        return false;
+    };
+
+    #[link(name = "objc")]
+    unsafe extern "C" {
+        fn sel_registerName(name: *const core::ffi::c_char) -> *const c_void;
+        fn objc_msgSend();
+    }
+
+    unsafe {
+        let ns_view = appkit.ns_view.as_ptr();
+        let sel_window = sel_registerName(c"window".as_ptr());
+        let get_win: unsafe extern "C" fn(*mut c_void, *const c_void) -> *mut c_void =
+            core::mem::transmute(objc_msgSend as *const ());
+        let ns_window = get_win(ns_view, sel_window);
+        if ns_window.is_null() {
+            return false;
+        }
+        let sel_sharing = sel_registerName(c"setSharingType:".as_ptr());
+        let set_sharing: unsafe extern "C" fn(*mut c_void, *const c_void, usize) =
+            core::mem::transmute(objc_msgSend as *const ());
+        // NSWindowSharingNone = 0 (blocks ScreenCaptureKit, CGWindowList, screenshots).
+        set_sharing(ns_window, sel_sharing, 0);
+        true
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn capture_detected_macos() -> bool {
+    use core::ffi::c_void;
+    const PROC_ALL_PIDS: u32 = 1;
+    const WATCHED: &[&str] = &[
+        "screencaptureui",
+        "screencapture",
+        "obs",
+        "quicktime player",
+        "loom",
+    ];
+    unsafe extern "C" {
+        fn proc_listpids(type_: u32, typeinfo: u32, buffer: *mut c_void, buffersize: i32) -> i32;
+        fn proc_name(pid: i32, buffer: *mut c_void, buffersize: u32) -> i32;
+    }
+    unsafe {
+        let needed = proc_listpids(PROC_ALL_PIDS, 0, core::ptr::null_mut(), 0);
+        if needed <= 0 {
+            return false;
+        }
+        let count = (needed as usize / core::mem::size_of::<i32>()).min(4096);
+        let mut pids = vec![0i32; count];
+        let written = proc_listpids(
+            PROC_ALL_PIDS,
+            0,
+            pids.as_mut_ptr().cast(),
+            (count * core::mem::size_of::<i32>()) as i32,
+        );
+        if written <= 0 {
+            return false;
+        }
+        let actual = (written as usize / core::mem::size_of::<i32>()).min(count);
+        let mut name_buf = [0u8; 64];
+        for &pid in &pids[..actual] {
+            if pid <= 0 {
+                continue;
+            }
+            let len = proc_name(pid, name_buf.as_mut_ptr().cast(), name_buf.len() as u32);
+            if len > 0 {
+                let s = String::from_utf8_lossy(&name_buf[..(len as usize).min(name_buf.len())])
+                    .to_ascii_lowercase();
+                if WATCHED.iter().any(|w| s == *w) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
 #[cfg(target_os = "android")]
 pub fn install_protector() {}
 
@@ -36,8 +123,10 @@ pub fn install_protector() {
     set_protector(windows_protection);
 }
 
-#[cfg(all(target_os = "linux", not(target_os = "android")))]
-pub fn install_protector() {}
+#[cfg(target_os = "macos")]
+pub fn install_protector() {
+    set_protector(macos_protection);
+}
 
-#[cfg(not(any(target_os = "android", target_os = "windows", target_os = "linux")))]
+#[cfg(not(any(target_os = "android", target_os = "windows", target_os = "macos")))]
 pub fn install_protector() {}

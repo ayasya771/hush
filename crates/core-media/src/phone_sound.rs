@@ -77,8 +77,8 @@ impl AudioOutputCallback for SpeakerCallback {
                 speaker.play_at(usable_rate(stream.get_sample_rate()));
                 let Speaker { resampler, rx, .. } = &mut *speaker;
                 for frame in frames {
-                    let sample = resampler.next_sample(rx).clamp(-1.0, 1.0);
-                    *frame = (sample, sample);
+                    let (l, r) = resampler.next_stereo(rx);
+                    *frame = (l.clamp(-1.0, 1.0), r.clamp(-1.0, 1.0));
                 }
             }
             Err(_) => frames.fill((0.0, 0.0)),

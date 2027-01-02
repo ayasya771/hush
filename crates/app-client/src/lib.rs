@@ -3,6 +3,7 @@ slint::include_modules!();
 mod cleanup;
 mod far_call;
 mod host_line;
+pub mod keystore;
 mod passing_on;
 pub mod protection;
 mod screen;
@@ -39,19 +40,23 @@ use core_net::chunk::{CHUNK_FRAME_TYPE, Chunk, Reassembler, Route, content_id, s
 use core_net::cookie::COOKIE_CHALLENGE_TYPE;
 use core_net::far::{Invitation, is_public, minutes_now};
 use core_net::hushv3::HUSH_BROADCAST;
-use core_net::relay_link::{RelayLink, relay_open_in_place, relay_seal, route_slot};
+use core_net::relay_link::{RelayLink, route_slot};
 use core_net::wire::Wire;
 use core_net::{
-    CONTROL_MAGIC, ControlSignal, MeetingSession, NetProfile, NetworkImpairment, PROTOCOL_VERSION,
-    QualityTier, ReceiverTelemetry, RxLinkMonitor, TELEMETRY_INTERVAL, WrongCode,
-    bind_lan_discovery_udp, bind_udp_for_target, lan_announce_targets,
+    CONTROL_MAGIC, CONTROL_MAGIC_V3, ControlSignal, MEDIA_KIND_COVER, MeetingSession, NetProfile,
+    NetworkImpairment, PROTOCOL_VERSION, QualityTier, ReceiverTelemetry, RxLinkMonitor,
+    TELEMETRY_INTERVAL, TrafficShapingConfig, WrongCode, bind_lan_discovery_udp,
+    bind_udp_for_target,
+    hushv3::{decode_v3_probe, encode_v3_update_needed},
+    lan_announce_targets,
+    qr::QrMatrix,
+    relay_uri::{PrivacyMode, RelayProfileConfig, parse_relay_uri},
 };
 use far_call::Far;
 use host_line::{HostLine, Load};
 use passing_on::{PassingOn, pass_on};
 use screen::{CallUi, CallView, PersonView, Picture};
 use slint::{ModelRc, Timer, TimerMode, VecModel};
-use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
@@ -148,6 +153,28 @@ static CODE_CLEARING: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>> =
 static PROFILE_ROOT_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
 static CALL_LISTENER: OnceLock<fn(bool)> = OnceLock::new();
 static SCREEN_ASKER: OnceLock<fn()> = OnceLock::new();
+static DEEP_LINKS: std::sync::Mutex<VecDeque<String>> = std::sync::Mutex::new(VecDeque::new());
+static PASTED_RELAY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+use core_net::relay_link::relay_open_in_place;
+#[cfg(test)]
+use core_net::relay_link::relay_seal;
+#[cfg(test)]
+use std::borrow::Cow;
+
+pub fn push_deep_link(uri: &str) {
+    let clean = uri.trim();
+    if !clean.is_empty()
+        && clean.len() <= 2048
+        && let Ok(mut queue) = DEEP_LINKS.lock()
+    {
+        if queue.len() >= 16 {
+            queue.pop_front();
+        }
+        queue.push_back(clean.to_owned());
+    }
+}
 static OPEN_CALLS: std::sync::Mutex<u32> = std::sync::Mutex::new(0);
 static LAST_MEETING: std::sync::Mutex<Option<LastMeeting>> = std::sync::Mutex::new(None);
 
@@ -611,12 +638,46 @@ fn focus_window(window: &slint::Window) {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn setup_capture_watch(ui: &AppWindow) {
+    let ui_weak = ui.as_weak();
+    let timer = Box::leak(Box::new(Timer::default()));
+    let mut tick: u32 = 0;
+    let mut warn_until: Option<Instant> = None;
+    timer.start(TimerMode::Repeated, Duration::from_millis(120), move || {
+        let Some(ui) = ui_weak.upgrade() else { return };
+        if ui.get_screen_mode() != 1 {
+            warn_until = None;
+            if !ui.get_capture_warning().as_str().is_empty() {
+                ui.set_capture_warning("".into());
+            }
+            return;
+        }
+        let now = Instant::now();
+        tick = tick.wrapping_add(1);
+        if tick.is_multiple_of(8) && protection::capture_detected_macos() {
+            warn_until = Some(now + Duration::from_millis(3200));
+        }
+        let desired = if warn_until.is_some_and(|until| now < until) {
+            "Screenshots and recording are blocked during a meeting"
+        } else {
+            ""
+        };
+        if ui.get_capture_warning().as_str() != desired {
+            ui.set_capture_warning(desired.into());
+        }
+    });
+}
+
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 struct LocalProfile {
     name: String,
     device_key: [u8; 32],
     dark_mode: bool,
     license_accepted: bool,
+    zero_trace: bool,
+    cbr_shaping: bool,
+    relay_uri: Option<String>,
 }
 
 fn fresh_device_key() -> [u8; 32] {
@@ -662,12 +723,13 @@ fn profile_file_path(selection: Option<&str>) -> PathBuf {
 }
 
 fn selected_profile_path() -> PathBuf {
-    let selection = std::env::args()
-        .skip(1)
-        .find(|value| !value.starts_with('-') && !value.trim().is_empty());
+    let selection = std::env::args().skip(1).find(|value| {
+        !value.starts_with('-') && !value.starts_with("hush://") && !value.trim().is_empty()
+    });
     profile_file_path(selection.as_deref())
 }
 
+#[cfg(test)]
 fn hex_key(key: &[u8; 32]) -> String {
     use std::fmt::Write;
     let mut out = String::with_capacity(64);
@@ -689,16 +751,23 @@ fn unhex_key(value: &str) -> Option<[u8; 32]> {
 }
 
 fn profile_body(profile: &LocalProfile) -> String {
-    let device = if cfg!(target_os = "android") {
-        String::new()
-    } else {
-        format!("device={}\n", hex_key(&profile.device_key))
-    };
+    let device_sealed = keystore::seal_secret_hex("device", &profile.device_key)
+        .map(|s| format!("device_sealed={s}\n"))
+        .unwrap_or_default();
+    let relay_sealed = profile
+        .relay_uri
+        .as_deref()
+        .filter(|u| !u.is_empty())
+        .and_then(|u| keystore::seal_secret_hex("relay", u.as_bytes()))
+        .map(|s| format!("relay_sealed={s}\n"))
+        .unwrap_or_default();
     format!(
-        "name={}\ntheme={}\n{}license={}\n",
+        "name={}\ntheme={}\nzero_trace={}\ncbr_shaping={}\n{}{device_sealed}{relay_sealed}license={}\n",
         profile.name.replace(['\r', '\n'], " "),
         if profile.dark_mode { "dark" } else { "light" },
-        device,
+        u8::from(profile.zero_trace),
+        u8::from(profile.cbr_shaping),
+        "",
         if profile.license_accepted {
             LICENSE_VERSION
         } else {
@@ -790,8 +859,13 @@ fn load_profile(path: &Path) -> LocalProfile {
         device_key: [0u8; 32],
         dark_mode: false,
         license_accepted: false,
+        zero_trace: false,
+        cbr_shaping: false,
+        relay_uri: None,
     };
     let mut device = None;
+    let mut device_sealed: Option<String> = None;
+    let mut relay_sealed: Option<String> = None;
     for line in raw.lines() {
         if let Some(value) = line.strip_prefix("name=") {
             let value = value.trim();
@@ -800,13 +874,35 @@ fn load_profile(path: &Path) -> LocalProfile {
             }
         } else if let Some(value) = line.strip_prefix("theme=") {
             profile.dark_mode = value.trim().eq_ignore_ascii_case("dark");
+        } else if let Some(value) = line.strip_prefix("zero_trace=") {
+            profile.zero_trace = value.trim() == "1";
+        } else if let Some(value) = line.strip_prefix("cbr_shaping=") {
+            profile.cbr_shaping = value.trim() == "1";
+        } else if let Some(value) = line.strip_prefix("device_sealed=") {
+            device_sealed = Some(value.trim().to_string());
+        } else if let Some(value) = line.strip_prefix("relay_sealed=") {
+            relay_sealed = Some(value.trim().to_string());
         } else if let Some(value) = line.strip_prefix("device=") {
             device = unhex_key(value.trim());
         } else if let Some(value) = line.strip_prefix("license=") {
             profile.license_accepted = value.trim() == LICENSE_VERSION;
         }
     }
+    if let Some(sealed) = device_sealed
+        && let Some(bytes) = keystore::open_secret_hex("device", &sealed)
+        && let Ok(key) = <[u8; 32]>::try_from(bytes.as_slice())
+    {
+        device = Some(key);
+    }
+    if let Some(sealed) = relay_sealed
+        && let Some(bytes) = keystore::open_secret_hex("relay", &sealed)
+        && let Ok(uri) = String::from_utf8(bytes.to_vec())
+        && parse_relay_uri(&uri).is_ok()
+    {
+        profile.relay_uri = Some(uri);
+    }
     profile.device_key = device.unwrap_or_else(fresh_device_key);
+    let _ = core_crypto::memlock::lock_bytes(&profile.device_key);
     profile
 }
 
@@ -954,6 +1050,9 @@ struct CallNetwork {
     socket: UdpSocket,
     relay_addr: SocketAddr,
     relay_key: Option<[u8; 32]>,
+    hop2: Option<(SocketAddr, Option<[u8; 32]>)>,
+    zero_trace: bool,
+    cbr_shaping: bool,
 }
 
 enum CallStart {
@@ -994,6 +1093,12 @@ struct ActiveRuntime {
     configured_relay: SocketAddr,
     relay_link: RefCell<RelayLink>,
     relay_addr: SocketAddr,
+    zero_trace: bool,
+    cbr_shaping: bool,
+    relay_session_sent: Option<Instant>,
+    last_sfu_sub: Instant,
+    last_tx_any: Instant,
+    cover_seq: u32,
     has_relay_peers: bool,
     direct_peers: HashMap<u16, SocketAddr>,
     session: MeetingSession,
@@ -1120,7 +1225,8 @@ fn enqueue_meeting_media(
     seq_num: u32,
     plaintext: &[u8],
 ) -> Result<(), core_group::v3::HushMeetingError> {
-    let sealed = v3.seal_media(session.room_id, stream_tier, media_kind, seq_num, plaintext)?;
+    let sealed =
+        v3.seal_media_checked(session.room_id, stream_tier, media_kind, seq_num, plaintext)?;
     if matches!(media_kind, 1 | 7 | 9 | 10) {
         session.tx_queue.push_video(sealed);
     } else {
@@ -1137,6 +1243,8 @@ impl ActiveRuntime {
         relay_addr: SocketAddr,
         relay_link: RefCell<RelayLink>,
         relay_key: Option<[u8; 32]>,
+        zero_trace: bool,
+        cbr_shaping: bool,
         session: MeetingSession,
         v3: HushMeeting,
         is_group_host: bool,
@@ -1163,6 +1271,12 @@ impl ActiveRuntime {
             configured_relay: relay_addr,
             relay_link,
             relay_addr,
+            zero_trace,
+            cbr_shaping,
+            relay_session_sent: None,
+            last_sfu_sub: past,
+            last_tx_any: now,
+            cover_seq: 0,
             has_relay_peers: false,
             direct_peers: HashMap::new(),
             session,
@@ -1308,18 +1422,31 @@ impl ActiveRuntime {
     fn say_goodbye(&mut self) {
         let now = Instant::now();
         if self.session.live_key().is_some() {
-            let introductions = far_call::introductions(self);
+            let introductions = if self.zero_trace {
+                Vec::new()
+            } else {
+                far_call::introductions(self)
+            };
             for (index, (there, letter)) in introductions.iter().enumerate() {
                 let bye = [b"BYE", letter.as_slice()].concat();
                 let seq = index as u32 + 2;
-                if let Ok(bye) = self.v3.seal_media(self.session.room_id, 0, 3, seq, &bye) {
+                if let Ok(bye) = self
+                    .v3
+                    .seal_media_checked(self.session.room_id, 0, 3, seq, &bye)
+                {
                     for _ in 0..GOODBYE_COPIES {
                         send_datagram(&self.socket, &mut self.net_sim, &bye, *there, now);
                     }
                 }
             }
             if (introductions.is_empty() || self.has_relay_peers)
-                && let Ok(bye) = self.v3.seal_media(self.session.room_id, 0, 3, 1, b"BYE")
+                && let Ok(bye) = self.v3.seal_media_checked(
+                    self.session.room_id,
+                    0,
+                    3,
+                    introductions.len() as u32 + 2,
+                    b"BYE",
+                )
             {
                 for _ in 0..GOODBYE_COPIES {
                     send_media_packet(self, &bye, now);
@@ -1868,7 +1995,10 @@ fn send_picture(rt: &mut ActiveRuntime, stream: u8, encoded: &EncodedVideoPacket
         *seq = seq.wrapping_add(1);
         let seq = *seq;
         let room_id = rt.session.room_id;
-        let Ok(sealed) = rt.v3.seal_media(room_id, encoded.tier, stream, seq, piece) else {
+        let Ok(sealed) = rt
+            .v3
+            .seal_media_checked(room_id, encoded.tier, stream, seq, piece)
+        else {
             continue;
         };
         if let (Some(id), Some(index)) = (piece.first_chunk(), piece[4..].first_chunk()) {
@@ -2049,10 +2179,14 @@ fn feed_speaker(rt: &mut ActiveRuntime, now: Instant) {
         .map_or(0, |audio| audio.wanted_playback_frames(now));
     for _ in 0..wanted {
         bridge_voice_gaps(rt);
-        let frame = rt.playout.next_frame();
-        rt.opus_enc.feed_render_20ms(&frame);
+        let (left, right) = rt.playout.next_stereo_frame();
+        let mut mono = [0.0f32; VOICE_FRAME_SAMPLES];
+        for ((m, &l), &r) in mono.iter_mut().zip(left.iter()).zip(right.iter()) {
+            *m = (l + r) * 0.5;
+        }
+        rt.opus_enc.feed_render_20ms(&mono);
         if let Some(audio) = rt.audio.as_mut() {
-            audio.push_playback(&frame);
+            audio.push_playback_stereo(&left, &right);
         }
     }
 }
@@ -2297,6 +2431,7 @@ fn send_datagram(
     }
 }
 
+#[cfg(test)]
 fn seal_relay_packet(relay_key: Option<[u8; 32]>, pkt: &[u8]) -> Cow<'_, [u8]> {
     match relay_key {
         Some(key) => Cow::Owned(relay_seal(&key, pkt)),
@@ -2304,6 +2439,7 @@ fn seal_relay_packet(relay_key: Option<[u8; 32]>, pkt: &[u8]) -> Cow<'_, [u8]> {
     }
 }
 
+#[cfg(test)]
 fn open_relay_packet(
     relay_key: Option<[u8; 32]>,
     configured_relay: SocketAddr,
@@ -2334,11 +2470,12 @@ fn media_targets(rt: &ActiveRuntime) -> Vec<SocketAddr> {
 }
 
 fn send_media_packet(rt: &mut ActiveRuntime, pkt: &[u8], now: Instant) {
+    rt.last_tx_any = now;
     rt.tx_bytes_window = rt.tx_bytes_window.saturating_add((pkt.len() + 28) as u64);
     for dst in media_targets(rt) {
         note_sent(rt, pkt);
         if dst == rt.relay_addr {
-            let sealed = seal_relay_packet(rt.relay_key, pkt);
+            let sealed = rt.relay_link.borrow().wrap_outbound(pkt);
             send_datagram(&rt.socket, &mut rt.net_sim, &sealed, dst, now);
         } else {
             send_datagram(&rt.socket, &mut rt.net_sim, pkt, dst, now);
@@ -2357,7 +2494,7 @@ fn forward_lan_media(rt: &ActiveRuntime, sender_id: u16, src: SocketAddr, pkt: &
         }
     }
     if rt.has_relay_peers && src != rt.relay_addr {
-        let sealed = seal_relay_packet(rt.relay_key, pkt);
+        let sealed = rt.relay_link.borrow().wrap_outbound(pkt);
         let _ = rt.socket.send_to(&sealed, rt.relay_addr);
     }
 }
@@ -2683,7 +2820,11 @@ fn remove_absent_members(rt: &mut ActiveRuntime, tell_them: bool, now: Instant) 
 }
 
 fn publish_group_sas(rt: &mut ActiveRuntime, ui: &CallUi) {
-    if let Ok((line_1, line_2)) = rt.v3.security_code() {
+    let slot_epoch = rt.v3.epoch().unwrap_or_default().to_be_bytes();
+    if let Ok((line_1, line_2)) =
+        rt.v3
+            .bound_security_code(rt.session.room_id, &slot_epoch, PROTOCOL_VERSION)
+    {
         rt.security_code_shown = true;
         ui.update(move |ui| {
             ui.set_security_code_line_1(line_1.into());
@@ -3097,17 +3238,6 @@ fn new_call_encoders() -> Option<(
     ))
 }
 
-fn new_relay_link(
-    relay_addr: SocketAddr,
-    sender_id: u16,
-    relay_key: Option<[u8; 32]>,
-) -> RefCell<RelayLink> {
-    RefCell::new(match relay_key {
-        Some(key) => RelayLink::new_with_key(relay_addr, sender_id, key),
-        None => RelayLink::new(relay_addr, sender_id),
-    })
-}
-
 pub fn run() -> Result<(), slint::PlatformError> {
     let flags: Vec<String> = std::env::args().skip(1).collect();
     if flags
@@ -3147,8 +3277,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
     ui.set_sends_text(cfg!(target_os = "android"));
     ui.set_license_text(agreement_styled());
     ui.set_license_gate_open(!profile.borrow().license_accepted);
+    sync_relay_ui(&ui, &profile.borrow());
     #[cfg(target_os = "macos")]
-    if profile.borrow().license_accepted {
+    if profile.borrow().license_accepted && !profile.borrow().zero_trace {
         let _ = bind_lan_discovery_udp();
     }
     {
@@ -3200,7 +3331,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     #[cfg(not(debug_assertions))]
     {
         let _ = protection::enable_protection(ui.window());
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
             let ui_weak = ui.as_weak();
             slint::Timer::single_shot(Duration::from_millis(800), move || {
@@ -3210,7 +3341,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
             });
         }
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     setup_capture_watch(&ui);
     {
         let ui_weak = ui.as_weak();
@@ -3245,7 +3376,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 spawn_update_check();
             }
             #[cfg(target_os = "macos")]
-            let _ = bind_lan_discovery_udp();
+            if !profile_ref.borrow().zero_trace {
+                let _ = bind_lan_discovery_udp();
+            }
             ui.set_license_gate_open(false);
         });
     }
@@ -3343,7 +3476,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                     "Camera or microphone access is blocked. Allow it in system settings.".into(),
                 );
             }
-            let Some(network) = open_call_network(&ui) else {
+            let Some(network) = open_call_network(&ui, &profile_ref.borrow()) else {
                 return;
             };
             let Ok(code) = PinCode::generate() else {
@@ -3382,6 +3515,13 @@ pub fn run() -> Result<(), slint::PlatformError> {
             if ui.get_license_gate_open() {
                 return;
             }
+            if raw.trim_start().starts_with("hush://relay?") {
+                ui.set_join_pin_input("".into());
+                sync_pin_boxes(&ui, "");
+                apply_relay_uri_str(&ui, &profile_ref, &path, raw.as_str(), true);
+                ui.set_relay_modal_open(true);
+                return;
+            }
             if raw.len() > PIN_LEN && take_invitation(&ui, raw.as_str()) {
                 return;
             }
@@ -3406,7 +3546,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 return;
             };
             request_media_permissions();
-            let Some(network) = open_call_network(&ui) else {
+            let Some(network) = open_call_network(&ui, &profile_ref.borrow()) else {
                 return;
             };
             reset_meeting_controls(&ui);
@@ -3431,7 +3571,11 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let flags = flags.clone();
         ui.on_join_far(move |strangers| {
             let Some(ui) = ui_weak.upgrade() else { return };
-            let Some(network) = open_call_network(&ui) else {
+            if profile_ref.borrow().zero_trace {
+                tell_guest(&ui, true, "Disable Zero-Trace mode to use direct P2P links");
+                return;
+            }
+            let Some(network) = open_call_network(&ui, &profile_ref.borrow()) else {
                 return;
             };
             let Some(invitation) = INVITED.take() else {
@@ -3683,11 +3827,120 @@ pub fn run() -> Result<(), slint::PlatformError> {
         });
     }
 
+    {
+        let ui_weak = ui.as_weak();
+        let profile_ref = Rc::clone(&profile);
+        let path = Arc::clone(&profile_path);
+        ui.on_toggle_zero_trace(move |enabled| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            {
+                let mut p = profile_ref.borrow_mut();
+                p.zero_trace = enabled;
+                if let Some(ref uri) = p.relay_uri
+                    && let Ok(mut cfg) = parse_relay_uri(uri)
+                {
+                    cfg.privacy = if enabled {
+                        PrivacyMode::ZeroTraceRelay
+                    } else {
+                        PrivacyMode::Standard
+                    };
+                    p.relay_uri = Some(cfg.to_uri());
+                }
+                let _ = save_profile(&path, &p);
+            }
+            sync_relay_ui(&ui, &profile_ref.borrow());
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let profile_ref = Rc::clone(&profile);
+        let path = Arc::clone(&profile_path);
+        ui.on_toggle_cbr_shaping(move |enabled| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            {
+                let mut p = profile_ref.borrow_mut();
+                p.cbr_shaping = enabled;
+                if let Some(ref uri) = p.relay_uri
+                    && let Ok(mut cfg) = parse_relay_uri(uri)
+                {
+                    cfg.cbr_shaping = enabled;
+                    p.relay_uri = Some(cfg.to_uri());
+                }
+                let _ = save_profile(&path, &p);
+            }
+            sync_relay_ui(&ui, &profile_ref.borrow());
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let profile_ref = Rc::clone(&profile);
+        let path = Arc::clone(&profile_path);
+        ui.on_apply_relay_uri(move |raw| {
+            if let Some(ui) = ui_weak.upgrade() {
+                apply_relay_uri_str(&ui, &profile_ref, &path, raw.as_str(), true);
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_paste_relay_uri(move || {
+            let ui_w = ui_weak.clone();
+            std::thread::spawn(move || {
+                let text = read_clipboard();
+                if let Ok(mut slot) = PASTED_RELAY.lock() {
+                    *slot = Some(text);
+                }
+                let _ = ui_w.upgrade_in_event_loop(|_| {});
+            });
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let profile_ref = Rc::clone(&profile);
+        ui.on_copy_relay_uri(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let uri = profile_ref.borrow().relay_uri.clone().unwrap_or_default();
+            if !uri.is_empty() {
+                hand_out(&ui, &uri, AppWindow::set_relay_copied);
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let profile_ref = Rc::clone(&profile);
+        let path = Arc::clone(&profile_path);
+        ui.on_clear_relay_config(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            {
+                let mut p = profile_ref.borrow_mut();
+                p.relay_uri = None;
+                p.zero_trace = false;
+                p.cbr_shaping = false;
+                let _ = save_profile(&path, &p);
+            }
+            ui.set_relay_status("Cleared custom relay settings".into());
+            sync_relay_ui(&ui, &profile_ref.borrow());
+        });
+    }
+
+    for arg in std::env::args().skip(1) {
+        if arg.starts_with("hush://") {
+            push_deep_link(&arg);
+        }
+    }
     let window_size = Timer::default();
     let ui_weak = ui.as_weak();
+    let profile_dl = Rc::clone(&profile);
+    let path_dl = Arc::clone(&profile_path);
     window_size.start(TimerMode::Repeated, Duration::from_millis(100), move || {
         if let Some(ui) = ui_weak.upgrade() {
             screen::follow_window_size(&ui);
+            drain_deep_links(&ui, &profile_dl, &path_dl);
         }
     });
 
@@ -3699,17 +3952,165 @@ pub fn run() -> Result<(), slint::PlatformError> {
     outcome
 }
 
-fn open_call_network(ui: &AppWindow) -> Option<CallNetwork> {
-    let opened = resolve_relay_addr().and_then(|relay_addr| {
-        let relay_key = read_relay_key()?;
-        let socket = bind_udp_for_target(relay_addr, 0)
-            .map_err(|_| "Unable to open network socket".to_string())?;
-        Ok(CallNetwork {
-            socket,
-            relay_addr,
-            relay_key,
+fn sync_relay_ui(ui: &AppWindow, profile: &LocalProfile) {
+    ui.set_zero_trace_enabled(profile.zero_trace);
+    ui.set_cbr_shaping(profile.cbr_shaping);
+    let mode_label = if profile.zero_trace {
+        "ZERO-TRACE"
+    } else if profile.relay_uri.is_some() {
+        "RELAYED"
+    } else {
+        "STANDARD"
+    };
+    ui.set_privacy_mode_label(mode_label.into());
+    if let Some(ref uri) = profile.relay_uri {
+        ui.set_relay_uri_input(uri.as_str().into());
+        if let Some(qr) = QrMatrix::encode(uri.as_bytes()) {
+            let (side, rgba) = qr.render_rgba(168);
+            let buf =
+                slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&rgba, side, side);
+            ui.set_relay_qr_image(slint::Image::from_rgba8(buf));
+            ui.set_relay_qr_ready(true);
+            return;
+        }
+    } else {
+        ui.set_relay_uri_input("".into());
+    }
+    ui.set_relay_qr_ready(false);
+}
+
+fn apply_relay_uri_str(
+    ui: &AppWindow,
+    profile_ref: &Rc<RefCell<LocalProfile>>,
+    path: &Path,
+    raw: &str,
+    show_status: bool,
+) {
+    match parse_relay_uri(raw) {
+        Ok(cfg) => {
+            {
+                let mut p = profile_ref.borrow_mut();
+                p.zero_trace = cfg.privacy == PrivacyMode::ZeroTraceRelay;
+                p.cbr_shaping = cfg.cbr_shaping;
+                p.relay_uri = Some(cfg.to_uri());
+                let _ = save_profile(path, &p);
+            }
+            if show_status {
+                ui.set_relay_status(format!("Relay configured: {}", cfg.addr).into());
+            }
+            sync_relay_ui(ui, &profile_ref.borrow());
+        }
+        Err(err) => {
+            if show_status {
+                ui.set_relay_status(err.to_string().into());
+            }
+        }
+    }
+}
+
+fn drain_deep_links(ui: &AppWindow, profile_ref: &Rc<RefCell<LocalProfile>>, path: &Path) {
+    if let Ok(mut slot) = PASTED_RELAY.lock()
+        && let Some(raw) = slot.take()
+    {
+        apply_relay_uri_str(ui, profile_ref, path, &raw, true);
+    }
+    let uri = {
+        let Ok(mut q) = DEEP_LINKS.lock() else { return };
+        q.pop_front()
+    };
+    let Some(uri) = uri else { return };
+    if uri.starts_with("hush://relay?") {
+        apply_relay_uri_str(ui, profile_ref, path, &uri, true);
+        if ui.get_screen_mode() == 0 {
+            ui.set_relay_modal_open(true);
+        }
+    } else if ui.get_screen_mode() == 0 {
+        let _ = take_invitation(ui, &uri);
+    }
+}
+
+fn env_flag(name: &str) -> Option<bool> {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| match v.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "zero-trace" => Some(true),
+            "0" | "false" | "no" | "standard" => Some(false),
+            _ => None,
         })
-    });
+}
+
+fn resolve_call_network_cfg(
+    profile: &LocalProfile,
+) -> Result<
+    (
+        SocketAddr,
+        Option<[u8; 32]>,
+        Option<(SocketAddr, Option<[u8; 32]>)>,
+        bool,
+        bool,
+    ),
+    String,
+> {
+    let env_addr_raw = std::env::var("HUSH_RELAY_ADDR").ok();
+    let has_env_addr = env_addr_raw
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    let mut cfg = if has_env_addr {
+        RelayProfileConfig::new(resolve_relay_addr()?, read_relay_key()?)
+    } else if let Some(ref uri) = profile.relay_uri {
+        parse_relay_uri(uri).map_err(|e| e.to_string())?
+    } else {
+        RelayProfileConfig::new(resolve_relay_addr()?, read_relay_key()?)
+    };
+    if let Ok(hop2_raw) = std::env::var("HUSH_RELAY_HOP2")
+        && !hop2_raw.trim().is_empty()
+    {
+        let hop2_addr: SocketAddr = hop2_raw
+            .trim()
+            .parse()
+            .map_err(|_| "HUSH_RELAY_HOP2 address is not valid".to_string())?;
+        let hop2_key = match std::env::var("HUSH_RELAY_HOP2_KEY") {
+            Ok(v) if !v.trim().is_empty() => parse_relay_key(&v)?,
+            _ => None,
+        };
+        cfg.hop2 = Some(hop2_addr);
+        cfg.hop2_key = hop2_key;
+    }
+    let zero_trace = env_flag("HUSH_PRIVACY_MODE")
+        .unwrap_or(profile.zero_trace || cfg.privacy == PrivacyMode::ZeroTraceRelay);
+    let cbr_shaping =
+        env_flag("HUSH_CBR_SHAPING").unwrap_or(profile.cbr_shaping || cfg.cbr_shaping);
+    let has_custom_relay = has_env_addr || profile.relay_uri.is_some();
+    if zero_trace && !has_custom_relay {
+        return Err(
+            "Zero-Trace mode requires a configured hush://relay link or HUSH_RELAY_ADDR"
+                .to_string(),
+        );
+    }
+    Ok((
+        cfg.addr,
+        cfg.key,
+        cfg.hop2.map(|h| (h, cfg.hop2_key)),
+        zero_trace,
+        cbr_shaping,
+    ))
+}
+
+fn open_call_network(ui: &AppWindow, profile: &LocalProfile) -> Option<CallNetwork> {
+    let opened = resolve_call_network_cfg(profile).and_then(
+        |(relay_addr, relay_key, hop2, zero_trace, cbr_shaping)| {
+            let socket = bind_udp_for_target(relay_addr, 0)
+                .map_err(|_| "Unable to open network socket".to_string())?;
+            Ok(CallNetwork {
+                socket,
+                relay_addr,
+                relay_key,
+                hop2,
+                zero_trace,
+                cbr_shaping,
+            })
+        },
+    );
     match opened {
         Ok(network) => Some(network),
         Err(message) => {
@@ -3736,6 +4137,7 @@ fn start_call(
         name: profile.name.clone(),
         device_key: profile.device_key,
     });
+    let _ = core_crypto::memlock::lock_bytes(&profile.device_key);
     let call_flags = flags.clone();
     let profile_path = Arc::clone(profile_path);
     let thread = std::thread::Builder::new()
@@ -3790,6 +4192,20 @@ fn open_sound(muted: &Arc<AtomicBool>) -> Option<LockFreeAudioEngine> {
     (!cfg!(test)).then(|| LockFreeAudioEngine::start(Arc::clone(muted)))
 }
 
+fn build_call_relay_link(network: &CallNetwork, sender_id: u16) -> RefCell<RelayLink> {
+    let mut link = match network.relay_key {
+        Some(key) => RelayLink::new_with_key(network.relay_addr, sender_id, key),
+        None => RelayLink::new(network.relay_addr, sender_id),
+    };
+    if network.cbr_shaping {
+        link.set_shaping(TrafficShapingConfig::zero_trace_default());
+    }
+    if let Some((hop2, hop2_key)) = network.hop2 {
+        link.set_hop2(hop2, hop2_key);
+    }
+    RefCell::new(link)
+}
+
 fn start_hosting(
     network: CallNetwork,
     code: PinCode,
@@ -3803,15 +4219,22 @@ fn start_hosting(
     let sender_id = random_u16();
     let mut session = MeetingSession::new_waiting_with_pin(random_u32(), sender_id, code, now);
     session.set_organizer_rejoin(org_slot, org_secret);
-    let relay_link = new_relay_link(network.relay_addr, sender_id, network.relay_key);
+    let relay_link = build_call_relay_link(&network, sender_id);
     let mut v3 = HushMeeting::new(sender_id).ok()?;
     v3.create_group().ok()?;
+    let lan_socket = if network.zero_trace {
+        None
+    } else {
+        bind_lan_discovery_udp().ok().map(Wire::from)
+    };
     let mut rt = Box::new(ActiveRuntime::new(
         network.socket.into(),
-        bind_lan_discovery_udp().ok().map(Wire::from),
+        lan_socket,
         network.relay_addr,
         relay_link,
         network.relay_key,
+        network.zero_trace,
+        network.cbr_shaping,
         session,
         v3,
         true,
@@ -3879,7 +4302,7 @@ fn start_guest(
     let (opus_enc, cam_encode_worker, video_profile, screen_profile) = new_call_encoders()?;
     let sender_id = random_u16();
     let session = MeetingSession::new_waiting(0, sender_id, now).ok()?;
-    let relay_link = new_relay_link(network.relay_addr, sender_id, network.relay_key);
+    let relay_link = build_call_relay_link(&network, sender_id);
     let v3 = HushMeeting::new(sender_id).ok()?;
     let mut rt = Box::new(ActiveRuntime::new(
         network.socket.into(),
@@ -3887,6 +4310,8 @@ fn start_guest(
         network.relay_addr,
         relay_link,
         network.relay_key,
+        network.zero_trace,
+        network.cbr_shaping,
         session,
         v3,
         false,
@@ -4152,22 +4577,49 @@ fn advance_call(
         }
     }
 
+    maybe_initiate_relay_session(rt, now);
+
     drain_udp_packets(&rt.socket, recv_buf, incoming);
     if let Some(ref lan) = rt.lan_socket {
         drain_udp_packets(lan, recv_buf, incoming);
     }
 
-    far_call::speak(rt, ui, now);
+    if !rt.zero_trace {
+        far_call::speak(rt, ui, now);
+    }
     rt.control_reassembler.expire(now);
     for (pkt, src) in incoming.drain(..) {
-        let Some(pkt) = open_relay_packet(rt.relay_key, rt.configured_relay, src, pkt) else {
+        if src == rt.configured_relay && rt.relay_link.borrow_mut().on_session_ack(src, &pkt) {
             continue;
+        }
+        let pkt = if src == rt.configured_relay {
+            let Some(opened) = rt.relay_link.borrow().open_inbound(&pkt) else {
+                continue;
+            };
+            opened
+        } else {
+            pkt
         };
         if abort_message.is_some() {
             break;
         }
         let len = pkt.len();
-        if far_call::hear(rt, &pkt, src, now) {
+        if len >= 11 && pkt[..4] == CONTROL_MAGIC_V3 {
+            if rt.is_group_host
+                && let Some(probe) = decode_v3_probe(&pkt)
+            {
+                let reply =
+                    encode_v3_update_needed(&probe.slot_id, probe.sender_id, PROTOCOL_VERSION);
+                if src == rt.configured_relay {
+                    let wrapped = rt.relay_link.borrow().wrap_outbound(&reply);
+                    let _ = rt.socket.send_to(&wrapped, src);
+                } else {
+                    let _ = rt.socket.send_to(&reply, src);
+                }
+            }
+            continue;
+        }
+        if !rt.zero_trace && far_call::hear(rt, &pkt, src, now) {
             continue;
         }
         if len >= 5 && pkt[0..4] == CONTROL_MAGIC {
@@ -4213,15 +4665,20 @@ fn advance_call(
             continue;
         }
         repeat_missed_commits(rt, &pkt, src, now);
-        if let Ok((hdr, plain)) = rt.v3.open_media(&pkt) {
+        if let Ok((hdr, plain)) = rt.v3.open_media_for_room(rt.session.room_id, &pkt) {
+            if hdr.media_kind == MEDIA_KIND_COVER {
+                continue;
+            }
             if hdr.sender_id == rt.session.local_sender_id {
                 continue;
             }
             if rt.said_goodbye.contains(&hdr.sender_id) {
-                forward_lan_media(rt, hdr.sender_id, src, &pkt);
+                if !rt.zero_trace {
+                    forward_lan_media(rt, hdr.sender_id, src, &pkt);
+                }
                 continue;
             }
-            if src != rt.relay_addr {
+            if !rt.zero_trace && src != rt.relay_addr {
                 far_call::note_path(rt, hdr.sender_id, src, now);
             }
             pass_on(rt, hdr, src, &pkt, &plain, now);
@@ -4765,6 +5222,7 @@ fn advance_call(
         }
 
         measure_distance(rt, now);
+        maybe_send_sfu_sub(rt, now);
         let usual_kbps = rt.session.rate_controller.target_video_kbps();
         while let Some(pkt) = rt.session.tx_queue.pop_due(usual_kbps, now) {
             if matches!(pkt.get(7), Some(0 | 1 | 6 | 7)) {
@@ -4772,6 +5230,7 @@ fn advance_call(
             }
             send_media_packet(rt, &pkt, now);
         }
+        maybe_send_cover_packet(rt, now);
 
         if rt.session.live_key().is_some() {
             rt.session
@@ -4801,6 +5260,96 @@ fn advance_call(
         }
     }
     abort_message
+}
+
+fn maybe_initiate_relay_session(rt: &mut ActiveRuntime, now: Instant) {
+    let uses_relay = rt.relay_key.is_some() || rt.zero_trace || rt.configured_relay.port() == 3478;
+    if !uses_relay || rt.relay_link.borrow().session_key().is_some() {
+        return;
+    }
+    if rt
+        .relay_session_sent
+        .is_some_and(|t| now.duration_since(t) < Duration::from_secs(2))
+    {
+        return;
+    }
+    let slot = rt
+        .session
+        .initial_slot_id()
+        .or_else(|| rt.session.second_slot_id())
+        .unwrap_or(rt.member_slot);
+    if let Ok(pkt) = rt.relay_link.borrow_mut().initiate_session(slot) {
+        let _ = rt.socket.send_to(&pkt, rt.configured_relay);
+        rt.relay_session_sent = Some(now);
+    }
+}
+
+fn maybe_send_sfu_sub(rt: &mut ActiveRuntime, now: Instant) {
+    if rt.session.live_key().is_none()
+        || (!rt.has_relay_peers && !rt.zero_trace)
+        || now.duration_since(rt.last_sfu_sub) < Duration::from_secs(1)
+    {
+        return;
+    }
+    rt.last_sfu_sub = now;
+    let mut focus = [0u16; 9];
+    let mut count = 0usize;
+    let mut ranked: Vec<(u16, Option<Instant>)> = rt
+        .remote_order
+        .iter()
+        .map(|&id| (id, rt.remote_last_spoke.get(&id).copied()))
+        .collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1));
+    if let Some(sticky) = rt.sticky_speaker
+        && rt.remote_order.contains(&sticky)
+    {
+        focus[count] = sticky;
+        count += 1;
+    }
+    for (id, _) in ranked {
+        if count >= 9 {
+            break;
+        }
+        if !focus[..count].contains(&id) {
+            focus[count] = id;
+            count += 1;
+        }
+    }
+    let kbps = rt.session.rate_controller.target_video_kbps();
+    let max_tier = if kbps >= 500 {
+        2
+    } else if kbps >= 150 {
+        1
+    } else {
+        0
+    };
+    let sub = ControlSignal::SfuSubscribe {
+        room_id: rt.session.room_id,
+        sender_id: rt.session.local_sender_id,
+        flags: u8::from(rt.remote_order.len() >= BIG_GROUP),
+        max_tier,
+        focus_peers: focus,
+    };
+    send_through_relay(&rt.socket, &rt.relay_link, &sub);
+}
+
+fn maybe_send_cover_packet(rt: &mut ActiveRuntime, now: Instant) {
+    if !rt.cbr_shaping
+        || rt.session.live_key().is_none()
+        || now.duration_since(rt.last_tx_any) < Duration::from_millis(40)
+    {
+        return;
+    }
+    rt.cover_seq = rt.cover_seq.wrapping_add(1);
+    if let Ok(cover) = rt.v3.seal_media_checked(
+        rt.session.room_id,
+        0,
+        MEDIA_KIND_COVER,
+        rt.cover_seq,
+        &[0u8; 32],
+    ) {
+        send_media_packet(rt, &cover, now);
+    }
 }
 
 fn remove_remote_peer(rt: &mut ActiveRuntime, peer_id: u16, how: Departure) {
@@ -5205,11 +5754,11 @@ fn handle_incoming_control(
             far_call::arrived(rt, now);
             ui.update(|ui| ui.set_far_reply("".into()));
             rt.group_host = sender_id;
-            if src == rt.configured_relay {
-                rt.relay_addr = src;
+            if src == rt.configured_relay || rt.zero_trace {
+                rt.relay_addr = rt.configured_relay;
                 rt.has_relay_peers = true;
             }
-            if rt.lan_socket.is_none() {
+            if !rt.zero_trace && rt.lan_socket.is_none() {
                 rt.lan_socket = bind_lan_discovery_udp().ok().map(Wire::from);
             }
             rt.audio = open_sound(mic_flag);
@@ -5258,7 +5807,7 @@ fn handle_incoming_control(
                 return None;
             }
             let before = rt.v3.member_sender_ids().unwrap_or_default();
-            let Ok(still_member) = rt.v3.process_commit(&payload) else {
+            let Ok(still_member) = rt.v3.process_commit_from(&payload, Some(sender_id)) else {
                 return None;
             };
             if !still_member || !catch_up(rt) {
@@ -5399,6 +5948,9 @@ mod tests {
                 socket: bind_udp_for_target(relay_addr, 0).unwrap(),
                 relay_addr,
                 relay_key: None,
+                hop2: None,
+                zero_trace: false,
+                cbr_shaping: false,
             }
         }
 
@@ -6713,5 +7265,60 @@ mod tests {
             open_relay_packet(None, relay, relay, plaintext.to_vec()).as_deref(),
             Some(&plaintext[..])
         );
+    }
+
+    #[test]
+    fn zero_trace_fails_closed_without_relay_and_uri_configures_hop2_and_shaping() {
+        let _guard = ONE_CALL_AT_A_TIME.lock().unwrap();
+        unsafe {
+            std::env::remove_var("HUSH_RELAY_ADDR");
+            std::env::remove_var("HUSH_RELAY_KEY");
+            std::env::remove_var("HUSH_RELAY_HOP2");
+            std::env::remove_var("HUSH_PRIVACY_MODE");
+            std::env::remove_var("HUSH_CBR_SHAPING");
+        }
+        let mut profile = LocalProfile {
+            name: "Tester".into(),
+            device_key: [0x11; 32],
+            dark_mode: false,
+            license_accepted: true,
+            zero_trace: true,
+            cbr_shaping: false,
+            relay_uri: None,
+        };
+        assert!(resolve_call_network_cfg(&profile).is_err());
+
+        let mut cfg =
+            RelayProfileConfig::new("203.0.113.10:3478".parse().unwrap(), Some([0x33; 32]));
+        cfg.hop2 = Some("198.51.100.4:3478".parse().unwrap());
+        cfg.hop2_key = Some([0x44; 32]);
+        cfg.privacy = PrivacyMode::ZeroTraceRelay;
+        cfg.cbr_shaping = true;
+        profile.relay_uri = Some(cfg.to_uri());
+
+        let (addr, key, hop2, zt, cbr) =
+            resolve_call_network_cfg(&profile).expect("valid hush://relay config");
+        assert_eq!(addr, cfg.addr);
+        assert_eq!(key, Some([0x33; 32]));
+        assert_eq!(
+            hop2,
+            Some(("198.51.100.4:3478".parse().unwrap(), Some([0x44; 32])))
+        );
+        assert!(zt && cbr);
+    }
+
+    #[test]
+    fn deep_link_queue_bounds_backlog_and_skips_oversized() {
+        if let Ok(mut q) = DEEP_LINKS.lock() {
+            q.clear();
+        }
+        push_deep_link(&"x".repeat(3000));
+        assert!(DEEP_LINKS.lock().unwrap().is_empty());
+        for i in 0..20 {
+            push_deep_link(&format!("hush://relay?n={i}"));
+        }
+        let q = DEEP_LINKS.lock().unwrap();
+        assert_eq!(q.len(), 16);
+        assert_eq!(q.front().unwrap(), "hush://relay?n=4");
     }
 }

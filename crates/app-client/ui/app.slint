@@ -975,6 +975,15 @@ export component AppWindow inherits Window {
     in property <string> security-code-line-1: "";
     in property <string> security-code-line-2: "";
     in-out property <bool> security-modal-open: false;
+    in property <string> privacy-mode-label: "STANDARD";
+    in property <bool> zero-trace-enabled: false;
+    in-out property <bool> relay-modal-open: false;
+    in-out property <bool> cbr-shaping: false;
+    in-out property <string> relay-uri-input: "";
+    in property <string> relay-status: "";
+    in property <image> relay-qr-image;
+    in property <bool> relay-qr-ready: false;
+    in property <bool> relay-copied: false;
     in property <string> status-banner: "";
     in property <bool> hosting: false;
     in property <bool> sends-text: false;
@@ -1049,6 +1058,12 @@ export component AppWindow inherits Window {
     callback license-accepted();
     callback update-requested();
     callback toggle-fullscreen();
+    callback apply-relay-uri(string);
+    callback paste-relay-uri();
+    callback copy-relay-uri();
+    callback clear-relay-config();
+    callback toggle-zero-trace(bool);
+    callback toggle-cbr-shaping(bool);
 
     TouchArea {
         width: 100%;
@@ -1094,6 +1109,55 @@ export component AppWindow inherits Window {
                     width: 100%;
                     height: 100%;
                     clicked => { root.update-requested(); }
+                }
+            }
+
+            Rectangle {
+                height: root.is-mobile ? 32px : 34px;
+                width: relay-pill-row.preferred-width + 20px;
+                border-radius: self.height / 2;
+                background: root.zero-trace-enabled
+                    ? (relay-pill-hit.has-hover ? Theme.sage-hover : Theme.sage-bg)
+                    : (relay-pill-hit.has-hover ? Theme.pill-btn-hover : Theme.pill-bg);
+                border-width: 1px;
+                border-color: root.zero-trace-enabled ? Theme.sage-border : Theme.pill-border;
+
+                animate background { duration: 120ms; easing: ease-out; }
+                animate border-color { duration: 120ms; easing: ease-out; }
+
+                relay-pill-row := HorizontalLayout {
+                    x: 10px;
+                    height: parent.height;
+                    spacing: 6px;
+                    alignment: center;
+
+                    Path {
+                        width: 13px;
+                        height: 13px;
+                        y: (parent.height - self.height) / 2;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        stroke: root.zero-trace-enabled ? Theme.sage-fg : Theme.text-primary;
+                        stroke-width: 1.9px;
+                        fill: transparent;
+                        commands: "M 12 3 L 19 6 L 19 12 C 19 16.5 16 19.8 12 21 C 8 19.8 5 16.5 5 12 L 5 6 Z";
+                    }
+
+                    Text {
+                        text: root.privacy-mode-label;
+                        font-family: "Consolas";
+                        color: root.zero-trace-enabled ? Theme.sage-fg : Theme.text-primary;
+                        font-size: 10.5px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                }
+
+                relay-pill-hit := TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    mouse-cursor: pointer;
+                    clicked => { root.relay-modal-open = !root.relay-modal-open; }
                 }
             }
 
@@ -1345,12 +1409,260 @@ export component AppWindow inherits Window {
 
             Text {
                 width: 100%;
-                text: "NO ACCOUNTS  ·  NO HISTORY  ·  " + root.app-version;
+                text: "NO ACCOUNTS  ·  NO HISTORY  ·  " + root.app-version + (root.zero-trace-enabled ? "  ·  ZERO-TRACE" : "");
                 font-family: "Consolas";
-                color: Theme.text-muted;
+                color: root.zero-trace-enabled ? Theme.sage-fg : Theme.text-muted;
                 font-size: 10.5px;
                 font-weight: 500;
                 horizontal-alignment: center;
+            }
+        }
+
+        if root.relay-modal-open : Rectangle {
+            width: 100%;
+            height: 100%;
+            background: Theme.scrim;
+
+            TouchArea {
+                width: 100%;
+                height: 100%;
+                clicked => { root.relay-modal-open = false; }
+            }
+
+            Rectangle {
+                width: min(400px, parent.width - 32px);
+                height: relay-sheet-col.preferred-height;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: 16px;
+                background: Theme.card;
+                border-width: 1px;
+                border-color: Theme.card-border;
+
+                TouchArea {
+                    width: 100%;
+                    height: 100%;
+                }
+
+                relay-sheet-col := VerticalLayout {
+                    width: parent.width;
+                    padding: 18px;
+                    spacing: 12px;
+                    alignment: start;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+
+                        Text {
+                            text: "Relay & Zero-Trace Privacy";
+                            color: Theme.text-primary;
+                            font-size: 15px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            border-radius: 6px;
+                            background: relay-cls.has-hover ? Theme.pill-btn-hover : transparent;
+
+                            Path {
+                                width: 12px;
+                                height: 12px;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                viewbox-width: 24;
+                                viewbox-height: 24;
+                                stroke: Theme.text-secondary;
+                                stroke-width: 2px;
+                                fill: transparent;
+                                commands: "M 6 6 L 18 18 M 18 6 L 6 18";
+                            }
+
+                            relay-cls := TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                clicked => { root.relay-modal-open = false; }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        width: 100%;
+                        height: zt-row.preferred-height + 16px;
+                        border-radius: 10px;
+                        background: root.zero-trace-enabled ? Theme.sage-bg : Theme.input-bg;
+                        border-width: 1px;
+                        border-color: root.zero-trace-enabled ? Theme.sage-border : Theme.input-border;
+
+                        animate background { duration: 140ms; easing: ease-out; }
+                        animate border-color { duration: 140ms; easing: ease-out; }
+
+                        zt-row := VerticalLayout {
+                            x: 12px;
+                            y: 8px;
+                            width: parent.width - 24px;
+                            spacing: 4px;
+
+                            HorizontalLayout {
+                                alignment: space-between;
+
+                                Text {
+                                    text: "Zero-Trace Relay Mode";
+                                    color: root.zero-trace-enabled ? Theme.sage-fg : Theme.text-primary;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                }
+
+                                Text {
+                                    text: root.zero-trace-enabled ? "ON" : "OFF";
+                                    font-family: "Consolas";
+                                    color: root.zero-trace-enabled ? Theme.sage-fg : Theme.text-muted;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                }
+                            }
+
+                            Text {
+                                text: "Disables DHT, UPnP, and LAN discovery; pins IP-free relay failover.";
+                                color: Theme.text-secondary;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            mouse-cursor: pointer;
+                            clicked => { root.toggle-zero-trace(!root.zero-trace-enabled); }
+                        }
+                    }
+
+                    Rectangle {
+                        width: 100%;
+                        height: cbr-row.preferred-height + 16px;
+                        border-radius: 10px;
+                        background: root.cbr-shaping ? Theme.tile-active-bg : Theme.input-bg;
+                        border-width: 1px;
+                        border-color: root.cbr-shaping ? Theme.tile-active-border : Theme.input-border;
+
+                        animate background { duration: 140ms; easing: ease-out; }
+
+                        cbr-row := VerticalLayout {
+                            x: 12px;
+                            y: 8px;
+                            width: parent.width - 24px;
+                            spacing: 4px;
+
+                            HorizontalLayout {
+                                alignment: space-between;
+
+                                Text {
+                                    text: "CBR Traffic Shaping";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                }
+
+                                Text {
+                                    text: root.cbr-shaping ? "ON" : "OFF";
+                                    font-family: "Consolas";
+                                    color: root.cbr-shaping ? Theme.sage-fg : Theme.text-muted;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                }
+                            }
+
+                            Text {
+                                text: "Uniform bucket padding and dummy cover packets hide speech cadence.";
+                                color: Theme.text-secondary;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            mouse-cursor: pointer;
+                            clicked => { root.toggle-cbr-shaping(!root.cbr-shaping); }
+                        }
+                    }
+
+                    CleanInput {
+                        width: 100%;
+                        height: 40px;
+                        border-radius: 9px;
+                        font-size: 12px;
+                        font-weight: 500;
+                        pad-x: 12px;
+                        placeholder: "hush://relay?addr=...&key=...&cs=...";
+                        text <=> root.relay-uri-input;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+
+                        PanelButton {
+                            horizontal-stretch: 1;
+                            label: "Paste";
+                            clicked => { root.paste-relay-uri(); }
+                        }
+
+                        PanelButton {
+                            horizontal-stretch: 1;
+                            label: "Apply";
+                            primary: true;
+                            clicked => { root.apply-relay-uri(root.relay-uri-input); }
+                        }
+
+                        PanelButton {
+                            horizontal-stretch: 1;
+                            label: "Reset";
+                            clicked => { root.clear-relay-config(); }
+                        }
+                    }
+
+                    if root.relay-qr-ready : VerticalLayout {
+                        spacing: 8px;
+                        alignment: center;
+
+                        Rectangle {
+                            width: 164px;
+                            height: 164px;
+                            x: (parent.width - self.width) / 2;
+                            border-radius: 12px;
+                            background: #FAF8F3;
+                            border-width: 1px;
+                            border-color: Theme.card-border;
+
+                            Image {
+                                width: 148px;
+                                height: 148px;
+                                x: 8px;
+                                y: 8px;
+                                source: root.relay-qr-image;
+                                image-fit: contain;
+                            }
+                        }
+
+                        PanelButton {
+                            label: root.relay-copied ? "Copied relay link" : "Copy hush://relay link";
+                            clicked => { root.copy-relay-uri(); }
+                        }
+                    }
+
+                    if root.relay-status != "" : Text {
+                        width: 100%;
+                        text: root.relay-status;
+                        color: Theme.text-secondary;
+                        font-size: 11.5px;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                    }
+                }
             }
         }
     }
@@ -1809,7 +2121,7 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    if root.hosting : Rectangle {
+                    if root.hosting && !root.zero-trace-enabled : Rectangle {
                         width: 24px;
                         height: 24px;
                         y: (parent.height - self.height) / 2;
@@ -1882,7 +2194,7 @@ export component AppWindow inherits Window {
                     }
 
                     if !root.is-mobile : Text {
-                        text: "Verify";
+                        text: root.zero-trace-enabled ? "Zero-Trace" : "Verify";
                         color: root.e2ee-verified ? Theme.sage-fg : Theme.text-primary;
                         font-size: 12.5px;
                         font-weight: 500;
@@ -2169,7 +2481,7 @@ export component AppWindow inherits Window {
                 }
 
                 Text {
-                    text: "CPaceOQUAKE · MLS 0x0014 (MLKEM1024-P384) · ChaCha20-Poly1305";
+                    text: "CPaceOQUAKE · MLS 0x0014 · Bound SAS";
                     font-family: "Consolas";
                     color: Theme.text-muted;
                     font-size: 10px;

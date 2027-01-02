@@ -260,12 +260,101 @@ fn rms(samples: &[f32]) -> f32 {
     (sum_sq / samples.len() as f32).sqrt()
 }
 
+const AEC_TAPS: usize = 256;
+const AEC_QUEUE_CAP: usize = 640;
+
+/// 3:1 decimated (16 kHz, 16 ms tail) Normalized LMS linear acoustic echo canceller with double-talk gating.
+struct NlmsAec {
+    hist: [f32; AEC_TAPS],
+    weights: [f32; AEC_TAPS],
+    hist_pos: usize,
+    ref_q: [f32; AEC_QUEUE_CAP],
+    ref_head: usize,
+    ref_len: usize,
+}
+
+impl Default for NlmsAec {
+    fn default() -> Self {
+        Self {
+            hist: [0.0; AEC_TAPS],
+            weights: [0.0; AEC_TAPS],
+            hist_pos: 0,
+            ref_q: [0.0; AEC_QUEUE_CAP],
+            ref_head: 0,
+            ref_len: 0,
+        }
+    }
+}
+
+impl NlmsAec {
+    fn push_render_20ms(&mut self, playback_20ms: &[f32; FRAME_20MS_SAMPLES]) {
+        for chunk in playback_20ms.as_chunks::<3>().0 {
+            let s = (chunk[0] + chunk[1] + chunk[2]) * (1.0 / 3.0);
+            if self.ref_len == AEC_QUEUE_CAP {
+                self.ref_head = (self.ref_head + 1) % AEC_QUEUE_CAP;
+                self.ref_len -= 1;
+            }
+            let tail = (self.ref_head + self.ref_len) % AEC_QUEUE_CAP;
+            self.ref_q[tail] = if s.is_finite() {
+                s.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            };
+            self.ref_len += 1;
+        }
+    }
+
+    fn pop_ref(&mut self) -> f32 {
+        if self.ref_len == 0 {
+            return 0.0;
+        }
+        let s = self.ref_q[self.ref_head];
+        self.ref_head = (self.ref_head + 1) % AEC_QUEUE_CAP;
+        self.ref_len -= 1;
+        s
+    }
+
+    fn cancel_10ms(&mut self, near: &mut [f32], allow_adapt: bool) {
+        if near.len() != FRAME_10MS_SAMPLES {
+            return;
+        }
+        for triple in near.as_chunks_mut::<3>().0 {
+            let ref_s = self.pop_ref();
+            self.hist[self.hist_pos] = ref_s;
+            let mut echo = 0.0f32;
+            let mut power = 1e-4f32;
+            let mut idx = self.hist_pos;
+            for w in &self.weights {
+                let x = self.hist[idx];
+                echo += w * x;
+                power += x * x;
+                idx = if idx == 0 { AEC_TAPS - 1 } else { idx - 1 };
+            }
+            let near_mean = (triple[0] + triple[1] + triple[2]) * (1.0 / 3.0);
+            let err = near_mean - echo;
+            for sample in triple.iter_mut() {
+                *sample = (*sample - echo).clamp(-1.0, 1.0);
+            }
+            if allow_adapt && power > 5e-4 {
+                let step = (0.28 * err / power).clamp(-0.15, 0.15);
+                let mut idx = self.hist_pos;
+                for w in &mut self.weights {
+                    *w = (*w + step * self.hist[idx]).clamp(-1.5, 1.5);
+                    idx = if idx == 0 { AEC_TAPS - 1 } else { idx - 1 };
+                }
+            }
+            self.hist_pos = (self.hist_pos + 1) % AEC_TAPS;
+        }
+    }
+}
+
 pub struct VoiceEnhancer {
     hpf: Biquad64,
     hum: AdaptiveHumCanceller,
     declicker: ImpulseDeclicker,
     presence: Biquad64,
     rnnoise: Box<DenoiseState<'static>>,
+    aec: NlmsAec,
     lookahead: [f32; LOOKAHEAD_SAMPLES],
     la_pos: usize,
     thermal: ThermalTier,
@@ -297,6 +386,7 @@ impl VoiceEnhancer {
             declicker: ImpulseDeclicker::default(),
             presence: Biquad64::peaking(fs, 3_000.0, 1.1, 1.8),
             rnnoise: DenoiseState::new(),
+            aec: NlmsAec::default(),
             lookahead: [0.0; LOOKAHEAD_SAMPLES],
             la_pos: 0,
             thermal: ThermalTier::Nominal,
@@ -320,6 +410,7 @@ impl VoiceEnhancer {
 
     pub fn feed_render_20ms(&mut self, playback_20ms: &[f32; FRAME_20MS_SAMPLES]) {
         self.feed_far_end_rms(rms(playback_20ms));
+        self.aec.push_render_20ms(playback_20ms);
     }
 
     pub fn feed_far_end_rms(&mut self, rms: f32) {
@@ -363,6 +454,11 @@ impl VoiceEnhancer {
             let clean = self.declicker.process(dehum).clamp(-1.0, 1.0);
             *slot = clean;
             pre_sum_sq += clean * clean;
+        }
+        if self.thermal != ThermalTier::CriticalThermal {
+            let double_talk = self.vad_smooth > 0.65 && self.far_end_rms < 0.03;
+            self.aec.cancel_10ms(&mut pre, !double_talk);
+            pre_sum_sq = pre.iter().map(|&v| v * v).sum();
         }
         let pre_rms = (pre_sum_sq / FRAME_10MS_SAMPLES as f32).sqrt();
         if pre_rms > 0.14 {
@@ -921,5 +1017,28 @@ mod tests {
         assert!(frame.y.iter().all(|&p| (16..=235).contains(&p)));
         assert!(frame.u.iter().all(|&p| (16..=240).contains(&p)));
         assert!(frame.v.iter().all(|&p| (16..=240).contains(&p)));
+    }
+
+    #[test]
+    fn nlms_echo_canceller_attenuates_linear_far_end_bleed() {
+        let mut enhancer = VoiceEnhancer::new();
+        let in_rms = 0.16f32;
+        let mut tail_rms = 0.0f32;
+        for blk in 0..30 {
+            let mut render = [0.0f32; FRAME_20MS_SAMPLES];
+            let mut mic = [0.0f32; FRAME_20MS_SAMPLES];
+            for i in 0..FRAME_20MS_SAMPLES {
+                let t = (blk * FRAME_20MS_SAMPLES + i) as f64 / SAMPLE_RATE_HZ as f64;
+                let s = (in_rms as f64) * (2.0 * PI * 320.0 * t).sin();
+                render[i] = s as f32;
+                mic[i] = (s * 0.45) as f32;
+            }
+            enhancer.feed_render_20ms(&render);
+            let out = enhancer.process_20ms(&mic);
+            if blk >= 20 {
+                tail_rms += rms(&out);
+            }
+        }
+        assert!(tail_rms / 10.0 < 0.04, "echo leak was {}", tail_rms / 10.0);
     }
 }

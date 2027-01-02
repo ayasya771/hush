@@ -118,7 +118,7 @@ fn malformed_v3_frames_are_rejected() {
         magic[0] ^= 1;
         assert!(ControlSignal::decode(&magic).is_err());
         let mut kind_byte = encoded.clone();
-        kind_byte[4] = 23;
+        kind_byte[4] = 27;
         assert!(ControlSignal::decode(&kind_byte).is_err());
         let mut length = encoded.clone();
         length[HUSH_FRAME_HEADER_BYTES - 1] ^= 1;

@@ -11,6 +11,7 @@ cargo-fuzz = true
 core-crypto = { path = "../crates/core-crypto" }
 core-group = { path = "../crates/core-group" }
 core-net = { path = "../crates/core-net" }
+core-relay = { path = "../crates/core-relay" }
 libfuzzer-sys = { version = "0.4", features = ["arbitrary-derive"] }
 
 [workspace]
@@ -40,6 +41,13 @@ bench = false
 [[bin]]
 name = "pake_frames"
 path = "fuzz_targets/pake_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "relay_control"
+path = "fuzz_targets/relay_control.rs"
 test = false
 doc = false
 bench = false

@@ -83,8 +83,28 @@ $env:PATH = "$MingwBin;$env:PATH"
 $env:CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_LINKER = Join-Path $MingwBin "aarch64-w64-mingw32-clang.exe"
 $env:CC_aarch64_pc_windows_gnullvm = Join-Path $MingwBin "aarch64-w64-mingw32-clang.exe"
 $env:AR_aarch64_pc_windows_gnullvm = Join-Path $MingwBin "llvm-ar.exe"
-$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = "-C target-feature=+crt-static"
-$env:CARGO_TARGET_I686_PC_WINDOWS_MSVC_RUSTFLAGS = "-C target-feature=+crt-static"
+$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = "-C target-feature=+crt-static --remap-path-prefix=$Root=/hush"
+$env:CARGO_TARGET_I686_PC_WINDOWS_MSVC_RUSTFLAGS = "-C target-feature=+crt-static --remap-path-prefix=$Root=/hush"
+$env:CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_RUSTFLAGS = "--remap-path-prefix=$Root=/hush"
+if (-not $env:SOURCE_DATE_EPOCH) {
+    $gitEpoch = (git -C $Root log -1 --format=%ct 2>$null)
+    if ($gitEpoch) { $env:SOURCE_DATE_EPOCH = $gitEpoch.Trim() }
+}
+
+$SignPfxPath = $null
+$SignTool = $null
+if ($env:WINDOWS_SIGN_PFX_BASE64 -and $env:WINDOWS_SIGN_PASSWORD) {
+    $SignPfxPath = Join-Path ([IO.Path]::GetTempPath()) "hush-sign-$PID.pfx"
+    [IO.File]::WriteAllBytes($SignPfxPath, [Convert]::FromBase64String($env:WINDOWS_SIGN_PFX_BASE64))
+    $SignTool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+}
+
+function Sign-IfConfigured {
+    param([string]$FilePath)
+    if ($SignTool -and $SignPfxPath -and (Test-Path -LiteralPath $FilePath)) {
+        Invoke-Checked $SignTool @("sign", "/f", $SignPfxPath, "/p", $env:WINDOWS_SIGN_PASSWORD, "/fd", "SHA256", "/tr", "http://timestamp.digicert.com", "/td", "SHA256", $FilePath)
+    }
+}
 
 foreach ($Entry in $Targets) {
     Write-Host "Building $($Entry.Target)"
@@ -110,6 +130,9 @@ foreach ($Entry in $Targets) {
     Copy-Item $Client (Join-Path $Payload "hush.exe")
     Copy-Item $Relay (Join-Path $Payload "hush-relay.exe")
     Copy-Item (Join-Path $Root "LICENSE") (Join-Path $Payload "readme.txt")
+    Copy-Item (Join-Path $Root "THIRD-PARTY-NOTICES.md") (Join-Path $Payload "THIRD-PARTY-NOTICES.md")
+    Sign-IfConfigured (Join-Path $Payload "hush.exe")
+    Sign-IfConfigured (Join-Path $Payload "hush-relay.exe")
     $StageInstaller = Join-Path $Stage "hush-setup.exe"
     Push-Location $Stage
     try {
@@ -118,10 +141,21 @@ foreach ($Entry in $Targets) {
     finally {
         Pop-Location
     }
+    Sign-IfConfigured $StageInstaller
     Copy-Item $StageInstaller (Join-Path $OutputDir $Entry.Output) -Force
+    cargo tree --locked --prefix none --target $Entry.Target | Out-File -Encoding utf8 (Join-Path $OutputDir "dependencies-hush-windows-$($Entry.Arch).txt")
     Remove-Item $Stage -Recurse -Force
     Write-Host "Created $($Entry.Output)"
 }
+
+if ($SignPfxPath -and (Test-Path -LiteralPath $SignPfxPath)) {
+    Remove-Item -LiteralPath $SignPfxPath -Force -ErrorAction SilentlyContinue
+}
+
+Get-ChildItem $OutputDir -Filter "hush-setup-*.exe" | ForEach-Object {
+    $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    "$hash  $($_.Name)"
+} | Out-File -Encoding utf8 (Join-Path $OutputDir "SHA256SUMS-windows.txt")
 
 Get-ChildItem $OutputDir -Filter "hush-setup-*.exe" | ForEach-Object {
     [pscustomobject]@{

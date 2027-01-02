@@ -73,6 +73,7 @@ jobs:
             export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=lld -C link-arg=-B$(rustc --print sysroot)/lib/rustlib/aarch64-unknown-linux-gnu/bin/gcc-ld"
           fi
           export APPIMAGE_EXTRACT_AND_RUN=1
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct 2>/dev/null || date +%s)"
           bash scripts/build-linux-package.sh "$TARGET"
           mv dist/linux/SHA256SUMS "dist/linux/SHA256SUMS-${ARCH}"
           '

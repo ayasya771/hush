@@ -17,6 +17,8 @@ trap 'rm -rf "$STAGE"' EXIT
 
 echo "Building $TARGET"
 export MACOSX_DEPLOYMENT_TARGET="$MINIMUM_MACOS"
+export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "$ROOT" log -1 --format=%ct 2>/dev/null || date +%s)}"
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$ROOT=/hush"
 rustup target add "$TARGET"
 cargo build --release --locked -p app-client -p core-relay --target "$TARGET"
 TARGET_ROOT="${CARGO_TARGET_DIR:-$ROOT/target}"
@@ -28,6 +30,7 @@ cp "$RELEASE_DIR/app-client" "$APP/Contents/MacOS/hush"
 cp "$RELEASE_DIR/core-relay" "$APP/Contents/MacOS/hush-relay"
 cp "$ROOT/installer/assets/hush.icns" "$APP/Contents/Resources/hush.icns"
 cp "$ROOT/LICENSE" "$APP/Contents/Resources/LICENSE"
+cp "$ROOT/THIRD-PARTY-NOTICES.md" "$APP/Contents/Resources/THIRD-PARTY-NOTICES.md"
 
 cat > "$APP/Contents/Info.plist" <<PLIST_EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -68,14 +71,48 @@ cat > "$APP/Contents/Info.plist" <<PLIST_EOF
     <string>hush uses the microphone so the people in your call can hear you.</string>
     <key>NSScreenCaptureUsageDescription</key>
     <string>hush shows your screen or a window to the people in your call, only while you share it.</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>dev.hush.Hush.url</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>hush</string>
+            </array>
+        </dict>
+    </array>
 </dict>
 </plist>
 PLIST_EOF
 plutil -lint "$APP/Contents/Info.plist"
 
 xattr -cr "$APP"
-codesign --force --sign - --identifier dev.hush.Hush.relay "$APP/Contents/MacOS/hush-relay"
-codesign --force --sign - "$APP"
+KEYCHAIN_PATH=""
+cleanup_sign() {
+    if [[ -n "${KEYCHAIN_PATH:-}" && -f "$KEYCHAIN_PATH" ]]; then
+        security delete-keychain "$KEYCHAIN_PATH" 2>/dev/null || true
+    fi
+    rm -rf "$STAGE"
+}
+trap cleanup_sign EXIT
+
+if [[ -n "${APPLE_SIGN_IDENTITY:-}" && -n "${APPLE_SIGN_P12_BASE64:-}" && -n "${APPLE_SIGN_PASSWORD:-}" ]]; then
+    KEYCHAIN_PATH="$STAGE/hush-sign.keychain-db"
+    P12_PATH="$STAGE/cert.p12"
+    printf '%s' "$APPLE_SIGN_P12_BASE64" | base64 -d > "$P12_PATH"
+    security create-keychain -p "hush-tmp" "$KEYCHAIN_PATH"
+    security default-keychain -s "$KEYCHAIN_PATH"
+    security unlock-keychain -p "hush-tmp" "$KEYCHAIN_PATH"
+    security import "$P12_PATH" -k "$KEYCHAIN_PATH" -P "$APPLE_SIGN_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productsign
+    security set-key-partition-list -S apple-tool:,apple: -s -k "hush-tmp" "$KEYCHAIN_PATH"
+    rm -f "$P12_PATH"
+    codesign --force --options runtime --timestamp --entitlements "$ROOT/installer/macos-entitlements.plist" --sign "$APPLE_SIGN_IDENTITY" --identifier dev.hush.Hush.relay "$APP/Contents/MacOS/hush-relay"
+    codesign --force --options runtime --timestamp --entitlements "$ROOT/installer/macos-entitlements.plist" --sign "$APPLE_SIGN_IDENTITY" "$APP"
+else
+    codesign --force --sign - --identifier dev.hush.Hush.relay "$APP/Contents/MacOS/hush-relay"
+    codesign --force --sign - "$APP"
+fi
 codesign --verify --deep --strict --verbose=2 "$APP"
 
 rm -rf "$OUTPUT_DIR"
@@ -97,6 +134,15 @@ pkgbuild --root "$PKG_ROOT" --identifier dev.hush.Hush.pkg --version "$VERSION" 
 pkgutil --payload-files "$OUTPUT_DIR/$PKG" > "$STAGE/pkg-files.txt"
 grep -q 'Applications/hush.app/Contents/MacOS/hush$' "$STAGE/pkg-files.txt"
 
+if [[ -n "${APPLE_SIGN_IDENTITY:-}" && -n "${APPLE_NOTARY_KEY_JSON:-}" ]]; then
+    NOTARY_KEY="$STAGE/notary-key.json"
+    printf '%s' "$APPLE_NOTARY_KEY_JSON" > "$NOTARY_KEY"
+    xcrun notarytool submit "$OUTPUT_DIR/$DMG" --key "$NOTARY_KEY" --wait
+    xcrun stapler staple "$OUTPUT_DIR/$DMG"
+    rm -f "$NOTARY_KEY"
+fi
+
 cargo tree --locked --prefix none --target "$TARGET" > "$OUTPUT_DIR/dependencies-hush-macos-arm64.txt"
+( cd "$OUTPUT_DIR" && shasum -a 256 hush-* dependencies-* > SHA256SUMS-macos.txt )
 (cd "$OUTPUT_DIR" && shasum -a 256 "$PACKAGE" "$DMG" "$PKG" > SHA256SUMS-macos.txt)
 echo "Created $OUTPUT_DIR/$PACKAGE, $DMG and $PKG"

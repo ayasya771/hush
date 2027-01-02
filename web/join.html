@@ -112,6 +112,9 @@
         
         <div class="code-display" id="codeDisplay">Loading...</div>
         
+        <a class="btn btn-primary" id="deepLinkBtn" style="display:none;background:#1D2E23;color:#6AD08A;border:1px solid #3B6E4C;margin-bottom:12px;" href="#">
+            Open in hush
+        </a>
         <a class="btn btn-primary" id="openAppBtn" href="https://github.com/ayasya771/hush/releases/latest/download/hush-app.apk">
             <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 4v11m0 0 4.5-4.5M12 15l-4.5-4.5M5 20h14"/></svg>
             Download hush
@@ -169,6 +172,11 @@
             const code = (new URLSearchParams(location.search).get('code') || pathCode || '').trim();
             const display = document.getElementById('codeDisplay');
             display.textContent = code.match(/.{1,6}/g)?.join(' ') || 'Invalid link';
+            if (code) {
+                const dl = document.getElementById('deepLinkBtn');
+                dl.href = 'hush://join/' + encodeURIComponent(code);
+                dl.style.display = 'inline-flex';
+            }
 
             const ua = navigator.userAgent;
             const preferred = /Android/i.test(ua) ? 'androidBtn'

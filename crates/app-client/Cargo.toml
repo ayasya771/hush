@@ -34,7 +34,7 @@ path = "src/main.rs"
 [build-dependencies]
 slint-build.workspace = true
 
-[target.'cfg(windows)'.dependencies]
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 raw-window-handle.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]

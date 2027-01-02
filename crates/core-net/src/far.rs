@@ -349,6 +349,13 @@ pub struct Invitation {
     pub drawers: Vec<SocketAddr>,
 }
 
+impl Drop for Invitation {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.secret.zeroize();
+    }
+}
+
 impl Invitation {
     pub fn new(ends_at: u32) -> Self {
         Self {
@@ -730,10 +737,8 @@ impl Introductions {
         for &(_, addr) in &people {
             circle.expect(addr, GREET_FOR, now);
         }
-        let letter = Invitation {
-            secret,
-            ..Invitation::new(0)
-        };
+        let mut letter = Invitation::new(0);
+        letter.secret = secret;
         Self {
             letter,
             own_id,

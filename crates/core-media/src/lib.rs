@@ -778,22 +778,29 @@ impl InputResampler {
     }
 }
 
-struct OutputResampler {
+pub(crate) struct OutputResampler {
     ratio: f64,
     phase: f64,
-    curr: f32,
-    next: f32,
+    curr: (f32, f32),
+    next: (f32, f32),
     primed: bool,
     ran_empty: Arc<AtomicUsize>,
 }
 
+fn pop_stereo_pair(rx: &mut ringbuf::HeapCons<f32>) -> Option<(f32, f32)> {
+    if rx.occupied_len() < 2 {
+        return None;
+    }
+    Some((rx.try_pop()?, rx.try_pop()?))
+}
+
 impl OutputResampler {
-    fn new(in_rate: u32, out_rate: u32, ran_empty: Arc<AtomicUsize>) -> Self {
+    pub(crate) fn new(in_rate: u32, out_rate: u32, ran_empty: Arc<AtomicUsize>) -> Self {
         Self {
             ratio: in_rate as f64 / out_rate.max(1) as f64,
             phase: 0.0,
-            curr: 0.0,
-            next: 0.0,
+            curr: (0.0, 0.0),
+            next: (0.0, 0.0),
             primed: false,
             ran_empty,
         }
@@ -801,41 +808,45 @@ impl OutputResampler {
 
     fn run_empty(&mut self) {
         self.primed = false;
-        self.curr = 0.0;
-        self.next = 0.0;
+        self.curr = (0.0, 0.0);
+        self.next = (0.0, 0.0);
         self.ran_empty.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn next_sample(&mut self, rx: &mut ringbuf::HeapCons<f32>) -> f32 {
+    pub(crate) fn next_stereo(&mut self, rx: &mut ringbuf::HeapCons<f32>) -> (f32, f32) {
         if !self.primed {
-            if rx.occupied_len() < VOICE_FRAME_SAMPLES {
-                return 0.0;
+            if rx.occupied_len() < VOICE_FRAME_SAMPLES * 2 {
+                return (0.0, 0.0);
             }
             self.primed = true;
-            self.curr = rx.try_pop().unwrap_or(0.0);
-            self.next = rx.try_pop().unwrap_or(self.curr);
+            self.curr = pop_stereo_pair(rx).unwrap_or((0.0, 0.0));
+            self.next = pop_stereo_pair(rx).unwrap_or(self.curr);
         }
 
         if (self.ratio - 1.0).abs() < 1e-6 {
-            match rx.try_pop() {
-                Some(s) => {
-                    self.curr = s;
-                    return s;
+            match pop_stereo_pair(rx) {
+                Some(pair) => {
+                    self.curr = pair;
+                    return pair;
                 }
                 None => {
                     self.run_empty();
-                    return 0.0;
+                    return (0.0, 0.0);
                 }
             }
         }
 
-        let out = self.curr + (self.next - self.curr) * (self.phase as f32);
+        let t = self.phase as f32;
+        let out = (
+            self.curr.0 + (self.next.0 - self.curr.0) * t,
+            self.curr.1 + (self.next.1 - self.curr.1) * t,
+        );
         self.phase += self.ratio;
         while self.phase >= 1.0 {
             self.phase -= 1.0;
             self.curr = self.next;
-            match rx.try_pop() {
-                Some(s) => self.next = s,
+            match pop_stereo_pair(rx) {
+                Some(pair) => self.next = pair,
                 None => {
                     self.run_empty();
                     break;
@@ -972,8 +983,16 @@ where
         cfg,
         move |data: &mut [T], _| {
             for frame in data.chunks_mut(channels) {
-                let sample = from_f32(resampler.next_sample(&mut rx).clamp(-1.0, 1.0));
-                frame.fill(sample);
+                let (l, r) = resampler.next_stereo(&mut rx);
+                if channels == 1 {
+                    frame[0] = from_f32(((l + r) * 0.5).clamp(-1.0, 1.0));
+                } else {
+                    let fl = from_f32(l.clamp(-1.0, 1.0));
+                    let fr = from_f32(r.clamp(-1.0, 1.0));
+                    for (ch, slot) in frame.iter_mut().enumerate() {
+                        *slot = if ch % 2 == 0 { fl } else { fr };
+                    }
+                }
             }
         },
         |_| {},
@@ -1103,7 +1122,7 @@ pub struct LockFreeAudioEngine {
 impl LockFreeAudioEngine {
     pub fn start(muted: Arc<AtomicBool>) -> Self {
         let (mic_tx, mic_rx) = HeapRb::<f32>::new(VOICE_FRAME_SAMPLES * 24).split();
-        let (spk_tx, spk_rx) = HeapRb::<f32>::new(VOICE_FRAME_SAMPLES * 24).split();
+        let (spk_tx, spk_rx) = HeapRb::<f32>::new(VOICE_FRAME_SAMPLES * 2 * 24).split();
         let ran_empty = Arc::new(AtomicUsize::new(0));
         let (keep_open, until_dropped) = mpsc::channel();
 
@@ -1140,9 +1159,9 @@ impl LockFreeAudioEngine {
             .lead
             .update(self.ran_empty.load(Ordering::Relaxed), now)
             + extra;
-        (lead * VOICE_FRAME_SAMPLES)
+        (lead * VOICE_FRAME_SAMPLES * 2)
             .saturating_sub(tx.occupied_len())
-            .div_ceil(VOICE_FRAME_SAMPLES)
+            .div_ceil(VOICE_FRAME_SAMPLES * 2)
     }
 
     pub fn pop_20ms_capture(&mut self) -> Option<[f32; VOICE_FRAME_SAMPLES]> {
@@ -1156,7 +1175,18 @@ impl LockFreeAudioEngine {
     pub fn push_playback(&mut self, samples: &[f32]) {
         if let Some(ref mut tx) = self.spk_tx {
             for &s in samples {
-                let _ = tx.try_push(s.clamp(-1.0, 1.0));
+                let v = s.clamp(-1.0, 1.0);
+                let _ = tx.try_push(v);
+                let _ = tx.try_push(v);
+            }
+        }
+    }
+
+    pub fn push_playback_stereo(&mut self, left: &[f32], right: &[f32]) {
+        if let Some(ref mut tx) = self.spk_tx {
+            for (&l, &r) in left.iter().zip(right.iter()) {
+                let _ = tx.try_push(l.clamp(-1.0, 1.0));
+                let _ = tx.try_push(r.clamp(-1.0, 1.0));
             }
         }
     }

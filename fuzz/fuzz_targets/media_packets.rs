@@ -1,7 +1,7 @@
 #![no_main]
 
-use core_crypto::{MEDIA_V3_HEADER_LEN, MICRO_SFU_HEADER_LEN, MediaV3Header, MicroSfuHeader};
-use core_net::{ReceiverTelemetry, RxLinkMonitor};
+use core_crypto::{EpochMediaCipher, MEDIA_V3_HEADER_LEN, MICRO_SFU_HEADER_LEN, MediaV3Header, MicroSfuHeader, SessionKey};
+use core_net::{ReceiverTelemetry, RxLinkMonitor, unpad_from_bucket};
 use libfuzzer_sys::fuzz_target;
 use std::time::{Duration, Instant};
 
@@ -12,6 +12,10 @@ fuzz_target!(|data: &[u8]| {
     if let Ok(header) = MicroSfuHeader::from_bytes(data) {
         assert_eq!(header.to_bytes()[..], data[..MICRO_SFU_HEADER_LEN]);
     }
+    let _ = unpad_from_bucket(data);
+    let cipher = EpochMediaCipher::new(7, 1, [(1, SessionKey::from_bytes([0x33; 32]))]);
+    let _ = cipher.open(data);
+    let _ = cipher.open_for_room(42, data);
     if let Ok(report) = ReceiverTelemetry::decode(data) {
         assert_eq!(report.encode()[..14], data[..14]);
     }

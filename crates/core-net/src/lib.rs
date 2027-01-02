@@ -5,17 +5,21 @@ pub mod far;
 #[cfg(test)]
 mod far_world;
 pub mod hushv3;
+pub mod qr;
 pub mod relay_link;
+pub mod relay_uri;
 pub mod wire;
+
+pub use relay_uri::{PrivacyMode, RelayProfileConfig, RelayUriError, parse_relay_uri};
 
 use crate::chunk::UDP_IP_OVERHEAD_BYTES;
 use core_crypto::{
-    CONFIRM_MAC_LEN, MAX_AUTH_ATTEMPTS, ORG_REJOIN_SECRET_LEN, PinCode, SPAKE2_SHARE_LEN,
-    SessionKey, WRAPPED_KEY_LEN, compute_slot_id, derive_second_pin,
+    CONFIRM_MAC_LEN, MAX_AUTH_ATTEMPTS, ORG_REJOIN_SECRET_LEN, PinCode, RELAY_ECDH_PK_LEN,
+    SPAKE2_SHARE_LEN, SessionKey, WRAPPED_KEY_LEN, compute_slot_id, derive_second_pin,
 };
 use socket2::{Domain, Protocol, Socket, Type};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use zeroize::Zeroize;
@@ -42,9 +46,100 @@ pub const TURN_FALLBACK_TIMEOUT: Duration = Duration::from_millis(800);
 pub const SECOND_PIN_ROTATION_INTERVAL: Duration = Duration::from_secs(600);
 pub const TELEMETRY_INTERVAL: Duration = Duration::from_millis(250);
 pub const TELEMETRY_PACKET_LEN: usize = 20;
-pub const CONTROL_MAGIC: [u8; 4] = *b"P2C3";
-pub const PROTOCOL_VERSION: u8 = 3;
+pub const CONTROL_MAGIC_V3: [u8; 4] = *b"P2C3";
+pub const CONTROL_MAGIC: [u8; 4] = *b"P2C4";
+pub const PROTOCOL_VERSION: u8 = 4;
 pub const LEGACY_PROTOCOL_VERSION: u8 = 0;
+pub const MEDIA_KIND_COVER: u8 = 250;
+pub const SHAPE_BUCKET_MAGIC: u8 = 0x5B;
+pub const SHAPE_BUCKETS: [usize; 5] = [64, 128, 256, 512, 1152];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TrafficShapingConfig {
+    pub pad_to_buckets: bool,
+    pub constant_bitrate_audio: bool,
+    pub max_jitter_ms: u8,
+}
+
+impl TrafficShapingConfig {
+    pub fn zero_trace_default() -> Self {
+        Self {
+            pad_to_buckets: true,
+            constant_bitrate_audio: true,
+            max_jitter_ms: 8,
+        }
+    }
+}
+
+pub fn pad_to_bucket(payload: &[u8]) -> Vec<u8> {
+    let raw_len = 3 + payload.len();
+    let target = SHAPE_BUCKETS
+        .iter()
+        .copied()
+        .find(|&b| b >= raw_len)
+        .unwrap_or(raw_len);
+    let mut out = vec![0u8; target];
+    if let Ok(len_u16) = u16::try_from(payload.len()) {
+        out[0] = SHAPE_BUCKET_MAGIC;
+        out[1..3].copy_from_slice(&len_u16.to_be_bytes());
+        out[3..3 + payload.len()].copy_from_slice(payload);
+    } else {
+        return payload.to_vec();
+    }
+    out
+}
+
+pub fn unpad_from_bucket(buf: &[u8]) -> Option<&[u8]> {
+    if buf.len() < 3 || buf[0] != SHAPE_BUCKET_MAGIC {
+        return None;
+    }
+    let len = usize::from(read_u16(buf, 1));
+    if 3 + len > buf.len() {
+        return None;
+    }
+    Some(&buf[3..3 + len])
+}
+
+pub fn jitter_delay(seed: u64, max_jitter_ms: u8) -> Duration {
+    if max_jitter_ms == 0 {
+        return Duration::ZERO;
+    }
+    let mixed = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32;
+    Duration::from_millis(mixed % (u64::from(max_jitter_ms) + 1))
+}
+
+/// Inspects an incoming v4 (`P2C4`) or v3 (`P2C3`) packet header for explicit version negotiation.
+pub fn peek_frame_version(buf: &[u8]) -> Option<(u8, [u8; 8], u16)> {
+    if buf.len() < 11 {
+        return None;
+    }
+    if buf[..4] == CONTROL_MAGIC_V3 {
+        let p = hushv3::decode_v3_probe(buf)?;
+        return Some((p.version, p.slot_id, p.sender_id));
+    }
+    if buf[..4] != CONTROL_MAGIC {
+        return None;
+    }
+    match buf[4] {
+        1 if buf.len() >= 19 => Some((
+            buf.get(19).copied().unwrap_or(LEGACY_PROTOCOL_VERSION),
+            read_array(buf, 5),
+            read_u16(buf, 17),
+        )),
+        2 if buf.len() >= 15 + SPAKE2_SHARE_LEN => Some((
+            buf.get(15 + SPAKE2_SHARE_LEN)
+                .copied()
+                .unwrap_or(LEGACY_PROTOCOL_VERSION),
+            read_array(buf, 5),
+            read_u16(buf, 13),
+        )),
+        hushv3::HUSH_FRAME_PAKE_OFFER if buf.len() >= hushv3::HUSH_FRAME_HEADER_BYTES => {
+            Some((buf[21], read_array(buf, 5), read_u16(buf, 17)))
+        }
+        24 if buf.len() >= 65 => Some((buf[64], read_array(buf, 5), read_u16(buf, 13))),
+        _ => None,
+    }
+}
 pub const LAN_DISCOVERY_PORT: u16 = 3479;
 pub const LAN_MULTICAST_ADDR: Ipv4Addr = Ipv4Addr::new(239, 255, 77, 88);
 const UDP_SOCKET_BUF_BYTES: usize = 2 * 1024 * 1024;
@@ -982,6 +1077,30 @@ pub enum ControlSignal {
         target_sender_id: u16,
         payload: Vec<u8>,
     },
+    SfuSubscribe {
+        room_id: u32,
+        sender_id: u16,
+        flags: u8,
+        max_tier: u8,
+        focus_peers: [u16; 9],
+    },
+    RelaySessionInit {
+        slot_id: [u8; 8],
+        sender_id: u16,
+        client_pk: [u8; RELAY_ECDH_PK_LEN],
+        version: u8,
+    },
+    RelaySessionAck {
+        slot_id: [u8; 8],
+        sender_id: u16,
+        relay_pk: [u8; RELAY_ECDH_PK_LEN],
+        tag: [u8; CONFIRM_MAC_LEN],
+        version: u8,
+    },
+    HopForward {
+        next_hop: SocketAddr,
+        inner: Vec<u8>,
+    },
 }
 
 impl ControlSignal {
@@ -1148,6 +1267,66 @@ impl ControlSignal {
                 out.extend_from_slice(slot_id);
                 out.extend_from_slice(&sender_id.to_be_bytes());
                 out.push(*version);
+            }
+            Self::SfuSubscribe {
+                room_id,
+                sender_id,
+                flags,
+                max_tier,
+                focus_peers,
+            } => {
+                out.push(23);
+                out.extend_from_slice(&room_id.to_be_bytes());
+                out.extend_from_slice(&sender_id.to_be_bytes());
+                out.push(*flags);
+                out.push(*max_tier);
+                for peer in focus_peers {
+                    out.extend_from_slice(&peer.to_be_bytes());
+                }
+            }
+            Self::RelaySessionInit {
+                slot_id,
+                sender_id,
+                client_pk,
+                version,
+            } => {
+                out.push(24);
+                out.extend_from_slice(slot_id);
+                out.extend_from_slice(&sender_id.to_be_bytes());
+                out.extend_from_slice(client_pk);
+                out.push(*version);
+            }
+            Self::RelaySessionAck {
+                slot_id,
+                sender_id,
+                relay_pk,
+                tag,
+                version,
+            } => {
+                out.push(25);
+                out.extend_from_slice(slot_id);
+                out.extend_from_slice(&sender_id.to_be_bytes());
+                out.extend_from_slice(relay_pk);
+                out.extend_from_slice(tag);
+                out.push(*version);
+            }
+            Self::HopForward { next_hop, inner } => {
+                out.push(26);
+                match next_hop {
+                    SocketAddr::V4(v4) => {
+                        out.push(4);
+                        out.extend_from_slice(&v4.ip().octets());
+                        out.extend_from_slice(&v4.port().to_be_bytes());
+                    }
+                    SocketAddr::V6(v6) => {
+                        out.push(16);
+                        out.extend_from_slice(&v6.ip().octets());
+                        out.extend_from_slice(&v6.port().to_be_bytes());
+                    }
+                }
+                let inner_len = u16::try_from(inner.len()).unwrap_or(u16::MAX);
+                out.extend_from_slice(&inner_len.to_be_bytes());
+                out.extend_from_slice(&inner[..usize::from(inner_len)]);
             }
             _ => unreachable!(),
         }
@@ -1318,6 +1497,59 @@ impl ControlSignal {
                         payload,
                     },
                     _ => return Err(NetError::InvalidControlFrame),
+                })
+            }
+            23 if buf.len() == 31 => {
+                let room_id = read_u32(buf, 5);
+                let sender_id = read_u16(buf, 9);
+                let flags = buf[11];
+                let max_tier = buf[12];
+                let mut focus_peers = [0u16; 9];
+                for (i, slot) in focus_peers.iter_mut().enumerate() {
+                    *slot = read_u16(buf, 13 + i * 2);
+                }
+                Ok(Self::SfuSubscribe {
+                    room_id,
+                    sender_id,
+                    flags,
+                    max_tier,
+                    focus_peers,
+                })
+            }
+            24 if buf.len() == 65 => Ok(Self::RelaySessionInit {
+                slot_id: read_array(buf, 5),
+                sender_id: read_u16(buf, 13),
+                client_pk: read_array(buf, 15),
+                version: buf[64],
+            }),
+            25 if buf.len() == 113 => Ok(Self::RelaySessionAck {
+                slot_id: read_array(buf, 5),
+                sender_id: read_u16(buf, 13),
+                relay_pk: read_array(buf, 15),
+                tag: read_array(buf, 64),
+                version: buf[112],
+            }),
+            26 if buf.len() >= 14 => {
+                let (next_hop, off) = match buf[5] {
+                    4 if buf.len() >= 14 => {
+                        let ip = Ipv4Addr::from(read_array::<4>(buf, 6));
+                        let port = read_u16(buf, 10);
+                        (SocketAddr::new(IpAddr::V4(ip), port), 12usize)
+                    }
+                    16 if buf.len() >= 26 => {
+                        let ip = Ipv6Addr::from(read_array::<16>(buf, 6));
+                        let port = read_u16(buf, 22);
+                        (SocketAddr::new(IpAddr::V6(ip), port), 24usize)
+                    }
+                    _ => return Err(NetError::InvalidControlFrame),
+                };
+                let inner_len = usize::from(read_u16(buf, off));
+                if buf.len() != off + 2 + inner_len || inner_len > 1500 {
+                    return Err(NetError::InvalidControlFrame);
+                }
+                Ok(Self::HopForward {
+                    next_hop,
+                    inner: buf[off + 2..].to_vec(),
                 })
             }
             _ => Err(NetError::InvalidControlFrame),

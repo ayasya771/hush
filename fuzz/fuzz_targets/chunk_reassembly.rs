@@ -6,8 +6,8 @@ use libfuzzer_sys::fuzz_target;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
-const MAX_PENDING: usize = 6;
-const MAX_PER_SOURCE: usize = 2;
+const MAX_PENDING: usize = 64;
+const MAX_PER_SOURCE: usize = 4;
 
 #[derive(Arbitrary, Debug)]
 enum Step {

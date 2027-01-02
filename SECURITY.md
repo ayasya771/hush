@@ -21,8 +21,8 @@ meeting passwords, or captured media in a report.
 | --- | --- |
 | 1.0.x | Supported |
 
-Only the latest release receives fixes. Protocol version 3 is required for
-joining a meeting.
+Only the latest release receives fixes. Protocol version 4 is required for
+joining a meeting (v3 `P2C3` probes receive an explicit upgrade notice).
 
 ## Threat model
 
@@ -97,14 +97,14 @@ device identity.
   slot are capped at 256 entries each to bound relay state and forwarding work.
 - A missed call is reported after a few bounded retries inside the join window.
   No call history is kept and no callback is attempted later.
-- Screen-capture protection works on Android and on Windows 10 (2004 or later),
-  not on Linux. It covers the hush window only; other windows, notifications, and the system UI remain capturable. hush cannot detect every recording tool or device camera; during a meeting it shows a separate warning for screenshot attempts (Print Screen, Win+Shift+S, screenshots placed on the clipboard, screenshot tools) and for recording attempts it can observe (Win+Alt+R/G, known recording tools started or brought forward, and Android 15+ screen-recording callbacks), while its window stays hidden from capture; Android 14+ reports screenshots through the system screen-capture callback.
+- Screen-capture protection works on Android, Windows 10 (2004 or later), and
+  macOS 14+ (`NSWindow.sharingType = .none` + active capture warning toast),
+  not on Linux. On iOS/iPadOS, `crates/app-client-ios` provides the
+  `HushSecureContainer`, `HushCaptureMonitor`, and `HushKeychain` security foundation. It covers the hush window only; other windows, notifications, and the system UI remain capturable. hush cannot detect every recording tool or device camera; during a meeting it shows a separate warning for screenshot attempts (Print Screen, Win+Shift+S, screenshots placed on the clipboard, screenshot tools) and for recording attempts it can observe (Win+Alt+R/G, known recording tools started or brought forward, and Android 15+ screen-recording callbacks), while its window stays hidden from capture; Android 14+ reports screenshots through the system screen-capture callback.
 - The first launch shows the license and requires acceptance before the client
   will create or join a meeting. It can be accepted only after it has been
   scrolled to the end.
-- The profile file under the platform configuration directory holds your name,
-  theme, device key and license agreement. On a shared machine, another user
-  with filesystem access to that directory can read it.
+- Active device keys and secrets are locked in memory (`VirtualLock` / `mlock` / `MADV_DONTDUMP`) and stored under OS-backed protection (Windows DPAPI, AndroidKeyStore AES-GCM, macOS Keychain, or Linux Secret Service with an in-memory ephemeral fallback when no keyring service is available) rather than plaintext disk records.
 - On Windows and Android, hush checks GitHub for a new version each time it
   starts, so GitHub sees your IP address.
 - Timing side channels in the password-authenticated exchange are measured by

@@ -34,7 +34,7 @@ reproduced in the Slint source tree under `LICENSES`.
 | xcap | 0.9.11 | Apache-2.0 |
 | rusty-opus | 1.2.1 | BSD-3-Clause |
 | rusty_h264 | 0.17.4 | BSD-2-Clause |
-| nnnoiseless | 0.5.2 | BSD-3-Clause |
+| nnnoiseless | 0.5.2 (default-features = false) | BSD-3-Clause |
 | mls-rs | 0.58.0 | Apache-2.0 or MIT |
 | mls-rs-core | 0.27.0 | Apache-2.0 or MIT |
 | mls-rs-crypto-rustcrypto | 0.24.0 | Apache-2.0 or MIT |
@@ -66,7 +66,7 @@ the SIL Open Font License 1.1.
 The transitive graph is resolved from crates.io under the licences permitted by
 `deny.toml`: 0BSD, Apache-2.0, Apache-2.0 with the LLVM exception,
 BSD-1-Clause, BSD-2-Clause, BSD-3-Clause, BlueOak-1.0.0, BSL-1.0, CC0-1.0,
-ISC, LGPL-2.1-or-later, MIT, Unicode-3.0, Unlicense, and Zlib.
+ISC, MIT, Unicode-3.0, Unlicense, and Zlib.
 
 The dependency policy is enforced in continuous integration with
 `cargo deny check advisories bans licenses sources`.

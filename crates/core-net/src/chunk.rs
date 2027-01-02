@@ -2,7 +2,7 @@
 
 use crate::{CONTROL_MAGIC, NetError};
 use std::collections::{HashMap, VecDeque};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
 pub const CHUNK_FRAME_TYPE: u8 = 12;
@@ -211,8 +211,31 @@ impl Chunk {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum SourceIpKey {
+    V4([u8; 4]),
+    V6Prefix([u8; 8]),
+}
+
+impl SourceIpKey {
+    fn of(addr: SocketAddr) -> Self {
+        match addr.ip() {
+            IpAddr::V4(v4) => Self::V4(v4.octets()),
+            IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+                Some(v4) => Self::V4(v4.octets()),
+                None => {
+                    let mut p = [0u8; 8];
+                    p.copy_from_slice(&v6.octets()[..8]);
+                    Self::V6Prefix(p)
+                }
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct PendingKey {
     source: SocketAddr,
+    source_ip: SourceIpKey,
     route: Route,
     message_id: u32,
 }
@@ -278,13 +301,15 @@ impl Reassembler {
             return Some(chunk.payload);
         }
         self.expire(now);
+        let source_ip = SourceIpKey::of(source);
         let key = PendingKey {
             source,
+            source_ip,
             route: chunk.route,
             message_id: chunk.message_id,
         };
         if !self.pending.contains_key(&key) {
-            self.make_room(source);
+            self.make_room(source_ip);
             self.pending.insert(
                 key,
                 Pending {
@@ -317,14 +342,14 @@ impl Reassembler {
         Some(message)
     }
 
-    fn make_room(&mut self, source: SocketAddr) {
+    fn make_room(&mut self, source_ip: SourceIpKey) {
         let from_source = self
             .pending
             .keys()
-            .filter(|key| key.source == source)
+            .filter(|key| key.source_ip == source_ip)
             .count();
         if from_source >= self.max_per_source {
-            self.evict_oldest(|key| key.source == source);
+            self.evict_oldest(|key| key.source_ip == source_ip);
         }
         if self.pending.len() >= self.max_pending {
             self.evict_oldest(|_| true);

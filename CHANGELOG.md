@@ -3,6 +3,41 @@
 All notable changes to hush are recorded here. The format follows
 Keep a Changelog and the project uses semantic versioning.
 
+## Unreleased (Protocol v4 Architecture & Privacy Upgrades)
+
+### Added
+
+- **Protocol version 4** with bounded 32-bit `HushFrame` framing, explicit version
+  negotiation, and backward `P2C3` upgrade-notice replies for v3 peers.
+- **Zero-Trace Relay mode & Blinded SFU (`core-relay` + `core-net`):** disables BitTorrent
+  DHT, UPnP/NAT-PMP, LAN announcements, and direct-IP failover; routes rooms via per-client
+  P-384 ECDHE transport session keys (`RelaySessionInit`/`RelaySessionAck`), selective
+  speaker SFU layer filtering (`SfuSubscribe` for up to 32 participants), optional 2-hop relay
+  chaining (`HopForward`), and CBR packet bucket padding + dummy cover packets (`MEDIA_KIND_COVER`).
+- **One-tap `hush://relay` URIs & QR onboarding + full Android parity:** checksummed
+  `hush://relay?...` URIs, built-in ISO/IEC 18004 QR encoder (`core_net::qr`), Android
+  `hush://` intent filters, desktop URL handlers, `hush-relay --print-uri <IP:PORT>`, and
+  the in-app **Relay & Zero-Trace Privacy** sheet.
+- **OS-backed secret storage & RAM locking:** `keystore.rs` (Windows DPAPI, AndroidKeyStore
+  AES-GCM, macOS Keychain, Linux Secret Service / ephemeral memory fallback) and `memlock.rs`
+  (`VirtualLock` / `mlock` / `MADV_DONTDUMP`).
+- **Cross-platform capture protection & Apple iOS bridge foundation:** macOS 14+ window
+  capture exclusion (`NSWindow.sharingType = .none`) + active capture warning watch, plus
+  `crates/app-client-ios` C-ABI staticlib and `HushSecurityBridge.swift` (`HushSecureContainer`,
+  `HushCaptureMonitor`, `HushKeychain`).
+- **Acoustic & Spatial Media:** 256-tap decimated NLMS acoustic echo canceller in `core-dsp`
+  and constant-power spatial stereo playout (`next_stereo_frame` / `push_playback_stereo`)
+  in `core-media`.
+- **Cryptographic group hardening:** room/version/epoch SAS binding (`bound_security_code`),
+  rejection-sampled SAS formatting, monotonic media sequences + 64-packet sliding replay
+  window (`seal_media_checked`/`open_media_for_room`), committer verification (`process_commit_from`),
+  immediate `clear_pake_key()`, and memory-zeroized `Invitation::secret`.
+- **Supply-chain & CI hardening:** dropped `clap`/`atty` (`RUSTSEC-2021-0145`,
+  `RUSTSEC-2024-0375`) via `nnnoiseless` `default-features = false`, removed `LGPL-2.1-or-later`
+  from `deny.toml`, fixed `ci.yml` checkout `with:`, added deterministic `SOURCE_DATE_EPOCH`
+  & `--remap-path-prefix` reproducibility, Windows Authenticode & macOS Developer ID /
+  notarization CI hooks, and bundled `THIRD-PARTY-NOTICES.md`.
+
 ## 1.0.0
 
 Protocol version 3.

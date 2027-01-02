@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 core-crypto = { path = "../core-crypto" }
 core-net = { path = "../core-net" }
+zeroize.workspace = true
 
 [dev-dependencies]
 core-group = { path = "../core-group" }

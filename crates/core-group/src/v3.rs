@@ -58,6 +58,7 @@ impl HushMeeting {
 
     pub fn join_group(&mut self, welcome: &[u8]) -> Result<(), HushMeetingError> {
         self.group = Some(self.peer.join_meeting(welcome)?);
+        self.clear_pake_key();
         Ok(())
     }
 
@@ -101,12 +102,45 @@ impl HushMeeting {
         Ok(group.seal_media(room_id, stream_tier, media_kind, seq_num, plaintext)?)
     }
 
+    pub fn seal_media_checked(
+        &self,
+        room_id: u32,
+        stream_tier: u8,
+        media_kind: u8,
+        seq_num: u32,
+        plaintext: &[u8],
+    ) -> Result<Vec<u8>, HushMeetingError> {
+        let group = self.require_group()?;
+        Ok(group.seal_media_checked(room_id, stream_tier, media_kind, seq_num, plaintext)?)
+    }
+
     pub fn open_media(&self, packet: &[u8]) -> Result<(MediaV3Header, Vec<u8>), HushMeetingError> {
         Ok(self.require_group()?.open_media(packet)?)
     }
 
+    pub fn open_media_for_room(
+        &self,
+        expected_room_id: u32,
+        packet: &[u8],
+    ) -> Result<(MediaV3Header, Vec<u8>), HushMeetingError> {
+        Ok(self
+            .require_group()?
+            .open_media_for_room(expected_room_id, packet)?)
+    }
+
     pub fn security_code(&self) -> Result<(String, String), HushMeetingError> {
         Ok(self.require_group()?.security_code()?)
+    }
+
+    pub fn bound_security_code(
+        &self,
+        room_id: u32,
+        slot_id: &[u8; 8],
+        protocol_version: u8,
+    ) -> Result<(String, String), HushMeetingError> {
+        Ok(self
+            .require_group()?
+            .bound_security_code(room_id, slot_id, protocol_version)?)
     }
 
     pub fn add_member(
@@ -122,6 +156,16 @@ impl HushMeeting {
 
     pub fn process_commit(&mut self, commit: &[u8]) -> Result<bool, HushMeetingError> {
         Ok(self.require_group_mut()?.process_commit(commit)?)
+    }
+
+    pub fn process_commit_from(
+        &mut self,
+        commit: &[u8],
+        expected_committer: Option<u16>,
+    ) -> Result<bool, HushMeetingError> {
+        Ok(self
+            .require_group_mut()?
+            .process_commit_from(commit, expected_committer)?)
     }
 
     pub fn member_count(&self) -> usize {

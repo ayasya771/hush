@@ -16,6 +16,8 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -23,12 +25,18 @@ import android.view.WindowManager
 import android.widget.Toast
 import java.io.File
 import java.net.URL
+import java.security.KeyStore
 import java.util.concurrent.Executor
 import java.util.function.Consumer
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import javax.net.ssl.HttpsURLConnection
 
 class MainActivity : NativeActivity() {
     private external fun nativePermissions(camera: Boolean, microphone: Boolean)
+    private external fun nativeDeepLink(uri: String)
     private var captureCallback: ScreenCaptureCallback? = null
     private var recordingCallback: Any? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -44,7 +52,21 @@ class MainActivity : NativeActivity() {
         applyImmersive()
         registerCaptureWarning()
         reportPermissions()
+        handleDeepLink(intent)
         requestPermissions(MEDIA_PERMISSIONS + NOTICE_PERMISSIONS, REQUEST_CODE)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleDeepLink(intent)
+    }
+
+    private fun handleDeepLink(intent: Intent?) {
+        val raw = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.dataString ?: return
+        if (raw.startsWith("hush://")) {
+            nativeDeepLink(raw)
+        }
     }
 
     override fun onResume() {
@@ -356,6 +378,61 @@ class MainActivity : NativeActivity() {
             false
         } finally {
             connection?.disconnect()
+        }
+    }
+
+    fun protectSecretHex(alias: String, plainHex: String): String? {
+        return try {
+            val plain = decodeHex(plainHex) ?: return null
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, keystoreKey("hush_ks_$alias"))
+            val iv = cipher.iv
+            val sealed = cipher.doFinal(plain)
+            plain.fill(0)
+            if (iv.size != 12) return null
+            encodeHex(iv + sealed)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun unprotectSecretHex(alias: String, blobHex: String): String? {
+        return try {
+            val blob = decodeHex(blobHex) ?: return null
+            if (blob.size <= 12) return null
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, keystoreKey("hush_ks_$alias"), GCMParameterSpec(128, blob, 0, 12))
+            val plain = cipher.doFinal(blob, 12, blob.size - 12)
+            val hex = encodeHex(plain)
+            plain.fill(0)
+            hex
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun keystoreKey(alias: String): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(alias, null) as? SecretKey)?.let { return it }
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        gen.init(
+            KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+        )
+        return gen.generateKey()
+    }
+
+    private fun encodeHex(bytes: ByteArray): String =
+        bytes.joinToString("") { "%02x".format(it) }
+
+    private fun decodeHex(hex: String): ByteArray? {
+        val clean = hex.trim()
+        if (clean.isEmpty() || clean.length % 2 != 0) return null
+        return ByteArray(clean.length / 2) { i ->
+            clean.substring(i * 2, i * 2 + 2).toIntOrNull(16)?.toByte() ?: return null
         }
     }
 

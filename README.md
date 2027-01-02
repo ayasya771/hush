@@ -25,11 +25,11 @@ and the call happens.
   only ever carries the scrambled version. It has no key to open it.
 - **Nothing is stored.** When everyone leaves, the call is gone. There is no
   list of who called whom, no saved recordings, no messages kept "just in case".
-- **Screenshots and recordings are blocked.** On Windows 10 (2004 or later) and
-  Android, hush hides its window from screenshots and screen recordings. There is no
+- **Screenshots and recordings are blocked.** On Windows 10 (2004 or later),
+  macOS 14+, and Android, hush hides its window from screenshots and screen recordings. There is no
   notice on the launch page; if a screenshot or a screen recording is attempted during
   a meeting, hush shows a short warning specific to that action and the call keeps
-  running.
+  running. An iOS security/bridge foundation (`app-client-ios`) is included in the workspace (`HushSecureContainer`, `HushCaptureMonitor`, `HushKeychain`); full iOS UI packaging is not yet released.
 - **No accounts, no email, no phone number.** You just need the app and one
   short code.
 - **It is yours to keep.** Hush is not a rented service. There is no subscription
@@ -219,21 +219,13 @@ packages, and inside the Mac app (`hush.app/Contents/MacOS/hush-relay`). It list
 computer with a reachable numeric public IP address and allow UDP 3478 through
 the firewall.
 
-Every client and the relay must use **protocol version 3**, which is what hush
-1.0.0 and 1.0.1 use. A client on a different version cannot join, so if calls keep being
-missed, check that everyone has the same hush release.
+Every client and the relay use **protocol version 4** (`P2C3` v3 clients receive an explicit upgrade notice instead of silently timing out). Keep desktop and mobile installs updated together.
 
-Set the same private `HUSH_RELAY_KEY` on the relay and every desktop client.
-The key is 64 hexadecimal characters and protects datagrams sent through the
-relay; call audio and video are end-to-end encrypted either way. A malformed
-key is rejected instead of silently disabling authentication. Point each
-desktop client at the relay with `HUSH_RELAY_ADDR`, using a numeric `IP:port`
-address.
+Configure relays via a single shareable checksummed `hush://relay?...` URI or scannable QR card in the in-app **Relay & Zero-Trace Privacy** sheet (backed by Android Keystore, Windows DPAPI, macOS Keychain, or Linux Secret Service / ephemeral memory fallback), or via `HUSH_RELAY_ADDR`, `HUSH_RELAY_KEY`, `HUSH_RELAY_HOP2`, `HUSH_PRIVACY_MODE=zero-trace`, and `HUSH_CBR_SHAPING=1` environment variables on desktop. Android has full `hush://relay` and `Zero-Trace Relay` parity. When **Zero-Trace Relay** is enabled, BitTorrent DHT, UPnP/NAT-PMP, LAN announcements, and direct-IP failover are disabled and all traffic negotiates per-session P-384 ECDHE relay keys plus optional CBR padding/cover packets and 2-hop relay chaining. Use `hush-relay --print-uri <PUBLIC_IP:PORT>` to print the ready-to-share `hush://relay` link.
 
 For the complete beginner-friendly walkthrough, including Windows, Linux and macOS
 commands, key generation, firewall setup, a systemd service, upgrades, and
-troubleshooting, read the **[relay guide](DEPLOYMENT.md)**. The Android app
-currently has no custom relay-address or relay-key setting.
+troubleshooting, read the **[relay guide](DEPLOYMENT.md)**.
 
 Self-hosting is for personal, non-commercial calls with invited people. See
 [SECURITY.md](SECURITY.md) for the full threat model.

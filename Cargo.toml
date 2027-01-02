@@ -9,6 +9,7 @@ members = [
     "crates/core-media",
     "crates/app-client",
     "crates/app-client-android",
+    "crates/app-client-ios",
 ]
 
 [workspace.package]
@@ -26,7 +27,7 @@ chacha20poly1305 = "0.10"
 cpal = "0.15"
 getrandom = "0.3"
 hkdf = "0.12"
-nnnoiseless = "0.5"
+nnnoiseless = { version = "0.5", default-features = false }
 p384 = { version = "0.14", default-features = false, features = ["arithmetic", "alloc", "group-digest"] }
 ringbuf = "0.5"
 raw-window-handle = "0.6"

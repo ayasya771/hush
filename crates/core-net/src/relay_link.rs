@@ -2,9 +2,13 @@
 
 use crate::chunk::{COOKIE_LEN, Route, split_message};
 use crate::cookie::CookieFrame;
-use crate::{ControlSignal, NetError};
+use crate::{
+    ControlSignal, NetError, PROTOCOL_VERSION, TrafficShapingConfig, pad_to_bucket,
+    unpad_from_bucket,
+};
 use chacha20poly1305::aead::{AeadInPlace, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
+use core_crypto::{RELAY_ECDH_PK_LEN, RelayEphemeralKeypair, verify_relay_handshake};
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -35,6 +39,10 @@ pub struct RelayLink {
     relay: SocketAddr,
     sender_id: u16,
     key: Option<[u8; 32]>,
+    session_key: Option<[u8; 32]>,
+    pending_ecdh: Option<(RelayEphemeralKeypair, [u8; 8])>,
+    hop2: Option<(SocketAddr, Option<[u8; 32]>)>,
+    shaping: TrafficShapingConfig,
     cookie: Option<[u8; COOKIE_LEN]>,
     next_message_id: u32,
     recent: VecDeque<Sent>,
@@ -45,6 +53,14 @@ impl Drop for RelayLink {
         self.cookie.zeroize();
         if let Some(key) = &mut self.key {
             key.zeroize();
+        }
+        if let Some(key) = &mut self.session_key {
+            key.zeroize();
+        }
+        if let Some((_, ref mut key)) = self.hop2
+            && let Some(k) = key
+        {
+            k.zeroize();
         }
     }
 }
@@ -67,12 +83,17 @@ pub fn route_slot(signal: &ControlSignal) -> [u8; 8] {
         | ControlSignal::PakeFin { slot_id, .. }
         | ControlSignal::KeyPackage { slot_id, .. }
         | ControlSignal::Welcome { slot_id, .. }
-        | ControlSignal::Commit { slot_id, .. } => *slot_id,
-        ControlSignal::PunchProbe { room_id, .. } | ControlSignal::PunchAck { room_id, .. } => {
+        | ControlSignal::Commit { slot_id, .. }
+        | ControlSignal::RelaySessionInit { slot_id, .. }
+        | ControlSignal::RelaySessionAck { slot_id, .. } => *slot_id,
+        ControlSignal::PunchProbe { room_id, .. }
+        | ControlSignal::PunchAck { room_id, .. }
+        | ControlSignal::SfuSubscribe { room_id, .. } => {
             let mut slot_id = [0u8; 8];
             slot_id[..4].copy_from_slice(&room_id.to_be_bytes());
             slot_id
         }
+        ControlSignal::HopForward { .. } => [0u8; 8],
     }
 }
 
@@ -82,6 +103,10 @@ impl RelayLink {
             relay,
             sender_id,
             key: None,
+            session_key: None,
+            pending_ecdh: None,
+            hop2: None,
+            shaping: TrafficShapingConfig::default(),
             cookie: None,
             next_message_id: 0,
             recent: VecDeque::new(),
@@ -92,6 +117,87 @@ impl RelayLink {
         let mut link = Self::new(relay, sender_id);
         link.key = Some(key);
         link
+    }
+
+    pub fn set_shaping(&mut self, shaping: TrafficShapingConfig) {
+        self.shaping = shaping;
+    }
+
+    pub fn set_hop2(&mut self, hop2: SocketAddr, key: Option<[u8; 32]>) {
+        self.hop2 = Some((hop2, key));
+    }
+
+    pub fn shaping(&self) -> TrafficShapingConfig {
+        self.shaping
+    }
+
+    pub fn session_key(&self) -> Option<[u8; 32]> {
+        self.session_key
+    }
+
+    pub fn active_seal_key(&self) -> Option<[u8; 32]> {
+        self.session_key.or(self.key)
+    }
+
+    pub fn initiate_session(&mut self, slot_id: [u8; 8]) -> Result<Vec<u8>, NetError> {
+        let kp = RelayEphemeralKeypair::generate()?;
+        let pkt = ControlSignal::RelaySessionInit {
+            slot_id,
+            sender_id: self.sender_id,
+            client_pk: kp.public_bytes(),
+            version: PROTOCOL_VERSION,
+        }
+        .encode();
+        self.pending_ecdh = Some((kp, slot_id));
+        Ok(match self.key {
+            Some(k) => seal_envelope(&k, &pkt),
+            None => pkt,
+        })
+    }
+
+    pub fn on_session_ack(&mut self, source: SocketAddr, envelope: &[u8]) -> bool {
+        if source != self.relay {
+            return false;
+        }
+        let plain = match self.key {
+            Some(k) => match relay_open(&k, envelope) {
+                Some(p) => p,
+                None => return false,
+            },
+            None => envelope.to_vec(),
+        };
+        let Ok(ControlSignal::RelaySessionAck {
+            slot_id,
+            sender_id,
+            relay_pk,
+            tag,
+            version,
+        }) = ControlSignal::decode(&plain)
+        else {
+            return false;
+        };
+        if version != PROTOCOL_VERSION || sender_id != self.sender_id {
+            return false;
+        }
+        let Some((kp, expected_slot)) = self.pending_ecdh.take() else {
+            return false;
+        };
+        if slot_id != expected_slot {
+            return false;
+        }
+        let client_pk: [u8; RELAY_ECDH_PK_LEN] = kp.public_bytes();
+        if let Some(psk) = &self.key
+            && !verify_relay_handshake(
+                psk, &slot_id, sender_id, &client_pk, &relay_pk, version, &tag,
+            )
+        {
+            return false;
+        }
+        let Ok(derived) = kp.derive_session_key(&relay_pk, self.key.as_ref(), &slot_id) else {
+            return false;
+        };
+        self.session_key = Some(derived);
+        true
     }
 
     pub fn relay(&self) -> SocketAddr {
@@ -115,17 +221,66 @@ impl RelayLink {
         .encode()
     }
 
+    pub fn sealed_cookie_request(&self) -> Vec<u8> {
+        self.seal_datagram(self.cookie_request())
+    }
+
+    pub fn wrap_outbound(&self, datagram: &[u8]) -> Vec<u8> {
+        self.seal_datagram(datagram.to_vec())
+    }
+
     fn seal_datagram(&self, datagram: Vec<u8>) -> Vec<u8> {
-        match self.key {
-            Some(key) => seal_envelope(&key, &datagram),
-            None => datagram,
+        let shaped = if self.shaping.pad_to_buckets {
+            pad_to_bucket(&datagram)
+        } else {
+            datagram
+        };
+        if let Some((hop2_addr, hop2_key)) = self.hop2 {
+            let inner = match hop2_key {
+                Some(k) => seal_envelope(&k, &shaped),
+                None => shaped,
+            };
+            let fwd = ControlSignal::HopForward {
+                next_hop: hop2_addr,
+                inner,
+            }
+            .encode();
+            return match self.active_seal_key() {
+                Some(k) => seal_envelope(&k, &fwd),
+                None => fwd,
+            };
+        }
+        match self.active_seal_key() {
+            Some(key) => seal_envelope(&key, &shaped),
+            None => shaped,
         }
     }
 
     pub fn open_inbound(&self, envelope: &[u8]) -> Option<Vec<u8>> {
-        match self.key {
-            Some(key) => relay_open(&key, envelope),
-            None => Some(envelope.to_vec()),
+        let opened = match self.session_key {
+            Some(sk) => relay_open(&sk, envelope)
+                .or_else(|| self.key.and_then(|k| relay_open(&k, envelope)))?,
+            None => match self.key {
+                Some(k) => relay_open(&k, envelope)?,
+                None => envelope.to_vec(),
+            },
+        };
+        let unwrapped =
+            if let Ok(ControlSignal::HopForward { inner, .. }) = ControlSignal::decode(&opened) {
+                if let Some((_, Some(k2))) = self.hop2 {
+                    relay_open(&k2, &inner)?
+                } else {
+                    inner
+                }
+            } else if let Some((_, Some(k2))) = self.hop2 {
+                relay_open(&k2, &opened)?
+            } else {
+                opened
+            };
+        if let Some(unpadded) = unpad_from_bucket(&unwrapped) {
+            Some(unpadded.to_vec())
+        } else {
+            Some(unwrapped)
         }
     }
 

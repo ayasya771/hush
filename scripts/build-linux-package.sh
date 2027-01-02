@@ -14,6 +14,8 @@ mkdir -p "$OUTPUT_DIR"
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -n1 | tr -d '\r')
 APP_NAME="hush"
 HOST_ARCH=$(uname -m)
+export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "$ROOT" log -1 --format=%ct 2>/dev/null || date +%s)}"
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$ROOT=/hush"
 
 write_launcher() {
     cat > "$1" <<EOF
@@ -62,6 +64,7 @@ for TARGET_ENTRY in "${TARGETS[@]}"; do
     chmod +x "$PAYLOAD_DIR/usr/bin/hush" "$PAYLOAD_DIR/usr/bin/hush-relay"
 
     cp "$ROOT/LICENSE" "$PAYLOAD_DIR/usr/share/doc/$APP_NAME/"
+    cp "$ROOT/THIRD-PARTY-NOTICES.md" "$PAYLOAD_DIR/usr/share/doc/$APP_NAME/" 2>/dev/null || true
     cp "$ROOT/README.md" "$PAYLOAD_DIR/usr/share/doc/$APP_NAME/" 2>/dev/null || true
     cp "$ROOT/CHANGELOG.md" "$PAYLOAD_DIR/usr/share/doc/$APP_NAME/" 2>/dev/null || true
 
@@ -71,11 +74,12 @@ Type=Application
 Name=Hush
 GenericName=Encrypted Video Calls
 Comment=Private peer-to-peer video calls with end-to-end encryption
-Exec=hush
+Exec=hush %u
 Icon=hush
 Terminal=false
 Categories=Network;InstantMessaging;VideoConference;
 Keywords=video;call;encrypted;privacy;p2p;webrtc;
+MimeType=x-scheme-handler/hush;
 StartupNotify=true
 StartupWMClass=hush
 DESKTOP_EOF
@@ -128,10 +132,11 @@ META_EOF
     write_launcher "$TAR_DIR/hush-relay" hush-relay
 
     cp "$ROOT/LICENSE" "$TAR_DIR/"
+    cp "$ROOT/THIRD-PARTY-NOTICES.md" "$TAR_DIR/" 2>/dev/null || true
     cp "$ROOT/README.md" "$TAR_DIR/" 2>/dev/null || true
     cp "$ROOT/CHANGELOG.md" "$TAR_DIR/" 2>/dev/null || true
 
-    tar -czf "$OUTPUT_DIR/${TAR_NAME}.tar.gz" -C "$STAGE" "$TAR_NAME"
+    tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner -cf - -C "$STAGE" "$TAR_NAME" | gzip -n > "$OUTPUT_DIR/${TAR_NAME}.tar.gz"
     echo "Created $OUTPUT_DIR/${TAR_NAME}.tar.gz"
 
     echo "Creating AppImage..."

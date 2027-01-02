@@ -8,7 +8,8 @@ use core_crypto::mlkem1024_p384::{
 };
 use core_crypto::pq_mlkem1024::{EntropySource, OsEntropy, shake256_fill};
 use core_crypto::{
-    CryptoError, EpochMediaCipher, MediaV3Header, SessionKey, derive_security_code_from_material,
+    CryptoError, EpochMediaCipher, MediaV3Header, SessionKey, derive_room_sas_binding,
+    derive_security_code_from_material,
 };
 use mls_rs::client_builder::{BaseConfig, WithCryptoProvider, WithIdentityProvider};
 use mls_rs::error::MlsError;
@@ -34,6 +35,7 @@ pub const KEM_ID: u16 = 0x0051;
 pub const SUITE: CipherSuite = CipherSuite::new(SUITE_ID);
 pub const PRIMITIVES: CipherSuite = CipherSuite::P384_AES256;
 pub const SENDER_ID_CREDENTIAL_LEN: usize = 2;
+pub const MAX_GROUP_MEMBERS: usize = 32;
 
 const HPKE_VERSION: &[u8] = b"HPKE-v1";
 const DERIVE_LABEL: &[u8] = b"DeriveKeyPair";
@@ -48,6 +50,10 @@ pub enum GroupCryptoError {
     KeyMismatch,
     #[error("the member identity does not carry a valid sender id")]
     Identity,
+    #[error("group is already at maximum capacity (32 members)")]
+    GroupFull,
+    #[error("expected an authenticated commit message from the host")]
+    InvalidCommit,
     #[error(transparent)]
     Backend(#[from] RustCryptoError),
     #[error(transparent)]
@@ -319,6 +325,9 @@ pub struct MeetingPeer {
 
 impl MeetingPeer {
     pub fn new(sender_id: u16) -> Result<Self, GroupCryptoError> {
+        if sender_id == 0 {
+            return Err(GroupCryptoError::Identity);
+        }
         let suite = HybridSuite::new().ok_or(GroupCryptoError::Kem)?;
         let (secret, public) = suite.signature_key_generate()?;
         let cred = BasicCredential::new(sender_id.to_be_bytes().to_vec()).into_credential();
@@ -474,10 +483,29 @@ impl MeetingGroup {
         ))
     }
 
+    pub fn bound_security_code(
+        &self,
+        room_id: u32,
+        slot_id: &[u8; 8],
+        protocol_version: u8,
+    ) -> Result<(String, String), GroupCryptoError> {
+        let members = self.member_sender_ids()?;
+        Ok(derive_room_sas_binding(
+            &self.group.epoch_authenticator()?,
+            room_id,
+            slot_id,
+            protocol_version,
+            &members,
+        ))
+    }
+
     pub fn add_member(
         &mut self,
         key_package_bytes: &[u8],
     ) -> Result<(Vec<u8>, Vec<u8>), GroupCryptoError> {
+        if self.member_count() >= MAX_GROUP_MEMBERS {
+            return Err(GroupCryptoError::GroupFull);
+        }
         let kp = MlsMessage::from_bytes(key_package_bytes)?;
         if let Some(key_package) = kp.as_key_package() {
             let sender_id = sender_id_of(key_package.signing_identity())?;
@@ -526,16 +554,43 @@ impl MeetingGroup {
     }
 
     pub fn process_commit(&mut self, commit_bytes: &[u8]) -> Result<bool, GroupCryptoError> {
+        self.process_commit_from(commit_bytes, None)
+    }
+
+    pub fn process_commit_from(
+        &mut self,
+        commit_bytes: &[u8],
+        expected_committer: Option<u16>,
+    ) -> Result<bool, GroupCryptoError> {
         let msg = MlsMessage::from_bytes(commit_bytes)?;
-        if let ReceivedMessage::Commit(desc) = self.group.process_incoming_message(msg)? {
-            match desc.effect {
-                CommitEffect::Removed { .. } => {
-                    self.media.clear();
-                    return Ok(false);
-                }
-                CommitEffect::NewEpoch(_) => self.rotate_media()?,
-                _ => {}
+        let ReceivedMessage::Commit(desc) = self.group.process_incoming_message(msg)? else {
+            return Err(GroupCryptoError::InvalidCommit);
+        };
+        if let Some(expected) = expected_committer
+            && matches!(desc.effect, CommitEffect::NewEpoch(_))
+        {
+            let committer_id = self
+                .group
+                .roster()
+                .member_with_index(desc.committer)
+                .ok()
+                .and_then(|m| sender_id_of(&m.signing_identity).ok());
+            if committer_id != Some(expected) {
+                return Err(GroupCryptoError::InvalidCommit);
             }
+        }
+        match desc.effect {
+            CommitEffect::Removed { .. } => {
+                self.media.clear();
+                return Ok(false);
+            }
+            CommitEffect::NewEpoch(_) => {
+                if self.member_count() > MAX_GROUP_MEMBERS {
+                    return Err(GroupCryptoError::GroupFull);
+                }
+                self.rotate_media()?;
+            }
+            _ => return Err(GroupCryptoError::InvalidCommit),
         }
         Ok(true)
     }
@@ -553,7 +608,28 @@ impl MeetingGroup {
             .seal(room_id, stream_tier, media_kind, seq_num, plaintext)?)
     }
 
+    pub fn seal_media_checked(
+        &self,
+        room_id: u32,
+        stream_tier: u8,
+        media_kind: u8,
+        seq_num: u32,
+        plaintext: &[u8],
+    ) -> Result<Vec<u8>, GroupCryptoError> {
+        Ok(self
+            .media
+            .seal_monotonic(room_id, stream_tier, media_kind, seq_num, plaintext)?)
+    }
+
     pub fn open_media(&self, packet: &[u8]) -> Result<(MediaV3Header, Vec<u8>), GroupCryptoError> {
         Ok(self.media.open(packet)?)
+    }
+
+    pub fn open_media_for_room(
+        &self,
+        expected_room_id: u32,
+        packet: &[u8],
+    ) -> Result<(MediaV3Header, Vec<u8>), GroupCryptoError> {
+        Ok(self.media.open_for_room(expected_room_id, packet)?)
     }
 }

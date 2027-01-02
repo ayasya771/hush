@@ -13,7 +13,9 @@ Most calls do not need one. People on the same local network connect directly, a
 - A numeric public IP address for the relay if people will connect over the Internet.
 - UDP port **3478** open to the people who will use the relay.
 
-The desktop client and relay must both use **protocol version 3**. Keep them on the same hush release when possible.
+The client and relay use **protocol version 4** (`P2C3` v3 clients receive an explicit upgrade notice). Run the same major protocol release on both sides.
+
+Use `hush-relay --print-uri <PUBLIC_IP:PORT>` to output a checksummed `hush://relay?...` URI you can paste, open via `hush://`, or import via the QR card in **Relay & Zero-Trace Privacy** on Windows, macOS, Linux, and Android. Environment variables remain supported on desktop for CLI and automated launches.
 
 ## Set up the relay
 
@@ -117,9 +119,21 @@ New-NetFirewallRule -DisplayName 'hush relay UDP 3478' -Direction Inbound -Proto
 
 Use UDP directly. Do not put the relay behind a TCP-to-UDP tunnel.
 
-### 5. Connect the desktop clients
+### 5. Connect desktop and Android clients
 
-Set these variables **before starting hush**. Replace `203.0.113.10` with your relay's real numeric public IP address, and replace the example key with your own key.
+**Recommended (`hush://relay` URI or QR)**
+
+On the relay host, generate a shareable URI:
+
+```bash
+HUSH_RELAY_KEY="$KEY" hush-relay --print-uri 203.0.113.10:3478
+```
+
+Open **Relay & Zero-Trace Privacy** in the hush desktop or Android lobby to paste the `hush://relay?...` URI (or tap/open a `hush://relay?...` link directly). All clients (Windows, macOS, Linux, and Android) persist the pinned relay configuration in OS-protected storage and negotiate forward-secret P-384 ECDHE transport session keys. Toggle **Zero-Trace Relay Mode** to disable DHT/LAN/direct-IP paths completely, and **CBR Traffic Shaping** to pad UDP 3478 frames and inject cover packets.
+
+**Desktop environment variables (CLI / automation)**
+
+Set these variables **before starting hush** when you prefer environment overrides. Replace `203.0.113.10` with your relay's real numeric public IP address, and replace the example key with your own key.
 
 **Windows PowerShell**
 
@@ -135,13 +149,7 @@ $env:HUSH_RELAY_KEY = 'PASTE_YOUR_64_CHARACTER_KEY_HERE'
 HUSH_RELAY_ADDR="203.0.113.10:3478" HUSH_RELAY_KEY="PASTE_YOUR_64_CHARACTER_KEY_HERE" hush
 ```
 
-Use the same key on the relay and every client. An IPv6 address uses brackets, for example `[2001:db8::1]:3478`. The relay listens on IPv4 unless you start it with an IPv6 address, for example `hush-relay '[::]:3478'`.
-
-The current desktop client accepts a numeric `IP:port` address, not `https://`, a hostname, or a domain name. If `HUSH_RELAY_ADDR` is not set, it tries a relay on the same computer at `127.0.0.1:3478`.
-
-Environment variables set this way apply only to the current terminal and the program started from it. Set them again in a new terminal.
-
-> The Android app currently has no custom relay-address or relay-key setting. These setup commands are for the Windows, Linux, and macOS desktop clients.
+Optional overrides: `HUSH_PRIVACY_MODE=zero-trace`, `HUSH_CBR_SHAPING=1`, `HUSH_RELAY_HOP2=<IP:PORT>`, and `HUSH_RELAY_HOP2_KEY=<64_HEX>`. An IPv6 address uses brackets, for example `[2001:db8::1]:3478`. The relay listens on IPv4 unless you start it with an IPv6 address, for example `hush-relay '[::]:3478'`. If neither a pinned `hush://relay` URI nor `HUSH_RELAY_ADDR` is configured (and Zero-Trace is off), hush tries `127.0.0.1:3478`.
 
 ## Check that it works
 
@@ -251,8 +259,8 @@ Clients with the old key cannot use the updated relay.
 | The relay does not start | Run `hush-relay --help`, check the binary path, and make sure UDP 3478 is not already in use. |
 | Clients work locally but not over the Internet | Check the cloud firewall, operating-system firewall, and router UDP forwarding. Carrier-grade NAT usually requires a VPS. |
 | A client cannot use the relay | Confirm that the address and port match, and that relay and client use exactly the same 64-character key. |
-| The client says an update is needed | Upgrade the relay and client so both support protocol version 3. |
-| You cannot configure a phone | The Android app currently has no custom relay-address or relay-key setting. |
+| The client says an update is needed | Upgrade the relay and client so both support protocol version 4. |
+| Configuring Android or mobile clients | Open **Relay & Zero-Trace Privacy** in Android or open a `hush://relay?...` URI; it saves encrypted in Android Keystore. |
 | You want to inspect calls on the relay | You cannot. The relay does not store meeting content or a call history. |
 
 For service failures on Linux, run `systemctl status hush-relay` and `journalctl -u hush-relay -b`.
@@ -263,7 +271,7 @@ For service failures on Linux, run `systemctl status hush-relay` and `journalctl
 - `HUSH_RELAY_KEY` protects the **datagrams between the client and relay**. It is not the meeting password and it is not the end-to-end media-encryption key.
 - A nonempty malformed key is rejected instead of silently enabling unauthenticated mode.
 - Without a shared relay key, an on-path attacker can observe relay traffic and tamper with the datagrams it carries.
-- Even with a key, the relay and network observers can still see endpoints, packet sizes, and timing. The key does not make the call invisible.
+- Even with a key, network observers can still see endpoints unless you enable **CBR Traffic Shaping** (`cbr=1` / `HUSH_CBR_SHAPING=1`) and optional 2-hop relay chaining (`hop2=...`). With **Zero-Trace Relay Mode**, DHT, UPnP, LAN multicast, and peer IP introductions are completely disabled.
 - The relay keeps meeting state only in memory and does not store transcripts or call recordings.
 - Treat the relay key like a password. Share it only with the people who should use your relay, and keep terminal and service logs private.
 

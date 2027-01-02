@@ -10,8 +10,7 @@ Linux build inside the Linux development environment (Crostini).
 3. Allow camera and microphone when asked.
 
 The APK needs Android 7.0 or later and is built for arm64-v8a and x86_64.
-Like the Android build on a phone, it has no relay setting and connects over the
-local network.
+Configure custom relays directly in **Relay & Zero-Trace Privacy** or via a `hush://relay?...` link/QR code (stored in AndroidKeyStore).
 
 ## Option B: the Linux build (Crostini)
 
@@ -56,8 +55,7 @@ and microphone access for the Linux container, then restart the app.
 ## Network and relay
 
 hush finds other people on the same network directly. To connect across networks,
-both sides need a relay. The app has no relay setting: set `HUSH_RELAY_ADDR` and,
-when the relay uses one, `HUSH_RELAY_KEY`, before starting it from the terminal:
+use **Relay & Zero-Trace Privacy** in the lobby to paste or scan a `hush://relay?...` URI, or set `HUSH_RELAY_ADDR` and, when the relay uses one, `HUSH_RELAY_KEY`, before starting it from the terminal:
 
 ```bash
 HUSH_RELAY_ADDR=203.0.113.10:3478 HUSH_RELAY_KEY=<64 hex characters> hush

@@ -1,12 +1,18 @@
 use std::collections::HashMap;
+use std::sync::Mutex;
 pub mod cpace_oquake;
 pub mod cpace_p384;
+pub mod memlock;
 pub mod mlkem1024_p384;
 pub mod oquake;
 pub mod pq_mlkem1024;
 use chacha20poly1305::aead::{Aead, AeadInPlace, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use hkdf::Hkdf;
+use p384::elliptic_curve::{
+    ff::PrimeField, group::Group, point::AffineCoordinates, sec1::ToSec1Point,
+};
+use p384::{ProjectivePoint, PublicKey, Scalar};
 use sha2::{Digest, Sha384};
 use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
 use thiserror::Error;
@@ -22,6 +28,114 @@ pub const CONFIRM_MAC_LEN: usize = 48;
 pub const ORG_REJOIN_SECRET_LEN: usize = 48;
 pub const PIN_ALPHABET: &[u8; 78] =
     b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%^&*()-_=+[]{}?:;/";
+
+pub fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+pub const RELAY_ECDH_PK_LEN: usize = 49;
+
+pub struct RelayEphemeralKeypair {
+    secret: Zeroizing<Scalar>,
+    public: [u8; RELAY_ECDH_PK_LEN],
+}
+
+impl RelayEphemeralKeypair {
+    pub fn generate() -> Result<Self, CryptoError> {
+        let mut raw = Zeroizing::new([0u8; 48]);
+        loop {
+            getrandom::fill(&mut raw[..]).map_err(|_| CryptoError::RngFailure)?;
+            let ct = Scalar::from_repr((*raw).into());
+            if bool::from(ct.is_some()) {
+                let scalar = ct.unwrap();
+                if bool::from(scalar.is_zero()) {
+                    continue;
+                }
+                let point = (ProjectivePoint::GENERATOR * scalar).to_affine();
+                let encoded = point.to_sec1_point(true);
+                let public: [u8; RELAY_ECDH_PK_LEN] = encoded
+                    .as_bytes()
+                    .try_into()
+                    .map_err(|_| CryptoError::InvalidCurvePoint)?;
+                return Ok(Self {
+                    secret: Zeroizing::new(scalar),
+                    public,
+                });
+            }
+        }
+    }
+
+    pub fn public_bytes(&self) -> [u8; RELAY_ECDH_PK_LEN] {
+        self.public
+    }
+
+    pub fn derive_session_key(
+        &self,
+        peer_public: &[u8; RELAY_ECDH_PK_LEN],
+        relay_psk: Option<&[u8; 32]>,
+        transcript_tag: &[u8],
+    ) -> Result<[u8; 32], CryptoError> {
+        let peer_pk =
+            PublicKey::from_sec1_bytes(peer_public).map_err(|_| CryptoError::InvalidCurvePoint)?;
+        let shared_proj = ProjectivePoint::from(peer_pk.as_affine()) * *self.secret;
+        if bool::from(shared_proj.is_identity()) {
+            return Err(CryptoError::InvalidCurvePoint);
+        }
+        let shared = shared_proj.to_affine();
+        let x = shared.x();
+        let mut ikm = Zeroizing::new(Vec::with_capacity(x.len() + 32));
+        ikm.extend_from_slice(&x);
+        if let Some(psk) = relay_psk {
+            ikm.extend_from_slice(psk);
+        }
+        let hk = Hkdf::<Sha384>::new(Some(b"hush-relay-session-v4"), &ikm);
+        let mut key = [0u8; 32];
+        hk.expand(transcript_tag, &mut key)
+            .map_err(|_| CryptoError::KdfFailure)?;
+        Ok(key)
+    }
+}
+
+pub fn sign_relay_handshake(
+    psk: &[u8; 32],
+    slot_id: &[u8; 8],
+    sender_id: u16,
+    client_pk: &[u8; RELAY_ECDH_PK_LEN],
+    relay_pk: &[u8; RELAY_ECDH_PK_LEN],
+    version: u8,
+) -> [u8; CONFIRM_MAC_LEN] {
+    let sender = sender_id.to_be_bytes();
+    let ver = [version];
+    hmac_sha384(
+        psk,
+        &[
+            b"hush-relay-ack-v4",
+            slot_id,
+            &sender,
+            client_pk,
+            relay_pk,
+            &ver,
+        ],
+    )
+}
+
+pub fn verify_relay_handshake(
+    psk: &[u8; 32],
+    slot_id: &[u8; 8],
+    sender_id: u16,
+    client_pk: &[u8; RELAY_ECDH_PK_LEN],
+    relay_pk: &[u8; RELAY_ECDH_PK_LEN],
+    version: u8,
+    tag: &[u8; CONFIRM_MAC_LEN],
+) -> bool {
+    let expected = sign_relay_handshake(psk, slot_id, sender_id, client_pk, relay_pk, version);
+    bool::from(expected.ct_eq(tag))
+}
 
 #[derive(Debug, Error)]
 pub enum CryptoError {
@@ -41,6 +155,10 @@ pub enum CryptoError {
     InvalidCurvePoint,
     #[error("spake2 key confirmation mismatch")]
     KeyConfirmationFailed,
+    #[error("duplicate or out-of-window media replay detected")]
+    ReplayDetected,
+    #[error("media packet room identifier mismatch")]
+    InvalidRoom,
 }
 
 #[derive(Zeroize, ZeroizeOnDrop, Clone)]
@@ -182,13 +300,39 @@ pub fn derive_room_peer_tag(device_key: &[u8; 32], room_id: u32) -> [u8; 8] {
     mac[..8].try_into().unwrap()
 }
 
+pub(crate) fn format_security_code_stream(bytes: &[u8]) -> (String, String) {
+    const LIMIT: u32 = (u32::MAX / 100_000) * 100_000;
+    let mut digits = [0u32; 8];
+    let mut found = 0usize;
+    for &chunk in bytes.as_chunks::<4>().0 {
+        let val = u32::from_be_bytes(chunk);
+        if val < LIMIT {
+            digits[found] = val % 100_000;
+            found += 1;
+            if found == 8 {
+                break;
+            }
+        }
+    }
+    if found < 8 {
+        for (slot, &chunk) in digits[found..].iter_mut().zip(bytes.as_chunks::<4>().0) {
+            *slot = u32::from_be_bytes(chunk) % 100_000;
+        }
+    }
+    (
+        format!(
+            "{:05}  {:05}  {:05}  {:05}",
+            digits[0], digits[1], digits[2], digits[3]
+        ),
+        format!(
+            "{:05}  {:05}  {:05}  {:05}",
+            digits[4], digits[5], digits[6], digits[7]
+        ),
+    )
+}
+
 pub(crate) fn format_security_code(bytes: &[u8; 32]) -> (String, String) {
-    let group = |chunks: &[[u8; 4]]| {
-        let num = |i: usize| u32::from_be_bytes(chunks[i]) % 100_000;
-        format!("{:05}  {:05}  {:05}  {:05}", num(0), num(1), num(2), num(3))
-    };
-    let chunks = bytes.as_chunks::<4>().0;
-    (group(&chunks[..4]), group(&chunks[4..]))
+    format_security_code_stream(bytes)
 }
 
 pub fn derive_security_code_from_material(
@@ -197,9 +341,30 @@ pub fn derive_security_code_from_material(
     material: &[u8],
 ) -> (String, String) {
     let hk = Hkdf::<Sha384>::new(Some(salt), material);
-    let mut okm = Zeroizing::new([0u8; 32]);
+    let mut okm = Zeroizing::new([0u8; 64]);
     let _ = hk.expand(info, &mut okm[..]);
-    format_security_code(&okm)
+    format_security_code_stream(&okm[..])
+}
+
+pub fn derive_room_sas_binding(
+    epoch_authenticator: &[u8],
+    room_id: u32,
+    slot_id: &[u8; 8],
+    protocol_version: u8,
+    member_ids: &[u16],
+) -> (String, String) {
+    let mut sorted = member_ids.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut info = Vec::with_capacity(16 + sorted.len() * 2);
+    info.extend_from_slice(&room_id.to_be_bytes());
+    info.extend_from_slice(slot_id);
+    info.push(protocol_version);
+    info.extend_from_slice(&(sorted.len() as u16).to_be_bytes());
+    for id in sorted {
+        info.extend_from_slice(&id.to_be_bytes());
+    }
+    derive_security_code_from_material(b"hush-room-sas-v4-salt", &info, epoch_authenticator)
 }
 
 pub fn derive_security_code(live_key: &SessionKey) -> (String, String) {
@@ -258,12 +423,16 @@ impl MediaV3Header {
     }
 }
 
+type ReplayWindowMap = Mutex<HashMap<(u32, u16, u8), (u32, u64)>>;
+
 pub struct EpochMediaCipher {
     local_leaf: u16,
     current_epoch: u32,
     current: HashMap<u16, SessionKey>,
     prev_epoch: Option<u32>,
     prev: HashMap<u16, SessionKey>,
+    tx_high: Mutex<HashMap<(u32, u8), u32>>,
+    rx_replay: ReplayWindowMap,
 }
 
 impl EpochMediaCipher {
@@ -278,6 +447,8 @@ impl EpochMediaCipher {
             current: keys.into_iter().collect(),
             prev_epoch: None,
             prev: HashMap::new(),
+            tx_high: Mutex::new(HashMap::new()),
+            rx_replay: Mutex::new(HashMap::new()),
         }
     }
 
@@ -290,12 +461,24 @@ impl EpochMediaCipher {
         self.prev = core::mem::replace(&mut self.current, keys.into_iter().collect());
         self.prev.retain(|leaf, _| self.current.contains_key(leaf));
         self.current_epoch = epoch as u32;
+        if let Ok(mut tx) = self.tx_high.lock() {
+            tx.retain(|&(e, _), _| e == self.current_epoch);
+        }
+        if let Ok(mut rx) = self.rx_replay.lock() {
+            rx.retain(|&(e, _, _), _| e == self.current_epoch || self.prev_epoch == Some(e));
+        }
     }
 
     pub fn clear(&mut self) {
         self.current.clear();
         self.prev.clear();
         self.prev_epoch = None;
+        if let Ok(mut tx) = self.tx_high.lock() {
+            tx.clear();
+        }
+        if let Ok(mut rx) = self.rx_replay.lock() {
+            rx.clear();
+        }
     }
 
     pub fn seal(
@@ -334,6 +517,28 @@ impl EpochMediaCipher {
         Ok(pkt)
     }
 
+    /// Seals media while enforcing strictly increasing `seq_num` per `(epoch, media_kind)` to prevent nonce reuse.
+    pub fn seal_monotonic(
+        &self,
+        room_id: u32,
+        stream_tier: u8,
+        media_kind: u8,
+        seq_num: u32,
+        plaintext: &[u8],
+    ) -> Result<Vec<u8>, CryptoError> {
+        {
+            let mut tx = self.tx_high.lock().map_err(|_| CryptoError::AeadFailure)?;
+            let key = (self.current_epoch, media_kind);
+            if let Some(&prev) = tx.get(&key)
+                && seq_num <= prev
+            {
+                return Err(CryptoError::ReplayDetected);
+            }
+            tx.insert(key, seq_num);
+        }
+        self.seal(room_id, stream_tier, media_kind, seq_num, plaintext)
+    }
+
     pub fn open(&self, packet: &[u8]) -> Result<(MediaV3Header, Vec<u8>), CryptoError> {
         let header = MediaV3Header::from_bytes(packet)?;
         let key = if header.epoch == self.current_epoch {
@@ -354,6 +559,46 @@ impl EpochMediaCipher {
                 },
             )
             .map_err(|_| CryptoError::AeadFailure)?;
+        Ok((header, pt))
+    }
+
+    /// Decrypts a media frame while enforcing `expected_room_id` and a 64-packet sliding anti-replay window.
+    pub fn open_for_room(
+        &self,
+        expected_room_id: u32,
+        packet: &[u8],
+    ) -> Result<(MediaV3Header, Vec<u8>), CryptoError> {
+        let (header, pt) = self.open(packet)?;
+        if header.room_id != expected_room_id {
+            return Err(CryptoError::InvalidRoom);
+        }
+        let mut rx = self
+            .rx_replay
+            .lock()
+            .map_err(|_| CryptoError::ReplayDetected)?;
+        let key = (header.epoch, header.sender_id, header.media_kind);
+        match rx.get_mut(&key) {
+            None => {
+                rx.insert(key, (header.seq_num, 1));
+            }
+            Some((high, window)) => {
+                if header.seq_num > *high {
+                    let shift = header.seq_num - *high;
+                    *window = if shift >= 64 {
+                        1
+                    } else {
+                        (*window << shift) | 1
+                    };
+                    *high = header.seq_num;
+                } else {
+                    let age = *high - header.seq_num;
+                    if age >= 64 || ((*window >> age) & 1) != 0 {
+                        return Err(CryptoError::ReplayDetected);
+                    }
+                    *window |= 1u64 << age;
+                }
+            }
+        }
         Ok((header, pt))
     }
 }
@@ -567,6 +812,49 @@ mod tests {
                 &[b"Test Using Larger Than Block-Size Key - Hash Key First"]
             )),
             "4ece084485813e9088d2c63a041bc5b44f9ef1012a2b588f3cd11f05033ac4c60c2ef6ab4030fe8296248df163f44952"
+        );
+    }
+
+    #[test]
+    fn replay_and_cross_room_packets_are_rejected_and_seq_is_monotonic() {
+        let cipher = EpochMediaCipher::new(7, 3, [(7, SessionKey::from_bytes([9u8; 32]))]);
+        let p1 = cipher.seal_monotonic(42, 2, 1, 10, b"first").unwrap();
+        assert!(matches!(
+            cipher.seal_monotonic(42, 2, 1, 10, b"reuse"),
+            Err(CryptoError::ReplayDetected)
+        ));
+        assert!(matches!(
+            cipher.open_for_room(99, &p1),
+            Err(CryptoError::InvalidRoom)
+        ));
+        assert_eq!(cipher.open_for_room(42, &p1).unwrap().1, b"first");
+        assert!(matches!(
+            cipher.open_for_room(42, &p1),
+            Err(CryptoError::ReplayDetected)
+        ));
+    }
+
+    #[test]
+    fn room_sas_binding_commits_room_slot_version_and_members() {
+        let auth = [0xab; 32];
+        let a = derive_room_sas_binding(&auth, 7, &[1; 8], 4, &[10, 20, 30]);
+        let b = derive_room_sas_binding(&auth, 7, &[1; 8], 4, &[30, 10, 20]);
+        assert_eq!(a, b);
+        assert_ne!(
+            a,
+            derive_room_sas_binding(&auth, 8, &[1; 8], 4, &[10, 20, 30])
+        );
+        assert_ne!(
+            a,
+            derive_room_sas_binding(&auth, 7, &[2; 8], 4, &[10, 20, 30])
+        );
+        assert_ne!(
+            a,
+            derive_room_sas_binding(&auth, 7, &[1; 8], 3, &[10, 20, 30])
+        );
+        assert_ne!(
+            a,
+            derive_room_sas_binding(&auth, 7, &[1; 8], 4, &[10, 20, 31])
         );
     }
 }
