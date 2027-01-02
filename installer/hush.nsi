@@ -42,13 +42,11 @@ InstallDir "$LOCALAPPDATA\Programs\${APP_NAME}"
 BrandingText "${APP_NAME} ${APP_VERSION}"
 
 VIProductVersion "${APP_VERSION}.0"
-VIAddVersionKey "ProductName" "${APP_NAME}"
-VIAddVersionKey "ProductVersion" "${APP_VERSION}"
 VIAddVersionKey "CompanyName" "${APP_PUBLISHER}"
 VIAddVersionKey "FileDescription" "${APP_NAME}"
 VIAddVersionKey "FileVersion" "${APP_VERSION}"
-VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 Ayasya Kumar Batta. All rights reserved."
-
+VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 Ayasya Kumar Batta. Apache-2.0."
+ 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
@@ -79,6 +77,7 @@ Section "hush" SecCore
   File "${PAYLOAD_DIR}\hush.exe"
   File "${PAYLOAD_DIR}\hush-relay.exe"
   File "${PAYLOAD_DIR}\readme.txt"
+  File "${PAYLOAD_DIR}\LICENSE"
   File "${PAYLOAD_DIR}\THIRD-PARTY-NOTICES.md"
   File "${APP_ICON}"
   WriteUninstaller "$INSTDIR\Uninstall hush.exe"
@@ -109,6 +108,7 @@ Section "Uninstall"
   Delete "$INSTDIR\hush.exe"
   Delete "$INSTDIR\hush-relay.exe"
   Delete "$INSTDIR\readme.txt"
+  Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\THIRD-PARTY-NOTICES.md"
   Delete "$INSTDIR\hush.ico"
   Delete "$INSTDIR\Uninstall hush.exe"
