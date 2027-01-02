@@ -1427,8 +1427,8 @@ static UPDATE_WINDOW: std::sync::Mutex<Option<slint::Weak<AppWindow>>> =
     std::sync::Mutex::new(None);
 static UPDATE_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
-pub fn publish_update(version: String, url: String) {
-    update::set_pending(version.clone(), url);
+pub fn publish_update(version: String, url: String, digest: String) {
+    update::set_pending(version.clone(), url, digest);
     let Some(weak) = UPDATE_WINDOW.lock().ok().and_then(|weak| weak.clone()) else {
         return;
     };
@@ -3239,13 +3239,19 @@ pub fn run() -> Result<(), slint::PlatformError> {
             }
             let ui_weak = ui_weak.clone();
             std::thread::spawn(move || {
-                let Some((_, url)) = update::pending() else {
+                let Some((_, url, digest)) = update::pending() else {
                     UPDATE_IN_PROGRESS.store(false, Ordering::SeqCst);
                     return;
                 };
                 set_update_label(&ui_weak, "Downloading");
                 let dest = update::download_path();
                 if !update::download(&url, &dest) {
+                    set_update_label(&ui_weak, "Update failed");
+                    UPDATE_IN_PROGRESS.store(false, Ordering::SeqCst);
+                    return;
+                }
+                if !update::verify(&dest, &digest) {
+                    let _ = std::fs::remove_file(&dest);
                     set_update_label(&ui_weak, "Update failed");
                     UPDATE_IN_PROGRESS.store(false, Ordering::SeqCst);
                     return;
@@ -3268,13 +3274,13 @@ pub fn run() -> Result<(), slint::PlatformError> {
     }
     {
         std::thread::spawn(|| {
-            let Some((version, url)) = update::check_release() else {
+            let Some((version, url, digest)) = update::check_release() else {
                 return;
             };
             if !update::is_newer(&version, APP_VERSION) {
                 return;
             }
-            publish_update(version, url);
+            publish_update(version, url, digest);
         });
     }
 
@@ -4340,6 +4346,7 @@ fn advance_call(
                     register_active_slots(rt);
                 }
 
+                eprintln!("META peer={} cam={} scr={} at={:?}", hdr.sender_id, peer_cam_on, peer_screen_on, now.duration_since(rt.began));
                 let prev_cam = *rt.remote_cam_on.get(&hdr.sender_id).unwrap_or(&false);
                 let prev_scr = *rt.remote_screen_on.get(&hdr.sender_id).unwrap_or(&false);
 
@@ -6400,6 +6407,13 @@ mod tests {
         );
 
         guest.flags.camera_on.store(true, Ordering::Relaxed);
+        obey(
+            &mut guest.rt,
+            CallCommand::Camera { on: true },
+            &guest.ui,
+            &guest.flags,
+            Instant::now(),
+        );
         let mut profile = VideoProfile::low_restricted();
         (profile.width, profile.height) = (96, 64);
         let camera = Picture::Camera(guest.rt.session.local_sender_id);

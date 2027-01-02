@@ -17,7 +17,7 @@ type Installer = fn(&Path) -> bool;
 static FETCHER: OnceLock<Fetcher> = OnceLock::new();
 static DOWNLOADER: OnceLock<Downloader> = OnceLock::new();
 static INSTALLER: OnceLock<Installer> = OnceLock::new();
-static PENDING: OnceLock<(String, String)> = OnceLock::new();
+static PENDING: OnceLock<(String, String, String)> = OnceLock::new();
 #[cfg(target_os = "android")]
 static DOWNLOAD_DIR: OnceLock<PathBuf> = OnceLock::new();
 
@@ -28,11 +28,11 @@ pub fn set_platform(fetcher: Fetcher, downloader: Downloader, installer: Install
     let _ = INSTALLER.set(installer);
 }
 
-pub fn set_pending(version: String, url: String) {
-    let _ = PENDING.set((version, url));
+pub fn set_pending(version: String, url: String, digest: String) {
+    let _ = PENDING.set((version, url, digest));
 }
 
-pub fn pending() -> Option<(String, String)> {
+pub fn pending() -> Option<(String, String, String)> {
     PENDING.get().cloned()
 }
 
@@ -83,11 +83,18 @@ fn json_string<'a>(body: &'a str, key: &str) -> Option<(&'a str, &'a str)> {
     None
 }
 
-fn asset_url(body: &str, name: &str) -> Option<String> {
+fn asset_details(body: &str, name: &str) -> Option<(String, String)> {
     let mut rest = body;
     while let Some((found, tail)) = json_string(rest, "name") {
         if found == name {
-            return json_string(tail, "browser_download_url").map(|(url, _)| url.to_string());
+            let end = tail.find("\"name\"").unwrap_or(tail.len());
+            let block = &tail[..end];
+            let url = json_string(block, "browser_download_url").map(|(url, _)| url.to_string())?;
+            let hex = json_string(block, "digest")?.0.strip_prefix("sha256:")?;
+            if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            return Some((url, hex.to_ascii_lowercase()));
         }
         rest = tail;
     }
@@ -121,14 +128,26 @@ pub fn is_newer(remote: &str, current: &str) -> bool {
     }
 }
 
-fn parse_release(body: &str, asset: &str) -> Option<(String, String)> {
+fn parse_release(body: &str, asset: &str) -> Option<(String, String, String)> {
     let (tag, _) = json_string(body, "tag_name")?;
     let version = tag.trim_start_matches('v').to_string();
-    let url = asset_url(body, asset)?;
-    Some((version, url))
+    let (url, digest) = asset_details(body, asset)?;
+    Some((version, url, digest))
 }
 
-pub fn check_release() -> Option<(String, String)> {
+pub fn verify(dest: &Path, digest: &str) -> bool {
+    use sha2::Digest;
+    let Ok(bytes) = fs::read(dest) else {
+        return false;
+    };
+    sha2::Sha256::digest(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>()
+        == digest
+}
+
+pub fn check_release() -> Option<(String, String, String)> {
     let body = FETCHER.get()?(RELEASES_URL)?;
     parse_release(&body, asset_name())
 }
@@ -234,11 +253,13 @@ mod tests {
       "name": "hush-setup-x64.exe",
       "label": "",
       "uploader": { "login": "someone" },
+      "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "browser_download_url": "https://example.invalid/x64"
     },
     {
       "name": "hush-app.apk",
       "label": null,
+      "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       "browser_download_url": "https://example.invalid/apk"
     }
   ]
@@ -249,17 +270,68 @@ mod tests {
         let compact: String = RELEASE.split_whitespace().collect();
         for body in [RELEASE, compact.as_str()] {
             let found = |asset| parse_release(body, asset);
-            let expected = |url: &str| Some(("1.0.1".to_string(), url.to_string()));
+            let expected = |url: &str, digest: &str| {
+                Some(("1.0.1".to_string(), url.to_string(), digest.to_string()))
+            };
             assert_eq!(
                 found("hush-setup-x64.exe"),
-                expected("https://example.invalid/x64")
+                expected("https://example.invalid/x64", &"a".repeat(64))
             );
             assert_eq!(
                 found("hush-app.apk"),
-                expected("https://example.invalid/apk")
+                expected("https://example.invalid/apk", &"b".repeat(64))
             );
             assert_eq!(found("hush-setup-arm64.exe"), None);
         }
+    }
+
+    #[test]
+    fn an_asset_needs_its_own_valid_sha256_digest() {
+        let body = |digest: &str| {
+            format!(
+                r#"{{"tag_name":"v1.0.1","assets":[{{"name":"hush-setup-x64.exe"{}"browser_download_url":"https://example.invalid/x64"}},{{"name":"hush-setup-arm64.exe","digest":"sha256:{}","browser_download_url":"https://example.invalid/arm64"}}]}}"#,
+                if digest.is_empty() {
+                    String::new()
+                } else {
+                    format!(r#","digest":"{digest}""#)
+                },
+                "a".repeat(64)
+            )
+        };
+        for digest in ["", "sha256:abc", "sha256:zzzz", "md5:0000"] {
+            assert_eq!(
+                parse_release(&body(digest), "hush-setup-x64.exe"),
+                None,
+                "digest {digest:?} must be refused"
+            );
+        }
+        assert!(parse_release(&body(""), "hush-setup-arm64.exe").is_some());
+        let upper = format!("sha256:{}", "A".repeat(64));
+        assert_eq!(
+            parse_release(&body(&upper), "hush-setup-x64.exe").map(|(_, _, d)| d),
+            Some("a".repeat(64))
+        );
+    }
+
+    #[test]
+    fn downloaded_update_must_match_its_sha256() {
+        use super::verify;
+        use sha2::Digest;
+        let path = std::env::temp_dir().join(format!(
+            "hush-update-verify-{}.bin",
+            std::process::id()
+        ));
+        std::fs::write(&path, b"installer bytes").unwrap();
+        let good: String = sha2::Sha256::digest(b"installer bytes")
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert!(verify(&path, &good));
+        assert!(!verify(&path, &"0".repeat(64)));
+        std::fs::write(&path, b"tampered bytes").unwrap();
+        assert!(!verify(&path, &good));
+        std::fs::remove_file(&path).unwrap();
+        assert!(!verify(&path, &good));
     }
 
     #[test]
