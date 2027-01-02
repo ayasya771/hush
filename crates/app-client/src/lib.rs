@@ -64,7 +64,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 const LOCAL_SPEAK_HOLD: Duration = Duration::from_millis(260);
 const REMOTE_SPEAK_HOLD: Duration = Duration::from_millis(280);
@@ -611,7 +611,7 @@ fn focus_window(window: &slint::Window) {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 struct LocalProfile {
     name: String,
     device_key: [u8; 32],
@@ -924,6 +924,7 @@ struct SentPiece {
 
 type PermissionNotice = Box<dyn Fn(bool, bool) + Send + Sync>;
 
+#[derive(Zeroize, ZeroizeOnDrop)]
 struct CallProfile {
     name: String,
     device_key: [u8; 32],
@@ -1368,6 +1369,7 @@ impl Drop for ActiveRuntime {
         count_calls(|open| open.saturating_sub(1));
         self.say_goodbye();
         self.remember_for_return();
+        self.relay_key.zeroize();
     }
 }
 
@@ -4210,7 +4212,10 @@ fn advance_call(
             }
             pass_on(rt, hdr, src, &pkt, &plain, now);
             if matches!(hdr.media_kind, 2 | 3 | 4 | 5 | 8 | 11 | 12) {
-                let last = rt.media_seen.entry((hdr.sender_id, hdr.media_kind)).or_default();
+                let last = rt
+                    .media_seen
+                    .entry((hdr.sender_id, hdr.media_kind))
+                    .or_default();
                 if hdr.seq_num <= *last {
                     continue;
                 }
@@ -5534,7 +5539,10 @@ mod tests {
             .session
             .organizer_rejoin()
             .expect("rejoin credential");
-        assert_ne!(old_org.0, new_org.0, "removal must rotate the rejoin credential");
+        assert_ne!(
+            old_org.0, new_org.0,
+            "removal must rotate the rejoin credential"
+        );
         assert!(!host.rt.session.accepts_code_attempt(&old_org.0));
         let window_over = Instant::now() + core_net::RETURN_WINDOW;
         host.rt.session.take_expired_return_slots(window_over);
@@ -5567,7 +5575,10 @@ mod tests {
         let seq = guest.rt.org_sync_seq;
         guest.rt.org_sync_seq = 0;
         send_org_rejoin_now(&mut guest.rt);
-        assert_eq!(guest.rt.org_sync_seq, 0, "guests must not broadcast the credential");
+        assert_eq!(
+            guest.rt.org_sync_seq, 0,
+            "guests must not broadcast the credential"
+        );
         guest.rt.org_sync_seq = seq;
 
         let forged = encode_org_rejoin_meta([9; 8], [7; ORG_REJOIN_SECRET_LEN]);

@@ -165,9 +165,11 @@ jobs:
           cat "$log"
           exit 1
       - name: collect crash reports
-        if: always()
+        if: failure()
         run: |
+          sleep 10
           mkdir -p trial
+          cat trial/hush.log || true
           cp "$HOME"/Library/Logs/DiagnosticReports/hush* trial/ || true
       - uses: actions/upload-artifact@v4
         if: always()

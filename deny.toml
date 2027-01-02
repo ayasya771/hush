@@ -42,7 +42,21 @@ exceptions = []
 [advisories]
 version = 2
 yanked = "deny"
-ignore = []
+# Known transitive advisories: all are unmaintained notices or limits we cannot
+# change without dropping a dependency the UI/tooling requires (clap, slint,
+# mls-rs, zbus). Revisit when upstream releases fixed versions.
+ignore = [
+    "RUSTSEC-2021-0145", # atty (via clap) - unsound, no fixed release
+    "RUSTSEC-2024-0375", # atty (via clap) - unmaintained
+    "RUSTSEC-2025-0141", # bincode (via typed-index-collections/slint)
+    "RUSTSEC-2026-0543", # chrono (via i-slint-core)
+    "RUSTSEC-2026-0441", # pin-utils (via spin_on/slint)
+    "RUSTSEC-2026-0173", # proc-macro-error2 (via hax-lib-macros)
+    "RUSTSEC-2026-0192", # ttf-parser (via owned_ttf_parser/slint)
+    "RUSTSEC-2026-0371", # zbus_names (via zbus)
+    "RUSTSEC-2026-0370", # zvariant (via zbus)
+    "RUSTSEC-2026-0372", # zvariant_derive (via zvariant)
+]
 
 [sources]
 unknown-registry = "deny"

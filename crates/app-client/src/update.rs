@@ -317,10 +317,8 @@ mod tests {
     fn downloaded_update_must_match_its_sha256() {
         use super::verify;
         use sha2::Digest;
-        let path = std::env::temp_dir().join(format!(
-            "hush-update-verify-{}.bin",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("hush-update-verify-{}.bin", std::process::id()));
         std::fs::write(&path, b"installer bytes").unwrap();
         let good: String = sha2::Sha256::digest(b"installer bytes")
             .iter()
