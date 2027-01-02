@@ -133,8 +133,6 @@ const CALL_STEP: Duration = Duration::from_millis(3);
 const VIEW_STEP: Duration = Duration::from_millis(15);
 const ENDING_LIMIT: Duration = Duration::from_millis(400);
 const DEFAULT_RELAY_ADDR: &str = "127.0.0.1:3478";
-const LICENSE_VERSION: &str = "2027-01-01";
-const LICENSE_TEXT: &str = include_str!("../../../LICENSE");
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 static DIRECT_CONTROL_MESSAGE_ID: AtomicU32 = AtomicU32::new(1);
 const UNKNOWN_PERMISSIONS: u32 = 4;
@@ -154,7 +152,6 @@ static PROFILE_ROOT_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
 static CALL_LISTENER: OnceLock<fn(bool)> = OnceLock::new();
 static SCREEN_ASKER: OnceLock<fn()> = OnceLock::new();
 static DEEP_LINKS: std::sync::Mutex<VecDeque<String>> = std::sync::Mutex::new(VecDeque::new());
-static PASTED_RELAY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 #[cfg(test)]
 use core_net::relay_link::relay_open_in_place;
@@ -283,24 +280,6 @@ pub fn set_android_update(
     update::set_platform(fetcher, downloader, installer);
 }
 
-fn agreement_text() -> String {
-    LICENSE_TEXT
-        .lines()
-        .map(|line| match line.strip_prefix('#') {
-            Some(rest) => format!("**{}**", rest.trim_start_matches('#').trim()),
-            None if line.trim().is_empty() => "\n\u{a0}\n".to_string(),
-            None => line.to_string(),
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn agreement_styled() -> slint::StyledText {
-    let text = agreement_text();
-    slint::StyledText::from_markdown(&text)
-        .unwrap_or_else(|_| slint::StyledText::from_plain_text(&text))
-}
-
 fn resolve_relay_addr() -> Result<SocketAddr, String> {
     let default = DEFAULT_RELAY_ADDR
         .parse::<SocketAddr>()
@@ -342,7 +321,10 @@ fn parse_relay_key(value: &str) -> Result<Option<[u8; 32]>, String> {
 
 fn read_relay_key() -> Result<Option<[u8; 32]>, String> {
     match std::env::var("HUSH_RELAY_KEY") {
-        Ok(value) => parse_relay_key(&value),
+        Ok(value) => {
+            let value = Zeroizing::new(value);
+            parse_relay_key(&value)
+        }
         Err(std::env::VarError::NotPresent) => Ok(None),
         Err(std::env::VarError::NotUnicode(_)) => Err(RELAY_KEY_ERROR.to_string()),
     }
@@ -674,7 +656,6 @@ struct LocalProfile {
     name: String,
     device_key: [u8; 32],
     dark_mode: bool,
-    license_accepted: bool,
     zero_trace: bool,
     cbr_shaping: bool,
     relay_uri: Option<String>,
@@ -762,17 +743,11 @@ fn profile_body(profile: &LocalProfile) -> String {
         .map(|s| format!("relay_sealed={s}\n"))
         .unwrap_or_default();
     format!(
-        "name={}\ntheme={}\nzero_trace={}\ncbr_shaping={}\n{}{device_sealed}{relay_sealed}license={}\n",
+        "name={}\ntheme={}\nzero_trace={}\ncbr_shaping={}\n{device_sealed}{relay_sealed}",
         profile.name.replace(['\r', '\n'], " "),
         if profile.dark_mode { "dark" } else { "light" },
         u8::from(profile.zero_trace),
         u8::from(profile.cbr_shaping),
-        "",
-        if profile.license_accepted {
-            LICENSE_VERSION
-        } else {
-            ""
-        },
     )
 }
 
@@ -858,7 +833,6 @@ fn load_profile(path: &Path) -> LocalProfile {
         name: String::new(),
         device_key: [0u8; 32],
         dark_mode: false,
-        license_accepted: false,
         zero_trace: false,
         cbr_shaping: false,
         relay_uri: None,
@@ -884,8 +858,6 @@ fn load_profile(path: &Path) -> LocalProfile {
             relay_sealed = Some(value.trim().to_string());
         } else if let Some(value) = line.strip_prefix("device=") {
             device = unhex_key(value.trim());
-        } else if let Some(value) = line.strip_prefix("license=") {
-            profile.license_accepted = value.trim() == LICENSE_VERSION;
         }
     }
     if let Some(sealed) = device_sealed
@@ -902,7 +874,6 @@ fn load_profile(path: &Path) -> LocalProfile {
         profile.relay_uri = Some(uri);
     }
     profile.device_key = device.unwrap_or_else(fresh_device_key);
-    let _ = core_crypto::memlock::lock_bytes(&profile.device_key);
     profile
 }
 
@@ -921,39 +892,42 @@ fn name_initial(name: &str, is_local: bool) -> String {
 }
 
 fn populate_share_sources(ui: &AppWindow) {
-    let mut screens = Vec::new();
-    let mut windows = Vec::new();
-    for src in list_screen_sources() {
-        let is_window = match src.kind {
-            ScreenSourceKind::Monitor => false,
-            ScreenSourceKind::Window => true,
-        };
-        let list = if is_window {
-            &mut windows
-        } else {
-            &mut screens
-        };
-        let idx = list.len() as i32;
-        list.push(ShareSourceItem {
-            id: src.id as i32,
-            is_window,
-            label: src.label.into(),
-            detail: src.detail.into(),
-            card_col: idx % 2,
-            card_row: idx / 2,
+    let ui_weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let sources = list_screen_sources();
+        let _ = ui_weak.upgrade_in_event_loop(move |ui| {
+            let mut screens = Vec::new();
+            let mut windows = Vec::new();
+            for src in sources {
+                let is_window = matches!(src.kind, ScreenSourceKind::Window);
+                let list = if is_window {
+                    &mut windows
+                } else {
+                    &mut screens
+                };
+                let idx = list.len() as i32;
+                list.push(ShareSourceItem {
+                    id: src.id as i32,
+                    is_window,
+                    label: src.label.into(),
+                    detail: src.detail.into(),
+                    card_col: idx % 2,
+                    card_row: idx / 2,
+                });
+            }
+            let selected = screens
+                .first()
+                .map(|source| (source.id, false))
+                .or_else(|| windows.first().map(|source| (source.id, true)))
+                .unwrap_or((-1, false));
+            ui.set_share_selected_id(selected.0);
+            ui.set_share_selected_is_window(selected.1);
+            ui.set_share_screens_rows(screens.len().div_ceil(2) as i32);
+            ui.set_share_windows_rows(windows.len().div_ceil(2) as i32);
+            ui.set_share_screens(ModelRc::new(VecModel::from(screens)));
+            ui.set_share_windows(ModelRc::new(VecModel::from(windows)));
         });
-    }
-    let selected = screens
-        .first()
-        .map(|source| (source.id, false))
-        .or_else(|| windows.first().map(|source| (source.id, true)))
-        .unwrap_or((-1, false));
-    ui.set_share_selected_id(selected.0);
-    ui.set_share_selected_is_window(selected.1);
-    ui.set_share_screens_rows(screens.len().div_ceil(2) as i32);
-    ui.set_share_windows_rows(windows.len().div_ceil(2) as i32);
-    ui.set_share_screens(ModelRc::new(VecModel::from(screens)));
-    ui.set_share_windows(ModelRc::new(VecModel::from(windows)));
+    });
 }
 
 struct PendingHostPake {
@@ -1055,6 +1029,15 @@ struct CallNetwork {
     cbr_shaping: bool,
 }
 
+impl Drop for CallNetwork {
+    fn drop(&mut self) {
+        self.relay_key.zeroize();
+        if let Some((_, ref mut key)) = self.hop2 {
+            key.zeroize();
+        }
+    }
+}
+
 enum CallStart {
     Host(PinCode),
     Guest(PinCode),
@@ -1099,6 +1082,8 @@ struct ActiveRuntime {
     last_sfu_sub: Instant,
     last_tx_any: Instant,
     cover_seq: u32,
+    jitter_seq: u64,
+    shaping_queue: VecDeque<(Instant, SocketAddr, Vec<u8>)>,
     has_relay_peers: bool,
     direct_peers: HashMap<u16, SocketAddr>,
     session: MeetingSession,
@@ -1277,6 +1262,8 @@ impl ActiveRuntime {
             last_sfu_sub: past,
             last_tx_any: now,
             cover_seq: 0,
+            jitter_seq: u64::from(random_u32()),
+            shaping_queue: VecDeque::new(),
             has_relay_peers: false,
             direct_peers: HashMap::new(),
             session,
@@ -1451,6 +1438,9 @@ impl ActiveRuntime {
                 for _ in 0..GOODBYE_COPIES {
                     send_media_packet(self, &bye, now);
                 }
+            }
+            for (_, dst, pkt) in self.shaping_queue.drain(..) {
+                send_datagram(&self.socket, &mut self.net_sim, &pkt, dst, now);
             }
         }
         if !self.is_group_host || !self.remote_order.is_empty() {
@@ -2336,7 +2326,7 @@ fn send_due_offers(rt: &mut ActiveRuntime, now: Instant) {
     };
     let retry =
         |waits: &[u64], sends: usize| Duration::from_millis(waits[sends.min(waits.len() - 1)]);
-    if now >= plan.next_lan_send {
+    if !rt.zero_trace && now >= plan.next_lan_send {
         send_join_on_lan(&rt.socket, sender_id, plan.lan_message_id, &plan.offer);
         plan.next_lan_send = now + retry(&LAN_JOIN_RETRIES_MS, plan.lan_sends);
         plan.lan_sends += 1;
@@ -2472,10 +2462,19 @@ fn media_targets(rt: &ActiveRuntime) -> Vec<SocketAddr> {
 fn send_media_packet(rt: &mut ActiveRuntime, pkt: &[u8], now: Instant) {
     rt.last_tx_any = now;
     rt.tx_bytes_window = rt.tx_bytes_window.saturating_add((pkt.len() + 28) as u64);
+    let max_jitter = rt.relay_link.borrow().shaping().max_jitter_ms;
     for dst in media_targets(rt) {
         note_sent(rt, pkt);
         if dst == rt.relay_addr {
             let sealed = rt.relay_link.borrow().wrap_outbound(pkt);
+            if rt.cbr_shaping && max_jitter > 0 && rt.shaping_queue.len() < 128 {
+                rt.jitter_seq = rt.jitter_seq.wrapping_add(1);
+                let delay = core_net::jitter_delay(rt.jitter_seq, max_jitter);
+                if !delay.is_zero() {
+                    rt.shaping_queue.push_back((now + delay, dst, sealed));
+                    continue;
+                }
+            }
             send_datagram(&rt.socket, &mut rt.net_sim, &sealed, dst, now);
         } else {
             send_datagram(&rt.socket, &mut rt.net_sim, pkt, dst, now);
@@ -3275,11 +3274,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
     ui.set_local_name(profile.borrow().name.clone().into());
     ui.set_app_version(APP_VERSION.into());
     ui.set_sends_text(cfg!(target_os = "android"));
-    ui.set_license_text(agreement_styled());
-    ui.set_license_gate_open(!profile.borrow().license_accepted);
     sync_relay_ui(&ui, &profile.borrow());
     #[cfg(target_os = "macos")]
-    if profile.borrow().license_accepted && !profile.borrow().zero_trace {
+    if !profile.borrow().zero_trace {
         let _ = bind_lan_discovery_udp();
     }
     {
@@ -3359,30 +3356,6 @@ pub fn run() -> Result<(), slint::PlatformError> {
         });
     }
 
-    {
-        let ui_weak = ui.as_weak();
-        let profile_ref = Rc::clone(&profile);
-        let path = profile_path.clone();
-        ui.on_license_accepted(move || {
-            let Some(ui) = ui_weak.upgrade() else { return };
-            let was_accepted = {
-                let mut p = profile_ref.borrow_mut();
-                let was = p.license_accepted;
-                p.license_accepted = true;
-                let _ = save_profile(&path, &p);
-                was
-            };
-            if !was_accepted {
-                spawn_update_check();
-            }
-            #[cfg(target_os = "macos")]
-            if !profile_ref.borrow().zero_trace {
-                let _ = bind_lan_discovery_udp();
-            }
-            ui.set_license_gate_open(false);
-        });
-    }
-
     if let Ok(mut window) = UPDATE_WINDOW.lock() {
         *window = Some(ui.as_weak());
     }
@@ -3428,7 +3401,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
             });
         });
     }
-    if profile.borrow().license_accepted {
+    if !profile.borrow().zero_trace {
         spawn_update_check();
     }
 
@@ -3464,9 +3437,6 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let flags = flags.clone();
         ui.on_create_meeting(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
-            if ui.get_license_gate_open() {
-                return;
-            }
             request_media_permissions();
             if let Some((camera, microphone)) = media_permission_state()
                 && !(camera && microphone)
@@ -3512,9 +3482,6 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let flags = flags.clone();
         ui.on_join_pin_edited(move |raw| {
             let Some(ui) = ui_weak.upgrade() else { return };
-            if ui.get_license_gate_open() {
-                return;
-            }
             if raw.trim_start().starts_with("hush://relay?") {
                 ui.set_join_pin_input("".into());
                 sync_pin_boxes(&ui, "");
@@ -3600,9 +3567,6 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let ui_weak = ui.as_weak();
         ui.on_paste_invitation(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
-            if ui.get_license_gate_open() {
-                return;
-            }
             with_clipboard(&ui, |ui, text| {
                 if ui.get_screen_mode() == 0 && !take_invitation(ui, text) {
                     tell_guest(ui, true, NO_INVITATION);
@@ -3890,10 +3854,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
             let ui_w = ui_weak.clone();
             std::thread::spawn(move || {
                 let text = read_clipboard();
-                if let Ok(mut slot) = PASTED_RELAY.lock() {
-                    *slot = Some(text);
-                }
-                let _ = ui_w.upgrade_in_event_loop(|_| {});
+                let _ = ui_w.upgrade_in_event_loop(move |ui| {
+                    ui.invoke_apply_relay_uri(text.into());
+                });
             });
         });
     }
@@ -4009,11 +3972,6 @@ fn apply_relay_uri_str(
 }
 
 fn drain_deep_links(ui: &AppWindow, profile_ref: &Rc<RefCell<LocalProfile>>, path: &Path) {
-    if let Ok(mut slot) = PASTED_RELAY.lock()
-        && let Some(raw) = slot.take()
-    {
-        apply_relay_uri_str(ui, profile_ref, path, &raw, true);
-    }
     let uri = {
         let Ok(mut q) = DEEP_LINKS.lock() else { return };
         q.pop_front()
@@ -4070,7 +4028,10 @@ fn resolve_call_network_cfg(
             .parse()
             .map_err(|_| "HUSH_RELAY_HOP2 address is not valid".to_string())?;
         let hop2_key = match std::env::var("HUSH_RELAY_HOP2_KEY") {
-            Ok(v) if !v.trim().is_empty() => parse_relay_key(&v)?,
+            Ok(v) if !v.trim().is_empty() => {
+                let v = Zeroizing::new(v);
+                parse_relay_key(&v)?
+            }
             _ => None,
         };
         cfg.hop2 = Some(hop2_addr);
@@ -4257,7 +4218,10 @@ fn start_joining(
     profile: Arc<CallProfile>,
     now: Instant,
 ) -> Option<Box<ActiveRuntime>> {
-    let mut rt = match far_call::route_back(code) {
+    let way_back = (!network.zero_trace)
+        .then(|| far_call::route_back(code))
+        .flatten();
+    let mut rt = match way_back {
         Some((invitation, strangers, way_back)) => {
             let mut rt = far_call::start_joining(
                 network,
@@ -4576,6 +4540,16 @@ fn advance_call(
             let _ = rt.socket.send_to(&pkt, dst);
         }
     }
+    let socket = &rt.socket;
+    let net_sim = &mut rt.net_sim;
+    rt.shaping_queue.retain(|(due, dst, pkt)| {
+        if now >= *due {
+            send_datagram(socket, net_sim, pkt, *dst, now);
+            false
+        } else {
+            true
+        }
+    });
 
     maybe_initiate_relay_session(rt, now);
 
@@ -4589,6 +4563,9 @@ fn advance_call(
     }
     rt.control_reassembler.expire(now);
     for (pkt, src) in incoming.drain(..) {
+        if rt.zero_trace && src != rt.configured_relay {
+            continue;
+        }
         if src == rt.configured_relay && rt.relay_link.borrow_mut().on_session_ack(src, &pkt) {
             continue;
         }
@@ -5007,6 +4984,9 @@ fn advance_call(
             }
             if rt.host_line_is_full {
                 next_audio_prof = next_audio_prof.lean();
+            }
+            if rt.cbr_shaping {
+                next_audio_prof.dtx = false;
             }
             if next_audio_prof != rt.active_audio_profile {
                 rt.active_audio_profile = next_audio_prof;
@@ -7148,28 +7128,25 @@ mod tests {
     }
 
     #[test]
-    fn the_preference_record_keeps_the_license_state() {
+    fn the_preference_record_keeps_theme_and_name() {
         let path = scratch_profile();
         let mut profile = load_profile(&path);
         profile.name = "hush tester".into();
         profile.dark_mode = true;
-        profile.license_accepted = true;
         save_profile(&path, &profile).expect("save");
         let restored = load_profile(&path);
         assert_eq!(restored.name, "hush tester");
         assert!(restored.dark_mode);
-        assert!(restored.license_accepted);
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
     fn a_malformed_identity_is_replaced_rather_than_kept() {
         let path = scratch_profile();
-        let stored = format!("name=someone\ndevice=not-hex\nlicense={LICENSE_VERSION}\n");
+        let stored = "name=someone\ndevice=not-hex\n";
         fs::write(&path, stored).expect("write");
         let profile = load_profile(&path);
         assert_ne!(profile.device_key, [0u8; 32]);
-        assert!(profile.license_accepted);
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -7188,20 +7165,6 @@ mod tests {
         assert_eq!(unhex_key(&hex_key(&key)), Some(key));
         assert_eq!(unhex_key("zz"), None);
         assert_eq!(unhex_key("5a"), None);
-    }
-
-    #[test]
-    fn the_license_text_is_embedded_for_the_acceptance_gate() {
-        assert!(LICENSE_TEXT.contains("Personal-Use Proprietary License"));
-        assert!(LICENSE_TEXT.contains("Individual User"));
-    }
-
-    #[test]
-    fn the_agreement_text_carries_no_hash_markers() {
-        let text = agreement_text();
-        assert!(text.contains("Hush Personal-Use Proprietary License (EULA)"));
-        assert!(!text.lines().any(|line| line.trim_start().starts_with('#')));
-        assert!(slint::StyledText::from_markdown(&text).is_ok());
     }
 
     #[test]
@@ -7281,7 +7244,6 @@ mod tests {
             name: "Tester".into(),
             device_key: [0x11; 32],
             dark_mode: false,
-            license_accepted: true,
             zero_trace: true,
             cbr_shaping: false,
             relay_uri: None,
@@ -7320,5 +7282,29 @@ mod tests {
         let q = DEEP_LINKS.lock().unwrap();
         assert_eq!(q.len(), 16);
         assert_eq!(q.front().unwrap(), "hush://relay?n=4");
+    }
+
+    #[test]
+    fn zero_trace_drops_non_relay_ingress_and_skips_lan_offers() {
+        let _alone = ONE_CALL_AT_A_TIME.lock();
+        let relay = SocketAddr::from(([127, 0, 0, 1], 3478));
+        let net = CallNetwork {
+            socket: bind_udp_for_target(relay, 0).unwrap(),
+            relay_addr: relay,
+            relay_key: None,
+            hop2: None,
+            zero_trace: true,
+            cbr_shaping: true,
+        };
+        let code = PinCode::parse(CODE).unwrap();
+        let mut guest = Side::new(
+            start_joining(net, &code, Side::profile(9), Instant::now()),
+            CallFlags::default(),
+        );
+        let now = Instant::now();
+        send_due_offers(&mut guest.rt, now);
+        assert_eq!(guest.rt.join_plan.as_ref().unwrap().lan_sends, 0);
+        assert!(guest.rt.direct_peers.is_empty());
+        assert!(guest.rt.lan_socket.is_none());
     }
 }
