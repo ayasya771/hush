@@ -98,7 +98,7 @@ modules:
                 </screenshot>
               </screenshots>
               <releases>
-                <release version="1.0.0" date="2025-12-16"/>
+                <release version="1.0.1" date="2026-12-31"/>
               </releases>
             </component>
             EOF

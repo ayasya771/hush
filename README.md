@@ -37,7 +37,7 @@ and the call happens.
 
 ## Download
 
-The current version is 1.0.0 beta. Get it from
+The current version is 1.0.1 beta on Android and 1.0.0 beta on desktop. Get it from
 **[the hush website](https://ayasya771.github.io/hush/#download)**. Tagged releases
 are also listed on the [releases page](https://github.com/ayasya771/hush/releases).
 There is no iPhone or iPad version. The Mac app is for Apple Silicon Macs (M1
@@ -220,7 +220,7 @@ computer with a reachable numeric public IP address and allow UDP 3478 through
 the firewall.
 
 Every client and the relay must use **protocol version 3**, which is what hush
-1.0.0 uses. A client on a different version cannot join, so if calls keep being
+1.0.0 and 1.0.1 use. A client on a different version cannot join, so if calls keep being
 missed, check that everyone has the same hush release.
 
 Set the same private `HUSH_RELAY_KEY` on the relay and every desktop client.

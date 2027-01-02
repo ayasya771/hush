@@ -10,7 +10,6 @@ RequestExecutionLevel user
 !define APP_PUBLISHER "Hush"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\hush"
 !define APP_ICON "assets\hush.ico"
-!define TASKBAR_DIR "$APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"
 
 !define MUI_ICON "assets\hush.ico"
 !define MUI_UNICON "assets\hush.ico"
@@ -101,12 +100,6 @@ Section /o "Desktop shortcut" SecDesktop
   CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\hush.exe" "" "$INSTDIR\hush.ico" 0
 SectionEnd
 
-Section /o "Pin to taskbar" SecTaskbar
-  SetShellVarContext current
-  CreateDirectory "${TASKBAR_DIR}"
-  CopyFiles "$SMPROGRAMS\${APP_NAME}\hush.lnk" "${TASKBAR_DIR}\${APP_NAME}.lnk"
-SectionEnd
-
 Section "Uninstall"
   SetShellVarContext current
   Delete "$INSTDIR\hush.exe"
@@ -115,7 +108,6 @@ Section "Uninstall"
   Delete "$INSTDIR\hush.ico"
   Delete "$INSTDIR\Uninstall hush.exe"
   Delete "$SMPROGRAMS\${APP_NAME}\hush.lnk"
-  Delete "${TASKBAR_DIR}\${APP_NAME}.lnk"
   Delete "$DESKTOP\${APP_NAME}.lnk"
   RMDir "$SMPROGRAMS\${APP_NAME}"
   RMDir "$INSTDIR"
